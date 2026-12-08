@@ -1,0 +1,73 @@
+# Zorma – kompletter Stack für den On-Premise-Betrieb.
+# Wird von setup.sh geschrieben und bei jedem Update ersetzt – NICHT bearbeiten.
+# Eigene Anpassungen (z. B. Reverse Proxy, Ressourcenlimits) in docker-compose.override.yml.
+# Eingerichtet wird alles im Dashboard; die .env enthält nur automatisch erzeugte Startwerte.
+# Persistente Daten liegen als Bind Mounts unter ./data (Backup: ./setup.sh backup).
+name: zorma
+
+x-app: &app
+  image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./setup.sh ausführen}
+  restart: unless-stopped
+  user: "${ZORMA_UID:-1000}:${ZORMA_GID:-1000}"
+  environment:
+    DATABASE_URL: postgres://zorma:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt – ./setup.sh ausführen}@postgres:5432/zorma
+    SECRET_KEY: ${SECRET_KEY:?SECRET_KEY fehlt – ./setup.sh ausführen}
+    INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN fehlt}
+    ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+    ZORMA_SERVER_URL: http://server:8080
+    UPLOAD_DIR: /data/uploads
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zorma
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: zorma
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zorma -d zorma"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Dashboard, Admin-API und Agent-Logik
+  server:
+    <<: *app
+    command: ["apps/server/src/main.ts"]
+    ports:
+      - "${ZORMA_HTTP_BIND:-8080}:8080"
+    volumes:
+      - ./data/uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # Indexierung und Wiki.js-Sync
+  worker:
+    <<: *app
+    command: ["apps/worker/src/main.ts"]
+    volumes:
+      - ./data/uploads:/data/uploads
+    depends_on:
+      server:
+        condition: service_healthy
+
+  # Telegram, Discord und Teams – welche aktiv sind, wird im Dashboard festgelegt
+  gateway:
+    <<: *app
+    command: ["apps/gateway/src/main.ts"]
+    ports:
+      # Nur für Teams nötig: per Reverse Proxy (HTTPS) öffentlich als https://<host>/api/messages erreichbar machen
+      - "${TEAMS_BIND:-127.0.0.1:3978}:3978"
+    depends_on:
+      server:
+        condition: service_healthy

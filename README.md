@@ -2,4 +2,39 @@
 
 # zorma-agents
 
-Created in [T3 Code](https://t3.codes).
+KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über **Microsoft Teams, Discord und Telegram**. Jede Kundeninstanz läuft **on-premise** als Docker-Compose-Stack und nutzt den **OpenAI-kompatiblen KI-Endpunkt des Kunden**.
+
+- **Ein zentraler Kern** für Wissen, Agenten, Rechte und Protokollierung. Agenten sind Konfigurationen auf diesem Kern: persönlich, für ein Team oder global.
+- **Rechte-Schnittmenge:** Ein Agent findet nur Wissen, das sowohl ihm selbst als auch dem fragenden Nutzer zugänglich ist. In Gruppenchats muss es zusätzlich für den Chat freigegeben sein.
+- **Alles im Dashboard:** KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer und Rechte werden im Web-Dashboard eingerichtet. Änderungen greifen ohne Neustart.
+- **Wissensquellen:** Datei-Upload (Markdown, Text, HTML, PDF, DOCX) und Wiki.js, indexiert in Postgres mit pgvector. Die Suche kombiniert Vektor- und Volltextsuche, Antworten kommen mit Quellenangaben.
+
+## Struktur
+
+```
+apps/server            Dashboard-Auslieferung, Admin-API, Nachrichten-API, Agent-Runtime
+apps/dashboard         Web-Dashboard (React)
+apps/worker            Indexierung, Wiki.js-Sync (Cron)
+apps/gateway           betreibt die Kanal-Adapter, gesteuert über das Dashboard
+apps/adapter-*         Teams, Discord, Telegram
+packages/core          Domänenlogik, DB-Migrationen, Wissen, Rechte, Router
+packages/channel-sdk   Nachrichtenformat und Client für die Adapter
+tools/fake-llm.ts      OpenAI-kompatibler Fake für Entwicklung und Tests
+```
+
+## Schnellstart
+
+```bash
+# beim Kunden: nur die setup.sh aus dem Release – sie bringt docker-compose.yml und .env selbst mit
+curl -fsSLO https://github.com/getZorma/AgenticSupport/releases/latest/download/setup.sh && bash setup.sh
+
+# im Repository (baut das Image aus dem Quellcode)
+./scripts/setup.sh
+```
+
+## Dokumentation
+
+- [Betriebshandbuch](docs/betrieb.md): Installation, Einrichtung im Dashboard, Kanäle
+- [Architekturkonzept](docs/architektur-konzept.md)
+- [Dashboard-API](docs/dashboard-api.md)
+- [Recherche bestehender Agent-Frameworks](docs/recherche-agent-frameworks.md)

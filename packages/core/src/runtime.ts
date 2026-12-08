@@ -1,0 +1,165 @@
+import type { SourceRef } from "@zorma/channel-sdk";
+import type { Agent } from "./agents.ts";
+import type { SettingsStore } from "./settings.ts";
+import type { Sql } from "./db.ts";
+import type { ChatMessage, ChatTool, Llm } from "./llm.ts";
+import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
+import { inlineCitations, splitIntoBubbles } from "./humanize.ts";
+
+export type RunInput = {
+  agent: Agent;
+  userName: string;
+  text: string;
+  history: { role: "user" | "assistant"; content: string }[];
+  /** Bereits berechnete Rechte-Schnittmenge. */
+  spaceIds: string[];
+};
+
+export type RunOutput = {
+  /** Gesamte Antwort mit eingebetteten Quellen. */
+  text: string;
+  /** Dieselbe Antwort, aufgeteilt in einzelne Chat-Nachrichten. */
+  messages: string[];
+  sources: SourceRef[];
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  toolCalls: number;
+};
+
+export type RuntimeDeps = { sql: Sql; llm: Llm; settings: SettingsStore };
+
+const MAX_TOOL_STEPS = 5;
+
+const SEARCH_TOOL = {
+  type: "function",
+  function: {
+    name: "search_knowledge",
+    description: "Durchsucht die interne Wissensdatenbank. Liefert nummerierte Auszüge mit Quellen.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Suchanfrage in natürlicher Sprache" } },
+      required: ["query"],
+    },
+  },
+} satisfies ChatTool;
+
+/** Nummerierte Quellenliste; gleiche Dokumente teilen sich eine Nummer. */
+class SourceRegistry {
+  readonly #byDoc = new Map<string, { n: number; ref: SourceRef }>();
+
+  add(hit: SearchHit): number {
+    let entry = this.#byDoc.get(hit.documentId);
+    if (!entry) {
+      entry = { n: this.#byDoc.size + 1, ref: { title: hit.title, uri: hit.uri, space: hit.spaceName } };
+      this.#byDoc.set(hit.documentId, entry);
+    }
+    return entry.n;
+  }
+
+  format(hits: SearchHit[]): string {
+    if (hits.length === 0) return "Dazu gibt es nichts in der Wissensdatenbank.";
+    return hits
+      .map((h) => {
+        const n = this.add(h);
+        const heading = h.heading ? ` – ${h.heading}` : "";
+        return `[${n}] ${h.title}${heading}\n${h.content}`;
+      })
+      .join("\n\n---\n\n");
+  }
+
+  byNumber(): Map<number, SourceRef> {
+    return new Map([...this.#byDoc.values()].map((e) => [e.n, e.ref]));
+  }
+}
+
+export function buildSystemPrompt(agent: Agent, userName: string, now = new Date()): string {
+  const firstName = userName.split(/\s+/)[0] ?? userName;
+  const du = agent.addressForm === "du";
+  return [
+    `Du bist ${agent.name} und schreibst im Firmenchat mit ${du ? firstName : userName}.`,
+    agent.description && `Deine Aufgabe: ${agent.description}`,
+    agent.persona && `Deine Art: ${agent.persona}`,
+    agent.instructions,
+    [
+      "So schreibst du – wie ein hilfsbereiter Kollege im Chat, nicht wie ein Dokument:",
+      `- ${du ? "Duze dein Gegenüber" : "Sieze dein Gegenüber"} und sprich es bei Gelegenheit mit Namen an, aber nicht in jeder Nachricht.`,
+      "- Kurz und direkt. Erst die Antwort, dann – falls nötig – ein, zwei Sätze Kontext.",
+      "- Keine Überschriften, keine Floskeln wie „Gerne helfe ich Ihnen“ oder „Ich hoffe, das hilft“, keine Zusammenfassungen am Ende.",
+      "- Listen nur, wenn es wirklich Schritte oder Aufzählungen sind. Sonst normale Sätze.",
+      "- Wenn eine Antwort länger wird, trenne Gedanken durch Leerzeilen – sie werden als einzelne Chat-Nachrichten verschickt.",
+      "- Wenn etwas unklar ist, frag kurz nach, statt lange Annahmen zu treffen.",
+      "- Passe dich dem Ton an: Auf ein lockeres „hey, kurze Frage“ antwortest du locker, auf eine förmliche Nachricht förmlicher.",
+      "- Auf Smalltalk („Danke!“, „Wie geht’s?“) reagierst du kurz und natürlich.",
+      "- Du bist ein KI-Assistent. Gib dich nie als Mensch aus; wenn jemand fragt, sag es ehrlich und unaufgeregt.",
+    ].join("\n"),
+    agent.retrievalMode !== "off" &&
+      [
+        "Wissen:",
+        "- Aussagen über interne Inhalte stützt du nur auf die Auszüge aus der Wissensdatenbank.",
+        "- Markiere verwendete Auszüge mit ihrer Nummer, z. B. [1] – daraus wird automatisch ein Link. Schreib keine eigene Quellenliste.",
+        "- Steht die Antwort nicht in den Auszügen, sag das ehrlich („Dazu hab ich leider nichts gefunden“) und schlag vor, wer weiterhelfen könnte.",
+      ].join("\n"),
+    `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full" })}. Antworte in der Sprache, in der du angeschrieben wirst.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunOutput> {
+  const { agent } = input;
+  const model = agent.model || deps.settings.get().llm.chatModel;
+  const sources = new SourceRegistry();
+  const usage = { prompt: 0, completion: 0 };
+  let toolCalls = 0;
+
+  const messages: ChatMessage[] = [{ role: "system", content: buildSystemPrompt(agent, input.userName) }];
+  for (const m of input.history) messages.push({ role: m.role, content: m.content });
+
+  const canSearch = agent.retrievalMode !== "off" && input.spaceIds.length > 0;
+  if (agent.retrievalMode === "always" && canSearch) {
+    const hits = await searchKnowledge(deps, input.text, input.spaceIds, agent.topK);
+    messages.push({ role: "system", content: `Auszüge aus der Wissensdatenbank:\n\n${sources.format(hits)}` });
+  }
+  messages.push({ role: "user", content: input.text });
+
+  const tools = agent.retrievalMode === "tool" && canSearch ? [SEARCH_TOOL] : undefined;
+
+  for (let step = 0; ; step++) {
+    const completion = await deps.llm.chat({
+      model,
+      messages,
+      tools: step < MAX_TOOL_STEPS ? tools : undefined,
+      temperature: agent.temperature,
+    });
+    usage.prompt += completion.usage?.prompt_tokens ?? 0;
+    usage.completion += completion.usage?.completion_tokens ?? 0;
+    const msg = completion.choices[0]?.message;
+    if (!msg) throw new Error("Leere Antwort vom Sprachmodell");
+
+    const calls = (msg.tool_calls ?? []).filter((c) => c.type === "function");
+    if (calls.length === 0 || step >= MAX_TOOL_STEPS) {
+      const raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
+      const { text, used } = inlineCitations(raw, sources.byNumber());
+      return { text, messages: splitIntoBubbles(text), sources: used, model, promptTokens: usage.prompt, completionTokens: usage.completion, toolCalls };
+    }
+
+    messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: calls });
+    for (const call of calls) {
+      toolCalls++;
+      let result: string;
+      if (call.function.name === SEARCH_TOOL.function.name) {
+        let query = input.text;
+        try {
+          query = (JSON.parse(call.function.arguments) as { query?: string }).query || input.text;
+        } catch {
+          // ungültiges JSON vom Modell: mit Nutzerfrage weitersuchen
+        }
+        result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
+      } else {
+        result = `Unbekanntes Tool: ${call.function.name}`;
+      }
+      messages.push({ role: "tool", tool_call_id: call.id, content: result });
+    }
+  }
+}

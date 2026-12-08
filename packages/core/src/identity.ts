@@ -1,0 +1,41 @@
+import { randomInt } from "node:crypto";
+import type { Channel } from "@zorma/channel-sdk";
+import type { Sql } from "./db.ts";
+
+export type User = { id: string; displayName: string; email: string | null; role: "admin" | "user"; defaultAgentId: string | null };
+
+export async function findUserByChannel(sql: Sql, channel: Channel, externalId: string): Promise<User | undefined> {
+  const [user] = await sql<User[]>`
+    select u.id, u.display_name, u.email, u.role, u.default_agent_id
+    from channel_identities ci join users u on u.id = ci.user_id
+    where ci.channel = ${channel} and ci.external_id = ${externalId}`;
+  return user;
+}
+
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // ohne 0/O/1/I
+
+export async function createLinkCode(sql: Sql, userId: string, ttlMinutes = 7 * 24 * 60): Promise<{ code: string; expiresAt: Date }> {
+  const code = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
+  await sql`delete from link_codes where expires_at < now()`;
+  await sql`insert into link_codes (code, user_id, expires_at) values (${code}, ${userId}, ${expiresAt})`;
+  return { code, expiresAt };
+}
+
+/** Löst einen Einmal-Code ein und verknüpft das Plattform-Konto mit dem Zorma-Nutzer. */
+export async function redeemLinkCode(
+  sql: Sql,
+  args: { code: string; channel: Channel; externalId: string; displayName?: string },
+): Promise<User | undefined> {
+  return sql.begin(async (tx) => {
+    const [row] = await tx<{ userId: string }[]>`
+      delete from link_codes where code = ${args.code.trim().toUpperCase()} and expires_at > now() returning user_id`;
+    if (!row) return undefined;
+    await tx`
+      insert into channel_identities (channel, external_id, user_id, display_name)
+      values (${args.channel}, ${args.externalId}, ${row.userId}, ${args.displayName ?? null})
+      on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name`;
+    const [user] = await tx<User[]>`select id, display_name, email, role, default_agent_id from users where id = ${row.userId}`;
+    return user;
+  }) as Promise<User | undefined>;
+}

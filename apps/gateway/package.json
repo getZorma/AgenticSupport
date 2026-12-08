@@ -1,0 +1,14 @@
+{
+  "name": "@zorma/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/main.ts" },
+  "dependencies": {
+    "@zorma/adapter-discord": "workspace:*",
+    "@zorma/adapter-teams": "workspace:*",
+    "@zorma/adapter-telegram": "workspace:*",
+    "@zorma/channel-sdk": "workspace:*",
+    "@zorma/core": "workspace:*"
+  }
+}

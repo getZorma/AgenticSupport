@@ -1,0 +1,99 @@
+import { readFile } from "node:fs/promises";
+import {
+  createBoss,
+  createLlm,
+  createSql,
+  extractText,
+  indexDocumentText,
+  LlmNotConfiguredError,
+  llmConfigured,
+  loadEnv,
+  markDocumentFailed,
+  migrate,
+  QUEUES,
+  sendJob,
+  SettingsStore,
+  syncWikiJsSource,
+  type IngestDocumentJob,
+  type SyncSourceJob,
+} from "@zorma/core";
+
+const env = loadEnv();
+const sql = createSql(env);
+await migrate(sql);
+const settings = await SettingsStore.create(sql, env.SECRET_KEY, { watch: true });
+const deps = { sql, settings, llm: createLlm(settings) };
+const boss = await createBoss(env, { worker: true });
+
+/** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */
+await boss.work<IngestDocumentJob>(QUEUES.ingestDocument, { batchSize: 1 }, async ([job]) => {
+  const { documentId } = job!.data;
+  const [doc] = await sql<{ filePath: string | null; externalId: string; sourceType: string }[]>`
+    select d.file_path, d.external_id, s.type as source_type from documents d join sources s on s.id = d.source_id where d.id = ${documentId}`;
+  if (!doc) return; // inzwischen gelöscht
+  if (doc.sourceType === "wikijs") {
+    // Wiki-Seiten werden über den Sync neu geholt
+    const [src] = await sql<{ sourceId: string }[]>`select source_id from documents where id = ${documentId}`;
+    if (src) await sendJob(boss, QUEUES.syncSource, { sourceId: src.sourceId });
+    return;
+  }
+  try {
+    if (!doc.filePath) throw new Error("Keine Datei hinterlegt");
+    const text = await extractText(await readFile(doc.filePath), doc.externalId);
+    if (!text.trim()) throw new Error("Kein Text gefunden (gescannte PDF? OCR ist noch nicht integriert)");
+    const result = await indexDocumentText(deps, documentId, text);
+    console.log(`Dokument ${documentId} indexiert: ${result.chunks} Chunks${result.skipped ? " (unverändert)" : ""}`);
+  } catch (err) {
+    if (err instanceof LlmNotConfiguredError) {
+      // Bleibt "pending" und wird indexiert, sobald im Dashboard ein Embedding-Modell eingerichtet ist
+      console.warn(`Dokument ${documentId} wartet: ${err.message}`);
+      return;
+    }
+    console.error(`Indexierung von ${documentId} fehlgeschlagen:`, err);
+    await markDocumentFailed(sql, documentId, err);
+  }
+});
+
+/** Eine Quelle synchronisieren (aktuell Wiki.js). Die Queue-Policy verhindert parallele Syncs derselben Quelle. */
+await boss.work<SyncSourceJob>(QUEUES.syncSource, { batchSize: 1 }, async ([job]) => {
+  const { sourceId } = job!.data;
+  if (!llmConfigured(settings.get())) {
+    console.warn(`Quelle ${sourceId} wartet, bis im Dashboard ein KI-Endpunkt eingerichtet ist`);
+    return;
+  }
+  const result = await syncWikiJsSource(deps, sourceId);
+  console.log(`Quelle ${sourceId} synchronisiert:`, result);
+});
+
+/** Cron: alle Wiki.js-Quellen regelmäßig synchronisieren. */
+await boss.work(QUEUES.syncAllSources, async () => {
+  const sources = await sql<{ id: string }[]>`select id from sources where type = 'wikijs'`;
+  for (const s of sources) await sendJob(boss, QUEUES.syncSource, { sourceId: s.id });
+});
+// Sync-Intervall kommt aus dem Dashboard und wird bei Änderungen neu geplant
+let cron = settings.get().knowledge.syncCron;
+await boss.schedule(QUEUES.syncAllSources, cron);
+settings.onChange((s) => {
+  if (s.knowledge.syncCron === cron) return;
+  cron = s.knowledge.syncCron;
+  boss.schedule(QUEUES.syncAllSources, cron).then(
+    () => console.log(`Wiki.js-Sync neu geplant: ${cron}`),
+    (err) => console.error("Ungültiges Sync-Intervall:", err),
+  );
+});
+
+// Liegengebliebene Upload-Dokumente (z. B. nach Modellwechsel) erneut einreihen
+const pending = await sql<{ id: string }[]>`
+  select d.id from documents d join sources s on s.id = d.source_id where d.status = 'pending' and s.type = 'upload'`;
+for (const d of pending) await sendJob(boss, QUEUES.ingestDocument, { documentId: d.id });
+await boss.send(QUEUES.syncAllSources, {});
+
+console.log("Zorma-Worker gestartet");
+
+const shutdown = async () => {
+  await boss.stop({ graceful: true, timeout: 30_000 });
+  await sql.end({ timeout: 5 });
+  process.exit(0);
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

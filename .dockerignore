@@ -1,0 +1,9 @@
+node_modules
+**/node_modules
+data
+.env
+.git
+docs
+apps/dashboard/dist
+backups
+dist

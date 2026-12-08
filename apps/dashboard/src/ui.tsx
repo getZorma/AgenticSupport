@@ -1,0 +1,461 @@
+// Schlanke Wrapper um HeroUI v3, damit die Seiten kompakt bleiben.
+import { useState, type ReactNode } from "react";
+import {
+  AlertDialog,
+  Button,
+  Card,
+  Chip,
+  ComboBox,
+  Description,
+  FieldError,
+  Input,
+  Label,
+  ListBox,
+  Modal,
+  Select,
+  Spinner,
+  Switch,
+  TextArea,
+  TextField,
+  toast,
+  type Key,
+} from "@heroui/react";
+import { Check, Copy, Inbox } from "lucide-react";
+import { errorMessage, type ChannelState } from "./api.ts";
+
+// ---- Layout --------------------------------------------------------------------
+
+export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-0">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
+        {description && <p className="mt-1 max-w-2xl text-sm text-muted">{description}</p>}
+      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+export function Section({ title, description, actions, children }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <Card className="mb-6">
+      <Card.Header className="flex flex-row flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <Card.Title>{title}</Card.Title>
+          {description && <Card.Description>{description}</Card.Description>}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      </Card.Header>
+      <Card.Content>{children}</Card.Content>
+    </Card>
+  );
+}
+
+export function EmptyHint({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center">
+      <Inbox className="size-8 text-muted" aria-hidden />
+      <p className="font-medium text-foreground">{title}</p>
+      {children && <p className="max-w-md text-sm text-muted">{children}</p>}
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+export function Loading({ label = "Wird geladen …" }: { label?: string }) {
+  return (
+    <div className="flex items-center gap-3 py-10 text-sm text-muted">
+      <Spinner size="sm" /> {label}
+    </div>
+  );
+}
+
+export function ErrorBox({ error }: { error: unknown }) {
+  return <div className="rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">{errorMessage(error)}</div>;
+}
+
+export function Hint({ children, tone = "default" }: { children: ReactNode; tone?: "default" | "warning" | "success" }) {
+  const cls =
+    tone === "warning"
+      ? "border-warning/30 bg-warning/10 text-foreground"
+      : tone === "success"
+        ? "border-success/30 bg-success/10 text-foreground"
+        : "border-border bg-surface-secondary text-muted";
+  return <div className={`rounded-xl border px-4 py-3 text-sm ${cls}`}>{children}</div>;
+}
+
+// ---- Formularfelder ------------------------------------------------------------
+
+type FieldProps = {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  description?: ReactNode;
+  placeholder?: string;
+  type?: "text" | "email" | "password" | "url" | "number";
+  isRequired?: boolean;
+  isDisabled?: boolean;
+  error?: string | undefined;
+  className?: string;
+  autoFocus?: boolean;
+  name?: string;
+  autoComplete?: string;
+};
+
+export function Field({ label, value, onChange, description, placeholder, type = "text", isRequired, isDisabled, error, className, autoFocus, name, autoComplete }: FieldProps) {
+  return (
+    <TextField
+      className={className ?? "w-full"}
+      value={value}
+      onChange={onChange}
+      type={type}
+      isRequired={isRequired}
+      isDisabled={isDisabled}
+      isInvalid={!!error}
+      name={name}
+      autoFocus={autoFocus}
+      autoComplete={autoComplete}
+    >
+      <Label>{label}</Label>
+      <Input className="w-full" placeholder={placeholder} />
+      {description && <Description>{description}</Description>}
+      <FieldError>{error}</FieldError>
+    </TextField>
+  );
+}
+
+/** Geheimnis-Feld: Der Platzhalter aus der API wird beim ersten Tippen geleert. */
+export function SecretField(props: Omit<FieldProps, "type"> & { mask: string }) {
+  const { mask, value, onChange, ...rest } = props;
+  return (
+    <Field
+      {...rest}
+      type="password"
+      value={value}
+      autoComplete="new-password"
+      // Beim Ändern des Platzhalters zählt nur das neu Getippte
+      onChange={(v) => onChange(value === mask ? v.replaceAll("•", "") : v)}
+      description={props.description ?? (value === mask ? "Gespeichert. Zum Ändern neuen Wert eingeben." : undefined)}
+    />
+  );
+}
+
+export function NumberInput({ label, value, onChange, description, min, max }: { label: string; value: number; onChange: (v: number) => void; description?: ReactNode; min?: number; max?: number }) {
+  const invalid = Number.isNaN(value) || (min !== undefined && value < min) || (max !== undefined && value > max);
+  return (
+    <Field
+      label={label}
+      type="number"
+      value={Number.isNaN(value) ? "" : String(value)}
+      onChange={(v) => onChange(v === "" ? Number.NaN : Number(v))}
+      description={description}
+      error={invalid ? `Bitte eine Zahl${min !== undefined ? ` ab ${min}` : ""}${max !== undefined ? ` bis ${max}` : ""} eingeben` : undefined}
+    />
+  );
+}
+
+export function TextAreaField({ label, value, onChange, description, placeholder, rows = 4 }: { label: string; value: string; onChange: (v: string) => void; description?: ReactNode; placeholder?: string; rows?: number }) {
+  return (
+    <TextField className="w-full" value={value} onChange={onChange}>
+      <Label>{label}</Label>
+      <TextArea className="w-full" placeholder={placeholder} rows={rows} />
+      {description && <Description>{description}</Description>}
+    </TextField>
+  );
+}
+
+export type Option = { id: string; label: string; description?: string };
+
+export function SelectField({ label, value, onChange, options, description, placeholder = "Bitte wählen", isDisabled, className }: { label: string; value: string | null; onChange: (v: string) => void; options: Option[]; description?: ReactNode; placeholder?: string; isDisabled?: boolean; className?: string }) {
+  return (
+    <Select className={className ?? "w-full"} placeholder={placeholder} value={value} onChange={(k: Key | null) => k != null && onChange(String(k))} isDisabled={isDisabled}>
+      <Label>{label}</Label>
+      <Select.Trigger>
+        <Select.Value>{({ selectedText, isPlaceholder }) => (isPlaceholder ? placeholder : selectedText)}</Select.Value>
+        <Select.Indicator />
+      </Select.Trigger>
+      {description && <Description>{description}</Description>}
+      <Select.Popover>
+        <ListBox>
+          {options.map((o) => (
+            <ListBox.Item key={o.id} id={o.id} textValue={o.label}>
+              <div className="flex flex-col">
+                <span>{o.label}</span>
+                {o.description && <span className="text-xs text-muted">{o.description}</span>}
+              </div>
+              <ListBox.ItemIndicator />
+            </ListBox.Item>
+          ))}
+        </ListBox>
+      </Select.Popover>
+    </Select>
+  );
+}
+
+export function MultiSelectField({ label, value, onChange, options, description, placeholder = "Keine Auswahl" }: { label: string; value: string[]; onChange: (v: string[]) => void; options: Option[]; description?: ReactNode; placeholder?: string }) {
+  return (
+    <Select className="w-full" placeholder={placeholder} selectionMode="multiple" value={value} onChange={(keys) => onChange(((keys as Key[] | null) ?? []).map(String))}>
+      <Label>{label}</Label>
+      <Select.Trigger>
+        <Select.Value />
+        <Select.Indicator />
+      </Select.Trigger>
+      {description && <Description>{description}</Description>}
+      <Select.Popover>
+        <ListBox selectionMode="multiple">
+          {options.map((o) => (
+            <ListBox.Item key={o.id} id={o.id} textValue={o.label}>
+              {o.label}
+              <ListBox.ItemIndicator />
+            </ListBox.Item>
+          ))}
+        </ListBox>
+      </Select.Popover>
+    </Select>
+  );
+}
+
+/** Auswahl aus einer Liste mit Freitext (z. B. Modellnamen). */
+export function ComboField({ label, value, onChange, options, description, placeholder }: { label: string; value: string; onChange: (v: string) => void; options: string[]; description?: ReactNode; placeholder?: string }) {
+  return (
+    <ComboBox
+      className="w-full"
+      allowsCustomValue
+      inputValue={value}
+      onInputChange={onChange}
+      onSelectionChange={(k) => k != null && onChange(String(k))}
+      menuTrigger="focus"
+      defaultFilter={(text, input) => !input || options.includes(input) || text.toLowerCase().includes(input.toLowerCase())}
+    >
+      <Label>{label}</Label>
+      <ComboBox.InputGroup>
+        <Input placeholder={placeholder} />
+        <ComboBox.Trigger />
+      </ComboBox.InputGroup>
+      {description && <Description>{description}</Description>}
+      <ComboBox.Popover>
+        <ListBox>
+          {options.map((m) => (
+            <ListBox.Item key={m} id={m} textValue={m}>
+              {m}
+              <ListBox.ItemIndicator />
+            </ListBox.Item>
+          ))}
+        </ListBox>
+      </ComboBox.Popover>
+    </ComboBox>
+  );
+}
+
+export function SwitchField({ label, description, isSelected, onChange, isDisabled }: { label: string; description?: ReactNode; isSelected: boolean; onChange: (v: boolean) => void; isDisabled?: boolean }) {
+  return (
+    <Switch isSelected={isSelected} onChange={onChange} isDisabled={isDisabled}>
+      <Switch.Control>
+        <Switch.Thumb />
+      </Switch.Control>
+      <Switch.Content>
+        <Label>{label}</Label>
+        {description && <Description>{description}</Description>}
+      </Switch.Content>
+    </Switch>
+  );
+}
+
+// ---- Dialoge -------------------------------------------------------------------
+
+export function Dialog({
+  isOpen,
+  onOpenChange,
+  title,
+  children,
+  footer,
+  size = "md",
+}: {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  size?: "sm" | "md" | "lg";
+}) {
+  return (
+    <Modal.Backdrop isOpen={isOpen} onOpenChange={onOpenChange}>
+      <Modal.Container size={size} scroll="inside">
+        <Modal.Dialog>
+          <Modal.CloseTrigger />
+          <Modal.Header>
+            <Modal.Heading>{title}</Modal.Heading>
+          </Modal.Header>
+          <Modal.Body className="flex flex-col gap-4">{children}</Modal.Body>
+          {footer && <Modal.Footer>{footer}</Modal.Footer>}
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+  );
+}
+
+/** Button mit Bestätigungsdialog für destruktive Aktionen. */
+export function ConfirmButton({
+  children,
+  title,
+  body,
+  confirmLabel = "Löschen",
+  onConfirm,
+  size = "sm",
+  variant = "ghost",
+  isIconOnly,
+  ariaLabel,
+}: {
+  children: ReactNode;
+  title: string;
+  body: ReactNode;
+  confirmLabel?: string;
+  onConfirm: () => Promise<unknown> | void;
+  size?: "sm" | "md";
+  variant?: "ghost" | "danger" | "danger-soft" | "secondary" | "tertiary";
+  isIconOnly?: boolean;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      <Button size={size} variant={variant} isIconOnly={isIconOnly} aria-label={ariaLabel} onPress={() => setOpen(true)}>
+        {children}
+      </Button>
+      <AlertDialog.Backdrop isOpen={open} onOpenChange={setOpen}>
+        <AlertDialog.Container>
+          <AlertDialog.Dialog>
+            <AlertDialog.Header>
+              <AlertDialog.Icon status="danger" />
+              <AlertDialog.Heading>{title}</AlertDialog.Heading>
+            </AlertDialog.Header>
+            <AlertDialog.Body>{body}</AlertDialog.Body>
+            <AlertDialog.Footer>
+              <Button variant="tertiary" onPress={() => setOpen(false)}>
+                Abbrechen
+              </Button>
+              <Button
+                variant="danger"
+                isPending={busy}
+                onPress={async () => {
+                  setBusy(true);
+                  try {
+                    await onConfirm();
+                    setOpen(false);
+                  } catch (err) {
+                    toast.danger(errorMessage(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {confirmLabel}
+              </Button>
+            </AlertDialog.Footer>
+          </AlertDialog.Dialog>
+        </AlertDialog.Container>
+      </AlertDialog.Backdrop>
+    </>
+  );
+}
+
+// ---- Kleinkram -----------------------------------------------------------------
+
+export function CopyButton({ text, label = "Kopieren" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      onPress={async () => {
+        await navigator.clipboard.writeText(text).catch(() => toast.warning("Kopieren nicht möglich – bitte manuell markieren."));
+        setDone(true);
+        setTimeout(() => setDone(false), 1500);
+      }}
+    >
+      {done ? <Check className="size-4" /> : <Copy className="size-4" />}
+      {done ? "Kopiert" : label}
+    </Button>
+  );
+}
+
+const STATE_CHIP: Record<ChannelState, { color: "default" | "success" | "warning" | "danger"; label: string }> = {
+  off: { color: "default", label: "Aus" },
+  starting: { color: "warning", label: "Verbindet …" },
+  running: { color: "success", label: "Verbunden" },
+  error: { color: "danger", label: "Fehler" },
+};
+
+export function ChannelStateChip({ state }: { state: ChannelState }) {
+  const s = STATE_CHIP[state] ?? STATE_CHIP.off;
+  return (
+    <Chip size="sm" variant="soft" color={s.color}>
+      {s.label}
+    </Chip>
+  );
+}
+
+export function DocStatusChip({ status }: { status: "pending" | "indexed" | "failed" }) {
+  const map = {
+    pending: { color: "warning" as const, label: "Wird indexiert" },
+    indexed: { color: "success" as const, label: "Bereit" },
+    failed: { color: "danger" as const, label: "Fehlgeschlagen" },
+  };
+  const s = map[status];
+  return (
+    <Chip size="sm" variant="soft" color={s.color}>
+      {s.label}
+    </Chip>
+  );
+}
+
+const dateFmt = new Intl.DateTimeFormat("de-DE", { dateStyle: "short", timeStyle: "short" });
+export const formatDate = (iso: string | null | undefined) => (iso ? dateFmt.format(new Date(iso)) : "–");
+
+export function formatRelative(iso: string | null | undefined): string {
+  if (!iso) return "–";
+  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (diff < 60) return "gerade eben";
+  if (diff < 3600) return `vor ${Math.round(diff / 60)} Min.`;
+  if (diff < 86400) return `vor ${Math.round(diff / 3600)} Std.`;
+  return formatDate(iso);
+}
+
+export const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/ä/g, "ae")
+    .replace(/ö/g, "oe")
+    .replace(/ü/g, "ue")
+    .replace(/ß/g, "ss")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+
+export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Führt eine Aktion aus und zeigt Erfolg/Fehler als Toast. */
+export async function withToast<T>(fn: () => Promise<T>, success?: string): Promise<T | undefined> {
+  try {
+    const result = await fn();
+    if (success) toast.success(success);
+    return result;
+  } catch (err) {
+    toast.danger(errorMessage(err));
+    return undefined;
+  }
+}
+
+/** Wie withToast, liefert aber nur, ob es geklappt hat (für Aufrufe ohne Rückgabewert). */
+export async function tryToast(fn: () => Promise<unknown>, success?: string): Promise<boolean> {
+  try {
+    await fn();
+    if (success) toast.success(success);
+    return true;
+  } catch (err) {
+    toast.danger(errorMessage(err));
+    return false;
+  }
+}

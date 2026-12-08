@@ -1,0 +1,13 @@
+{
+  "name": "@zorma/adapter-discord",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@zorma/channel-sdk": "workspace:*",
+    "discord.js": "^14.28.1"
+  },
+  "exports": {
+    ".": "./src/adapter.ts"
+  }
+}

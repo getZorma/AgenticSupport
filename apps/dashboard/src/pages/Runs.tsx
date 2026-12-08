@@ -1,0 +1,91 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Chip, Table } from "@heroui/react";
+import { api, type Run } from "../api.ts";
+import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, formatRelative } from "../ui.tsx";
+
+export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean }) {
+  if (runs.length === 0)
+    return <EmptyHint title="Noch keine Anfragen">Sobald jemand einem Agenten schreibt, erscheint die Anfrage hier – mit Modell, Dauer und verwendeten Quellen.</EmptyHint>;
+  return (
+    <Table>
+      <Table.ScrollContainer>
+        <Table.Content aria-label="Anfragen">
+          <Table.Header>
+            <Table.Column isRowHeader>Zeit</Table.Column>
+            <Table.Column>Nutzer</Table.Column>
+            <Table.Column>Agent</Table.Column>
+            <Table.Column>Ergebnis</Table.Column>
+            <Table.Column>{compact ? "Dauer" : "Modell / Dauer"}</Table.Column>
+          </Table.Header>
+          <Table.Body>
+            {runs.map((r) => (
+              <Table.Row key={r.id} id={r.id} className={r.error ? "bg-danger/5" : undefined}>
+                <Table.Cell className="whitespace-nowrap text-muted">{formatRelative(r.createdAt)}</Table.Cell>
+                <Table.Cell>{r.userName ?? "–"}</Table.Cell>
+                <Table.Cell>{r.agentSlug ?? "–"}</Table.Cell>
+                <Table.Cell>
+                  {r.error ? (
+                    <div className="flex flex-col gap-1">
+                      <Chip size="sm" variant="soft" color="danger">
+                        Fehler
+                      </Chip>
+                      {!compact && <span className="max-w-md text-xs text-danger">{r.error}</span>}
+                    </div>
+                  ) : (
+                    <span className="text-sm">
+                      {(r.sources?.length ?? 0) > 0 ? `${r.sources!.length} Quelle${r.sources!.length === 1 ? "" : "n"}` : "ohne Quellen"}
+                      {!compact && (r.toolCalls ?? 0) > 0 ? ` · ${r.toolCalls} Suche${r.toolCalls === 1 ? "" : "n"}` : ""}
+                    </span>
+                  )}
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap text-sm text-muted">
+                  {!compact && r.model ? `${r.model} · ` : ""}
+                  {r.durationMs != null ? `${(r.durationMs / 1000).toFixed(1)} s` : "–"}
+                  {!compact && r.promptTokens != null ? ` · ${(r.promptTokens ?? 0) + (r.completionTokens ?? 0)} Tokens` : ""}
+                </Table.Cell>
+              </Table.Row>
+            ))}
+          </Table.Body>
+        </Table.Content>
+      </Table.ScrollContainer>
+    </Table>
+  );
+}
+
+export function RunsPage() {
+  const [limit, setLimit] = useState("50");
+  const [onlyErrors, setOnlyErrors] = useState("all");
+  const q = useQuery({ queryKey: ["runs", limit], queryFn: () => api.get<Run[]>(`/runs?limit=${limit}`), refetchInterval: 10_000 });
+  const runs = (q.data ?? []).filter((r) => onlyErrors === "all" || r.error);
+  return (
+    <>
+      <PageHeader
+        title="Protokoll"
+        description="Jede Anfrage an einen Agenten wird protokolliert – wer gefragt hat, welcher Agent geantwortet hat, welche Quellen genutzt wurden und ob Fehler auftraten."
+        actions={
+          <>
+            <SelectField
+              label="Anzeigen"
+              className="w-40"
+              value={onlyErrors}
+              onChange={setOnlyErrors}
+              options={[
+                { id: "all", label: "Alle Anfragen" },
+                { id: "errors", label: "Nur Fehler" },
+              ]}
+            />
+            <SelectField
+              label="Anzahl"
+              className="w-28"
+              value={limit}
+              onChange={setLimit}
+              options={["50", "100", "250", "500"].map((n) => ({ id: n, label: n }))}
+            />
+          </>
+        }
+      />
+      {q.isPending ? <Loading /> : q.isError ? <ErrorBox error={q.error} /> : <RunsTable runs={runs} />}
+    </>
+  );
+}

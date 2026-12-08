@@ -1,0 +1,35 @@
+import { PgBoss } from "pg-boss";
+import type { Env } from "./config.ts";
+
+export const QUEUES = {
+  ingestDocument: "document.ingest",
+  syncSource: "source.sync",
+  syncAllSources: "source.sync-all",
+} as const;
+
+export type IngestDocumentJob = { documentId: string };
+export type SyncSourceJob = { sourceId: string };
+
+export async function createBoss(config: Pick<Env, "DATABASE_URL">, opts: { worker: boolean }): Promise<PgBoss> {
+  const boss = new PgBoss({
+    connectionString: config.DATABASE_URL,
+    schema: "pgboss",
+    // Nur der Worker übernimmt Wartung und Cron; der Server stellt lediglich Jobs ein.
+    supervise: opts.worker,
+    schedule: opts.worker,
+  });
+  boss.on("error", (err) => console.error("[pg-boss]", err));
+  await boss.start();
+  // "stately": je Schlüssel (Dokument bzw. Quelle) höchstens ein wartender und ein aktiver Job –
+  // verhindert doppelte, parallele Indexierungen derselben Quelle.
+  await boss.createQueue(QUEUES.ingestDocument, { policy: "stately" });
+  await boss.createQueue(QUEUES.syncSource, { policy: "stately" });
+  await boss.createQueue(QUEUES.syncAllSources, { policy: "stately" });
+  return boss;
+}
+
+/** Stellt einen Job ein; der Schlüssel (Dokument-/Quellen-ID) sorgt für Deduplizierung. */
+export function sendJob(boss: PgBoss, queue: string, data: Partial<IngestDocumentJob & SyncSourceJob>): Promise<string | null> {
+  const key = data.documentId ?? data.sourceId;
+  return boss.send(queue, data, key ? { singletonKey: key } : {});
+}

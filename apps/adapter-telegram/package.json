@@ -1,0 +1,13 @@
+{
+  "name": "@zorma/adapter-telegram",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@zorma/channel-sdk": "workspace:*",
+    "grammy": "^1.48.0"
+  },
+  "exports": {
+    ".": "./src/adapter.ts"
+  }
+}

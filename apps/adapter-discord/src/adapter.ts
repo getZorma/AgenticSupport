@@ -1,0 +1,90 @@
+import { ActivityType, ChannelType, Client, Events, GatewayIntentBits, Partials } from "discord.js";
+import { FRIENDLY_ERROR, deliverReply, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
+
+export type DiscordConfig = { botToken: string };
+
+/** Startet den Discord-Bot (ausgehende Gateway-Verbindung). Wirft bei ungültigem Token oder fehlendem Intent. */
+export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): Promise<RunningAdapter> {
+  if (!config.botToken) throw new Error("Bot-Token fehlt");
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.DirectMessages,
+      // Privilegierter Intent – im Discord Developer Portal aktivieren
+      GatewayIntentBits.MessageContent,
+    ],
+    partials: [Partials.Channel], // nötig für Direktnachrichten
+  });
+
+  client.on(Events.MessageCreate, async (message) => {
+    if (message.author.bot || !client.user) return;
+    const isDirect = message.channel.type === ChannelType.DM;
+    const mentioned = message.mentions.users.has(client.user.id);
+    const replyToBot = message.mentions.repliedUser?.id === client.user.id;
+    // In Servern nur reagieren, wenn der Bot gemeint ist: @Erwähnung oder Antwort auf seine Nachricht
+    if (!isDirect && !mentioned && !replyToBot) return;
+    if (!message.channel.isSendable()) return;
+    const channel = message.channel;
+
+    const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, "g"), "").trim();
+    const typing = () => channel.sendTyping();
+    await typing().catch(() => {});
+    const keepTyping = setInterval(() => typing().catch(() => {}), 8000);
+    const channelName = "name" in channel && channel.name ? `#${channel.name}` : undefined;
+    try {
+      const reply = await ctx.zorma.handleMessage({
+        channel: "discord",
+        channelUserId: message.author.id,
+        channelUserName: message.member?.displayName ?? message.author.globalName ?? message.author.username,
+        // Threads haben eigene IDs → eigene Unterhaltung und eigene Bindung möglich
+        conversationId: message.channelId,
+        conversationType: isDirect ? "direct" : "group",
+        ...(channelName ? { conversationName: message.guild ? `${message.guild.name} › ${channelName}` : channelName } : {}),
+        text,
+      });
+      clearInterval(keepTyping);
+      await deliverReply(
+        reply,
+        {
+          typing,
+          // Im DM ganz normal schreiben; im Kanal die erste Nachricht als Antwort (ohne Ping), damit klar ist, wem sie gilt
+          send: (part, i) =>
+            !isDirect && i === 0 ? message.reply({ content: part, allowedMentions: { repliedUser: false } }) : channel.send(part),
+        },
+        { maxLength: 1900, humanTyping: ctx.humanTyping() },
+      );
+    } catch (err) {
+      console.error("[discord]", err);
+      await channel.send(FRIENDLY_ERROR).catch(() => {});
+    } finally {
+      clearInterval(keepTyping);
+    }
+  });
+
+  client.on(Events.Error, (err) => ctx.onError(err));
+  client.on(Events.ShardDisconnect, (event) => {
+    if (event.code === 4014) ctx.onError(new Error("Discord verweigert den „Message Content Intent“ – im Developer Portal unter Bot aktivieren"));
+  });
+
+  const ready = new Promise<void>((resolve) => client.once(Events.ClientReady, () => resolve()));
+  try {
+    await client.login(config.botToken);
+    await Promise.race([ready, new Promise((_, reject) => setTimeout(() => reject(new Error("Discord hat nicht rechtzeitig geantwortet")), 30_000))]);
+  } catch (err) {
+    await client.destroy().catch(() => {});
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/token/i.test(msg)) throw new Error("Discord lehnt den Bot-Token ab – bitte im Developer Portal prüfen");
+    if (/disallowed intents/i.test(msg)) throw new Error("Im Discord Developer Portal unter Bot den „Message Content Intent“ aktivieren");
+    throw err;
+  }
+
+  // Transparenz: Status zeigt, dass es ein KI-Assistent ist
+  client.user!.setPresence({ activities: [{ name: "Custom Status", state: "KI-Assistent · schreib mir einfach", type: ActivityType.Custom }], status: "online" });
+
+  return {
+    account: client.user!.tag,
+    detail: `Auf ${client.guilds.cache.size} Server(n)`,
+    stop: () => client.destroy(),
+  };
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "{{CLIENT_ID}}",
+  "developer": {
+    "name": "{{FIRMENNAME}}",
+    "websiteUrl": "https://{{DOMAIN}}",
+    "privacyUrl": "https://{{DOMAIN}}/datenschutz",
+    "termsOfUseUrl": "https://{{DOMAIN}}/nutzungsbedingungen"
+  },
+  "name": { "short": "Zorma", "full": "Zorma – KI-Agenten" },
+  "description": {
+    "short": "KI-Agenten mit Zugriff auf das Unternehmenswissen",
+    "full": "Zorma beantwortet Fragen auf Basis der zentralen Wissensdatenbank. Befehle: /agents, /ask <agent> <frage>, /agent <name>, /link <code>."
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "accentColor": "#2563EB",
+  "bots": [
+    {
+      "botId": "{{CLIENT_ID}}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "team", "groupChat"],
+          "commands": [
+            { "title": "agents", "description": "Verfügbare Agenten anzeigen" },
+            { "title": "ask", "description": "Bestimmten Agenten fragen: ask <agent> <frage>" },
+            { "title": "agent", "description": "Assistenten wechseln, z. B. agent it-support" },
+            { "title": "link", "description": "Konto verknüpfen: link <code>" },
+            { "title": "help", "description": "Hilfe" }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": []
+}

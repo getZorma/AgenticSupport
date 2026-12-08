@@ -1,0 +1,25 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+:root {
+  /* ruhiges, professionelles Blau als Akzent */
+  --accent: oklch(0.52 0.14 255);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-feature-settings: "cv11", "ss01";
+}
+
+@layer components {
+  .card__title {
+    font-weight: 600;
+  }
+}

@@ -1,0 +1,420 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import type { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import {
+  createLinkCode,
+  effectiveSpaceIds,
+  getAgentBySlug,
+  hashPassword,
+  keepSecret,
+  maskSecret,
+  QUEUES,
+  runAgent,
+  searchKnowledge,
+  SUPPORTED_EXTENSIONS,
+  wikiJsConfigSchema,
+} from "@zorma/core";
+import { body, removeSpaceFiles, type AppDeps } from "../app.ts";
+import type { AuthVars } from "../auth.ts";
+
+const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "nur Kleinbuchstaben, Ziffern und Bindestriche");
+const channelEnum = z.enum(["teams", "discord", "telegram", "web"]);
+
+export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
+  const { sql, env, settings: store } = deps;
+  const secrets = store.secrets;
+
+  // ---- Nutzer -------------------------------------------------------------------------
+  const userSelect = (where = sql``) => sql`
+    select u.id, u.display_name, u.email, u.role, (u.password_hash is not null) as has_password, u.default_agent_id, u.created_at, u.last_login_at,
+           coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name))
+                     from channel_identities ci where ci.user_id = u.id), '[]') as identities,
+           coalesce((select json_agg(json_build_object('id', g.id, 'name', g.name) order by g.name)
+                     from group_members m join groups g on g.id = m.group_id where m.user_id = u.id), '[]') as groups
+    from users u ${where} order by u.display_name`;
+
+  api.get("/users", async (c) => c.json(await userSelect()));
+
+  const userSchema = z.object({
+    displayName: z.string().trim().min(1, "Name fehlt"),
+    email: z.email("Ungültige E-Mail-Adresse").transform((e) => e.toLowerCase()).nullable().optional(),
+    role: z.enum(["admin", "user"]).default("user"),
+  });
+  api.post("/users", async (c) => {
+    const b = await body(c, userSchema);
+    const [user] = await sql<{ id: string }[]>`
+      insert into users (display_name, email, role) values (${b.displayName}, ${b.email ?? null}, ${b.role}) returning id`;
+    const [row] = await userSelect(sql`where u.id = ${user!.id}`);
+    return c.json(row, 201);
+  });
+  api.patch("/users/:id", async (c) => {
+    const id = c.req.param("id");
+    const b = await body(c, userSchema.partial().extend({ password: z.string().min(10, "Das Passwort braucht mindestens 10 Zeichen").optional() }));
+    const me = c.get("me");
+    if (me?.id === id && b.role === "user") throw new HTTPException(400, { message: "Du kannst dir die Admin-Rolle nicht selbst entziehen" });
+    const fields: Record<string, unknown> = {};
+    if (b.displayName !== undefined) fields.display_name = b.displayName;
+    if (b.email !== undefined) fields.email = b.email;
+    if (b.role !== undefined) fields.role = b.role;
+    if (b.password) fields.password_hash = await hashPassword(b.password);
+    if (Object.keys(fields).length) await sql`update users set ${sql(fields)} where id = ${id}`;
+    if (b.role === "user") await sql`delete from sessions where user_id = ${id}`;
+    const [row] = await userSelect(sql`where u.id = ${id}`);
+    if (!row) throw new HTTPException(404, { message: "Nutzer nicht gefunden" });
+    return c.json(row);
+  });
+  api.delete("/users/:id", async (c) => {
+    if (c.get("me")?.id === c.req.param("id")) throw new HTTPException(400, { message: "Du kannst dein eigenes Konto nicht löschen" });
+    await sql`delete from users where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
+  });
+  api.post("/users/:id/link-codes", async (c) => c.json(await createLinkCode(sql, c.req.param("id")), 201));
+  api.delete("/users/:id/identities/:channel", async (c) => {
+    await sql`delete from channel_identities where user_id = ${c.req.param("id")} and channel = ${c.req.param("channel")}`;
+    return c.body(null, 204);
+  });
+
+  // ---- Gruppen ------------------------------------------------------------------------
+  api.get("/groups", async (c) =>
+    c.json(await sql`select g.id, g.slug, g.name, (select count(*)::int from group_members m where m.group_id = g.id) as members from groups g order by name`),
+  );
+  api.post("/groups", async (c) => {
+    const b = await body(c, z.object({ slug, name: z.string().trim().min(1) }));
+    const [group] = await sql`insert into groups (slug, name) values (${b.slug}, ${b.name}) returning id, slug, name`;
+    return c.json({ ...group, members: 0 }, 201);
+  });
+  api.patch("/groups/:id", async (c) => {
+    const b = await body(c, z.object({ name: z.string().trim().min(1) }));
+    const [group] = await sql`update groups set name = ${b.name} where id = ${c.req.param("id")} returning id, slug, name`;
+    if (!group) throw new HTTPException(404, { message: "Gruppe nicht gefunden" });
+    return c.json(group);
+  });
+  api.delete("/groups/:id", async (c) => {
+    const [used] = await sql`select 1 from agents where owner_group_id = ${c.req.param("id")} limit 1`;
+    if (used) throw new HTTPException(400, { message: "Die Gruppe besitzt noch Agenten – diese zuerst löschen oder umstellen" });
+    await sql`delete from space_access where principal_type = 'group' and principal_id = ${c.req.param("id")}`;
+    await sql`delete from groups where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
+  });
+  api.get("/groups/:id/members", async (c) =>
+    c.json(await sql`
+      select u.id, u.display_name, u.email from group_members m join users u on u.id = m.user_id
+      where m.group_id = ${c.req.param("id")} order by u.display_name`),
+  );
+  api.post("/groups/:id/members", async (c) => {
+    const b = await body(c, z.object({ userId: z.uuid() }));
+    await sql`insert into group_members (group_id, user_id) values (${c.req.param("id")}, ${b.userId}) on conflict do nothing`;
+    return c.body(null, 204);
+  });
+  api.delete("/groups/:id/members/:userId", async (c) => {
+    await sql`delete from group_members where group_id = ${c.req.param("id")} and user_id = ${c.req.param("userId")}`;
+    return c.body(null, 204);
+  });
+
+  // ---- Wissensbereiche & Rechte ----------------------------------------------------------
+  api.get("/spaces", async (c) =>
+    c.json(await sql`
+      select s.id, s.slug, s.name, s.description, s.created_at,
+             (select count(*)::int from documents d where d.space_id = s.id) as documents,
+             (select coalesce(json_agg(json_build_object('principalType', a.principal_type, 'principalId', a.principal_id, 'permission', a.permission)), '[]')
+                from space_access a where a.space_id = s.id) as access
+      from knowledge_spaces s order by s.name`),
+  );
+  api.post("/spaces", async (c) => {
+    const b = await body(c, z.object({ slug, name: z.string().trim().min(1), description: z.string().default("") }));
+    const space = await sql.begin(async (tx) => {
+      const [s] = await tx<{ id: string }[]>`insert into knowledge_spaces (slug, name, description) values (${b.slug}, ${b.name}, ${b.description}) returning *`;
+      await tx`insert into sources (space_id, type, name) values (${s!.id}, 'upload', 'Uploads')`;
+      return s;
+    });
+    return c.json({ ...space, documents: 0, access: [] }, 201);
+  });
+  api.patch("/spaces/:id", async (c) => {
+    const b = await body(c, z.object({ name: z.string().trim().min(1).optional(), description: z.string().optional() }));
+    const fields = Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined));
+    if (Object.keys(fields).length) await sql`update knowledge_spaces set ${sql(fields)} where id = ${c.req.param("id")}`;
+    const [space] = await sql`select * from knowledge_spaces where id = ${c.req.param("id")}`;
+    if (!space) throw new HTTPException(404, { message: "Wissensbereich nicht gefunden" });
+    return c.json(space);
+  });
+  api.delete("/spaces/:id", async (c) => {
+    const id = c.req.param("id");
+    await sql`delete from knowledge_spaces where id = ${id}`;
+    await sql`update channel_bindings set allowed_space_ids = array_remove(allowed_space_ids, ${id}::uuid)`;
+    await removeSpaceFiles(env, id);
+    return c.body(null, 204);
+  });
+  const accessSchema = z.discriminatedUnion("principalType", [
+    z.object({ principalType: z.literal("everyone"), permission: z.enum(["read", "write"]).default("read") }),
+    z.object({ principalType: z.enum(["user", "group"]), principalId: z.uuid(), permission: z.enum(["read", "write"]).default("read") }),
+  ]);
+  api.post("/spaces/:id/access", async (c) => {
+    const b = await body(c, accessSchema);
+    const principalId = "principalId" in b ? b.principalId : null;
+    await sql`
+      insert into space_access (space_id, principal_type, principal_id, permission)
+      values (${c.req.param("id")}, ${b.principalType}, ${principalId}, ${b.permission})
+      on conflict (space_id, principal_type, coalesce(principal_id, '00000000-0000-0000-0000-000000000000'))
+      do update set permission = excluded.permission`;
+    return c.body(null, 204);
+  });
+  api.delete("/spaces/:id/access", async (c) => {
+    const b = await body(c, z.object({ principalType: z.enum(["everyone", "user", "group"]), principalId: z.uuid().nullable().optional() }));
+    await sql`
+      delete from space_access where space_id = ${c.req.param("id")} and principal_type = ${b.principalType}
+        and principal_id is not distinct from ${b.principalId ?? null}`;
+    return c.body(null, 204);
+  });
+
+  // ---- Dokumente -------------------------------------------------------------------------
+  api.get("/spaces/:id/documents", async (c) =>
+    c.json(await sql`
+      select d.id, d.title, d.uri, d.mime_type, d.status, d.error, d.indexed_at, d.updated_at, s.type as source_type, s.name as source_name,
+             (select count(*)::int from chunks ch where ch.document_id = d.id) as chunks
+      from documents d join sources s on s.id = d.source_id
+      where d.space_id = ${c.req.param("id")} order by d.title`),
+  );
+  api.post("/spaces/:id/documents", async (c) => {
+    const spaceId = c.req.param("id");
+    const maxMb = store.get().knowledge.maxUploadMb;
+    const form = await c.req.parseBody();
+    const file = form.file;
+    if (!(file instanceof File)) throw new HTTPException(400, { message: "Feld 'file' (multipart/form-data) fehlt" });
+    if (file.size > maxMb * 1024 * 1024) throw new HTTPException(413, { message: `Die Datei ist größer als ${maxMb} MB` });
+    const ext = extname(file.name).toLowerCase();
+    if (!SUPPORTED_EXTENSIONS.includes(ext)) throw new HTTPException(415, { message: `Dateityp nicht unterstützt. Erlaubt: ${SUPPORTED_EXTENSIONS.join(", ")}` });
+
+    const [source] = await sql<{ id: string }[]>`select id from sources where space_id = ${spaceId} and type = 'upload'`;
+    if (!source) throw new HTTPException(404, { message: "Wissensbereich nicht gefunden" });
+    const title = typeof form.title === "string" && form.title ? form.title : file.name.replace(/\.[^.]+$/, "");
+    const safeName = file.name.replace(/[^\w.\-]+/g, "_");
+
+    const [doc] = await sql<{ id: string; filePath: string | null }[]>`
+      insert into documents (source_id, space_id, external_id, title, mime_type, status)
+      values (${source.id}, ${spaceId}, ${safeName}, ${title}, ${file.type || null}, 'pending')
+      on conflict (source_id, external_id) do update set title = excluded.title, mime_type = excluded.mime_type, status = 'pending', updated_at = now()
+      returning id, file_path`;
+    const dir = join(env.UPLOAD_DIR, spaceId);
+    const path = join(dir, `${doc!.id}-${safeName}`);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path, Buffer.from(await file.arrayBuffer()));
+    if (doc!.filePath && doc!.filePath !== path) await rm(doc!.filePath, { force: true });
+    await sql`update documents set file_path = ${path} where id = ${doc!.id}`;
+    await deps.enqueue(QUEUES.ingestDocument, { documentId: doc!.id });
+    return c.json({ id: doc!.id, title, status: "pending" }, 202);
+  });
+  api.post("/documents/:id/reindex", async (c) => {
+    await sql`update documents set content_hash = null, status = 'pending' where id = ${c.req.param("id")}`;
+    await deps.enqueue(QUEUES.ingestDocument, { documentId: c.req.param("id") });
+    return c.body(null, 202);
+  });
+  api.delete("/documents/:id", async (c) => {
+    const [doc] = await sql<{ filePath: string | null }[]>`delete from documents where id = ${c.req.param("id")} returning file_path`;
+    if (doc?.filePath) await rm(doc.filePath, { force: true });
+    return c.body(null, 204);
+  });
+
+  // ---- Quellen (Wiki.js) ------------------------------------------------------------------
+  const sourceView = (r: { config: Record<string, unknown>; [k: string]: unknown }) => ({
+    ...r,
+    config: { ...r.config, ...(r.config.apiKey !== undefined ? { apiKey: maskSecret(String(r.config.apiKey)) } : {}) },
+  });
+  const selectSources = (where = sql``) => sql<{ config: Record<string, unknown> }[]>`
+    select s.id, s.space_id, s.type, s.name, s.config, s.last_synced_at as last_sync_at, s.last_error, s.created_at,
+           (select count(*)::int from documents d where d.source_id = s.id) as documents
+    from sources s ${where} order by s.created_at`;
+  api.get("/sources", async (c) => c.json((await selectSources()).map(sourceView)));
+  api.post("/sources", async (c) => {
+    const b = await body(c, z.object({ spaceId: z.uuid(), type: z.literal("wikijs"), name: z.string().trim().min(1), config: wikiJsConfigSchema }));
+    const config = { ...b.config, apiKey: secrets.encrypt(b.config.apiKey) };
+    const [source] = await sql<{ id: string }[]>`
+      insert into sources (space_id, type, name, config) values (${b.spaceId}, ${b.type}, ${b.name}, ${sql.json(config)}) returning id`;
+    await deps.enqueue(QUEUES.syncSource, { sourceId: source!.id });
+    const [row] = await selectSources(sql`where s.id = ${source!.id}`);
+    return c.json(sourceView(row!), 201);
+  });
+  api.patch("/sources/:id", async (c) => {
+    const id = c.req.param("id");
+    const b = await body(c, z.object({ name: z.string().trim().min(1).optional(), config: wikiJsConfigSchema.partial().optional() }));
+    const [current] = await sql<{ type: string; config: Record<string, unknown> }[]>`select type, config from sources where id = ${id}`;
+    if (!current || current.type !== "wikijs") throw new HTTPException(404, { message: "Quelle nicht gefunden" });
+    if (b.name) await sql`update sources set name = ${b.name} where id = ${id}`;
+    if (b.config) {
+      const merged = { ...current.config, ...b.config };
+      const apiKey = keepSecret(b.config.apiKey, String(current.config.apiKey ?? ""));
+      const config = wikiJsConfigSchema.parse({ ...merged, apiKey });
+      await sql`update sources set config = ${sql.json({ ...config, apiKey: secrets.encrypt(apiKey) })} where id = ${id}`;
+      await deps.enqueue(QUEUES.syncSource, { sourceId: id });
+    }
+    const [row] = await selectSources(sql`where s.id = ${id}`);
+    return c.json(sourceView(row!));
+  });
+  api.post("/sources/:id/sync", async (c) => {
+    await deps.enqueue(QUEUES.syncSource, { sourceId: c.req.param("id") });
+    return c.body(null, 202);
+  });
+  api.delete("/sources/:id", async (c) => {
+    await sql`delete from sources where id = ${c.req.param("id")} and type <> 'upload'`;
+    return c.body(null, 204);
+  });
+
+  // ---- Agenten -----------------------------------------------------------------------------
+  const agentSchema = z.object({
+    slug,
+    name: z.string().trim().min(1, "Name fehlt"),
+    description: z.string().default(""),
+    visibility: z.enum(["personal", "group", "global"]),
+    ownerUserId: z.uuid().nullable().default(null),
+    ownerGroupId: z.uuid().nullable().default(null),
+    model: z.string().trim().nullable().default(null).transform((m) => m || null),
+    instructions: z.string().default(""),
+    retrievalMode: z.enum(["always", "tool", "off"]).default("always"),
+    topK: z.number().int().min(1).max(50).default(6),
+    temperature: z.number().min(0).max(2).nullable().default(null),
+    enabled: z.boolean().default(true),
+    addressForm: z.enum(["du", "sie"]).default("du"),
+    persona: z.string().default(""),
+    spaceIds: z.array(z.uuid()).default([]),
+  });
+  const ownerCheck = (b: { visibility?: string; ownerUserId?: string | null; ownerGroupId?: string | null }) => {
+    if (b.visibility === "personal" && !b.ownerUserId) throw new HTTPException(400, { message: "Persönliche Agenten brauchen eine Besitzerin bzw. einen Besitzer" });
+    if (b.visibility === "group" && !b.ownerGroupId) throw new HTTPException(400, { message: "Gruppen-Agenten brauchen eine Gruppe" });
+    return {
+      ownerUserId: b.visibility === "personal" ? b.ownerUserId! : null,
+      ownerGroupId: b.visibility === "group" ? b.ownerGroupId! : null,
+    };
+  };
+  const selectAgents = (where = sql``) => sql`
+    select a.*, coalesce(array_agg(x.space_id) filter (where x.space_id is not null), '{}') as space_ids
+    from agents a left join agent_spaces x on x.agent_id = a.id ${where}
+    group by a.id order by a.visibility desc, a.name`;
+
+  api.get("/agents", async (c) => c.json(await selectAgents()));
+  api.post("/agents", async (c) => {
+    const b = await body(c, agentSchema);
+    const owners = ownerCheck(b);
+    const id = await sql.begin(async (tx) => {
+      const [a] = await tx<{ id: string }[]>`
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona)
+        values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona})
+        returning id`;
+      for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
+      return a!.id;
+    });
+    const [row] = await selectAgents(sql`where a.id = ${id}`);
+    return c.json(row, 201);
+  });
+  api.patch("/agents/:id", async (c) => {
+    const id = c.req.param("id");
+    const b = await body(c, agentSchema.partial().omit({ slug: true }));
+    const { spaceIds, ...fields } = b;
+    const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
+      select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
+    if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
+    if (fields.visibility !== undefined || fields.ownerUserId !== undefined || fields.ownerGroupId !== undefined) {
+      Object.assign(fields, ownerCheck({ ...current, ...fields }));
+    }
+    if (current.slug === store.get().chat.defaultAgent && ((fields.visibility && fields.visibility !== "global") || fields.enabled === false)) {
+      throw new HTTPException(400, { message: "Das ist der Standard-Agent – er muss global und aktiv bleiben (Einstellungen › Chat)" });
+    }
+    const columns = Object.fromEntries(
+      Object.entries(fields)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`), v]),
+    );
+    await sql.begin(async (tx) => {
+      if (Object.keys(columns).length) await tx`update agents set ${tx(columns)}, updated_at = now() where id = ${id}`;
+      if (spaceIds) {
+        await tx`delete from agent_spaces where agent_id = ${id}`;
+        for (const spaceId of spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${id}, ${spaceId})`;
+      }
+    });
+    const [row] = await selectAgents(sql`where a.id = ${id}`);
+    return c.json(row);
+  });
+  api.delete("/agents/:id", async (c) => {
+    const [agent] = await sql<{ slug: string }[]>`select slug from agents where id = ${c.req.param("id")}`;
+    if (agent?.slug === store.get().chat.defaultAgent) {
+      throw new HTTPException(400, { message: "Der Standard-Agent kann nicht gelöscht werden – erst unter Einstellungen › Chat einen anderen wählen" });
+    }
+    await sql`delete from agents where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
+  });
+
+  // ---- Unterhaltungen & Kanalbindungen ----------------------------------------------------
+  api.get("/conversations", async (c) =>
+    c.json(await sql`
+      select cv.id, cv.channel, cv.external_id, cv.type, cv.title, cv.last_message_at,
+             case when b.agent_id is null then null else
+               json_build_object('agentId', b.agent_id, 'agentName', a.name, 'agentSlug', a.slug, 'allowedSpaceIds', b.allowed_space_ids) end as binding
+      from conversations cv
+      left join channel_bindings b on b.channel = cv.channel and b.conversation_id = cv.external_id
+      left join agents a on a.id = b.agent_id
+      where cv.type = 'group'
+      order by cv.last_message_at desc nulls last`),
+  );
+  api.get("/bindings", async (c) =>
+    c.json(await sql`select b.*, a.slug as agent_slug from channel_bindings b join agents a on a.id = b.agent_id order by b.channel, b.conversation_id`),
+  );
+  api.put("/bindings", async (c) => {
+    const b = await body(c, z.object({
+      channel: channelEnum,
+      conversationId: z.string().min(1),
+      agentSlug: slug,
+      allowedSpaceIds: z.array(z.uuid()).default([]),
+    }));
+    const agent = await getAgentBySlug(sql, b.agentSlug);
+    if (!agent) throw new HTTPException(404, { message: "Agent nicht gefunden" });
+    await sql`
+      insert into channel_bindings (channel, conversation_id, agent_id, allowed_space_ids)
+      values (${b.channel}, ${b.conversationId}, ${agent.id}, ${b.allowedSpaceIds}::uuid[])
+      on conflict (channel, conversation_id) do update set agent_id = excluded.agent_id, allowed_space_ids = excluded.allowed_space_ids`;
+    return c.body(null, 204);
+  });
+  api.delete("/bindings/:channel/:conversationId", async (c) => {
+    await sql`delete from channel_bindings where channel = ${c.req.param("channel")} and conversation_id = ${c.req.param("conversationId")}`;
+    return c.body(null, 204);
+  });
+
+  // ---- Testen ---------------------------------------------------------------------------------
+  const resolveForUser = async (userId: string, agentSlug: string | undefined) => {
+    const agent = await getAgentBySlug(sql, agentSlug ?? store.get().chat.defaultAgent);
+    if (!agent) throw new HTTPException(404, { message: "Agent nicht gefunden" });
+    const spaceIds = await effectiveSpaceIds(sql, { agentId: agent.id, userId, scope: { type: "direct" } });
+    return { agent, spaceIds };
+  };
+
+  api.post("/search", async (c) => {
+    const b = await body(c, z.object({ userId: z.uuid(), agentSlug: slug.optional(), query: z.string().min(1), limit: z.number().int().min(1).max(50).default(8) }));
+    const { spaceIds } = await resolveForUser(b.userId, b.agentSlug);
+    const hits = await searchKnowledge(deps, b.query, spaceIds, b.limit);
+    return c.json({
+      spaceIds,
+      hits: hits.map((h) => ({ title: h.title, uri: h.uri, space: h.spaceName, heading: h.heading, content: h.content, score: h.score })),
+    });
+  });
+
+  api.post("/playground", async (c) => {
+    const b = await body(c, z.object({ userId: z.uuid(), agentSlug: slug, text: z.string().trim().min(1).max(20_000) }));
+    const { agent, spaceIds } = await resolveForUser(b.userId, b.agentSlug);
+    const [user] = await sql<{ displayName: string }[]>`select display_name from users where id = ${b.userId}`;
+    if (!user) throw new HTTPException(404, { message: "Nutzer nicht gefunden" });
+    try {
+      const out = await runAgent(deps, { agent, userName: user.displayName, text: b.text, history: [], spaceIds });
+      return c.json({ text: out.text, messages: out.messages, sources: out.sources, model: out.model, toolCalls: out.toolCalls });
+    } catch (err) {
+      throw new HTTPException(502, { message: `Der KI-Endpunkt hat nicht geantwortet: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  });
+
+  api.get("/runs", async (c) =>
+    c.json(await sql`
+      select r.id, r.created_at, a.slug as agent_slug, a.name as agent_name, u.display_name as user_name, r.model, r.prompt_tokens,
+             r.completion_tokens, r.duration_ms, r.tool_calls, r.sources, r.error
+      from runs r left join agents a on a.id = r.agent_id left join users u on u.id = r.user_id
+      order by r.created_at desc limit ${Math.min(Number(c.req.query("limit") ?? 50) || 50, 500)}`),
+  );
+}

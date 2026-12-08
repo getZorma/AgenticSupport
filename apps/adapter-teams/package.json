@@ -1,0 +1,14 @@
+{
+  "name": "@zorma/adapter-teams",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@microsoft/teams.apps": "^2.2.1",
+    "@microsoft/teams.api": "^2.2.1",
+    "@zorma/channel-sdk": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/adapter.ts"
+  }
+}

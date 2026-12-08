@@ -1,0 +1,205 @@
+// Typen und Client gemäß docs/dashboard-api.md
+
+export const SECRET_MASK = "••••••••";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers: {} };
+  if (body instanceof FormData) {
+    init.body = body;
+  } else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    (init.headers as Record<string, string>)["content-type"] = "application/json";
+  } else if (method !== "GET") {
+    // CSRF-Schutz: schreibende Requests immer mit JSON-Content-Type
+    init.body = "{}";
+    (init.headers as Record<string, string>)["content-type"] = "application/json";
+  }
+  const res = await fetch(`/api/v1${path}`, init);
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new Event("zorma:unauthorized"));
+  }
+  if (!res.ok) {
+    let message = `Fehler ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      /* kein JSON */
+    }
+    throw new ApiError(res.status, message);
+  }
+  if (res.status === 204 || res.status === 202) {
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>("GET", path),
+  post: <T = void>(path: string, body?: unknown) => request<T>("POST", path, body),
+  put: <T = void>(path: string, body?: unknown) => request<T>("PUT", path, body),
+  patch: <T = void>(path: string, body?: unknown) => request<T>("PATCH", path, body),
+  del: <T = void>(path: string, body?: unknown) => request<T>("DELETE", path, body),
+};
+
+export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// ---- Typen -------------------------------------------------------------------
+
+export type Me = { id: string; displayName: string; email: string };
+export type AuthState = { setupRequired: boolean; user: Me | null };
+
+export type ChannelName = "telegram" | "discord" | "teams";
+export type ChannelState = "off" | "starting" | "running" | "error";
+export type ChannelStatus = {
+  channel: ChannelName;
+  enabled: boolean;
+  state: ChannelState;
+  detail: string;
+  account: string | null;
+  updatedAt: string | null;
+};
+
+export type Run = {
+  id: string;
+  createdAt: string;
+  agentSlug: string | null;
+  userName: string | null;
+  model: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  durationMs: number | null;
+  toolCalls: number | null;
+  sources: { title: string; uri: string | null; space: string }[] | null;
+  error: string | null;
+};
+
+export type Overview = {
+  checklist: { llm: boolean; knowledge: boolean; channels: boolean; users: boolean };
+  llm: { configured: boolean; chatModel: string; embeddingModel: string; dimensions: number | null };
+  channels: ChannelStatus[];
+  counts: {
+    users: number;
+    linkedUsers: number;
+    agents: number;
+    spaces: number;
+    documents: number;
+    documentsPending: number;
+    documentsFailed: number;
+    runs24h: number;
+    errors24h: number;
+  };
+  recentRuns: Run[];
+};
+
+export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; embeddingModel: string; embeddingBatchSize: number };
+export type KnowledgeSettings = { textSearchConfig: string; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string };
+export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean };
+export type Settings = {
+  llm: LlmSettings;
+  knowledge: KnowledgeSettings;
+  chat: ChatSettings;
+  index: { model: string; dimensions: number; textSearch: string } | null;
+};
+export type LlmTestResult = {
+  models: string[];
+  modelsError?: string;
+  chat?: { ok: boolean; ms: number; error?: string };
+  embedding?: { ok: boolean; dimensions?: number; error?: string };
+};
+
+export type TelegramConfig = { enabled: boolean; botToken: string };
+export type DiscordConfig = { enabled: boolean; botToken: string };
+export type TeamsConfig = { enabled: boolean; clientId: string; clientSecret: string; tenantId: string; socketMode: boolean; publicUrl: string };
+export type Channels = {
+  telegram: TelegramConfig & { status: ChannelStatus };
+  discord: DiscordConfig & { status: ChannelStatus };
+  teams: TeamsConfig & { status: ChannelStatus };
+};
+
+export type Conversation = {
+  id: string;
+  channel: ChannelName | "web";
+  externalId: string;
+  type: "direct" | "group";
+  title: string | null;
+  lastMessageAt: string | null;
+  binding: { agentId: string; agentName: string; allowedSpaceIds: string[] } | null;
+};
+
+export type User = {
+  id: string;
+  displayName: string;
+  email: string | null;
+  role: "admin" | "user";
+  hasPassword: boolean;
+  defaultAgentId: string | null;
+  identities: { channel: string; externalId: string }[];
+  groups: { id: string; name: string }[];
+  createdAt: string;
+};
+export type Group = { id: string; slug: string; name: string; members: number };
+export type GroupMember = { id: string; displayName: string; email: string | null };
+
+export type Access = { principalType: "everyone" | "group" | "user"; principalId: string | null; permission: "read" | "write" };
+export type Space = { id: string; slug: string; name: string; description: string; documents: number; access: Access[] };
+export type Document = {
+  id: string;
+  title: string;
+  uri: string | null;
+  mimeType: string | null;
+  status: "pending" | "indexed" | "failed";
+  error: string | null;
+  indexedAt: string | null;
+  updatedAt: string;
+  sourceType: "upload" | "wikijs";
+  sourceName: string;
+  chunks: number;
+};
+export type Source = {
+  id: string;
+  spaceId: string;
+  type: "upload" | "wikijs";
+  name: string;
+  config: { baseUrl?: string; apiKey?: string; pathPrefix?: string; locale?: string };
+  documents: number;
+  lastSyncAt: string | null;
+  lastError: string | null;
+};
+
+export type Agent = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  visibility: "global" | "group" | "personal";
+  ownerUserId: string | null;
+  ownerGroupId: string | null;
+  model: string | null;
+  instructions: string;
+  retrievalMode: "always" | "tool" | "off";
+  topK: number;
+  temperature: number | null;
+  enabled: boolean;
+  addressForm: "du" | "sie";
+  persona: string;
+  spaceIds: string[];
+};
+export type AgentInput = Omit<Agent, "id">;
+
+export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };
+export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[] };
+
+export const UPLOAD_EXTENSIONS = [".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".html", ".htm", ".pdf", ".docx"];
+
+export const CHANNEL_LABELS: Record<string, string> = { telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", web: "Web" };

@@ -1,0 +1,248 @@
+# zorma-agents – Architekturkonzept (Entwurf v0.2)
+
+Stand: 07.12.2026. Baut auf [recherche-agent-frameworks.md](./recherche-agent-frameworks.md) auf.
+
+## 0. Festgelegte Rahmenbedingungen
+
+| Thema | Entscheidung | Konsequenz |
+|---|---|---|
+| Betriebsmodell | SaaS-Produkt, aber **eine eigene Instanz pro Kunde** | Keine Mandantentrennung in der Datenbank nötig. Eine Instanz entspricht einer Organisation |
+| Hosting | **On-Premise beim Kunden** | Alles läuft offline-fähig im Kundennetz. Keine Abhängigkeit von Cloud-Diensten des Herstellers |
+| KI | Der Kunde stellt eine **OpenAI-kompatible API** mit mehreren Modellen bereit (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI) | Nur `/v1/chat/completions` und `/v1/embeddings` werden genutzt. Modelle sind pro Agent wählbar |
+| Teams | Der Kunde registriert die App selbst (Entra-App plus Azure-Bot-Ressource) | Zorma liefert eine Anleitung und ein App-Manifest-Template |
+| Wissensquellen | Upload und **Wiki.js** (weitere folgen) | Indexierung in Postgres mit **pgvector** |
+| Auslieferung | **Fertiger Docker-Compose-Stack mit Bind Mounts** | Alle Daten liegen unter `./data/…` auf dem Host. Backup bedeutet: Verzeichnis sichern plus `pg_dump` |
+
+### Netzwerk-Konsequenzen On-Premise
+
+| Kanal | Verbindungsrichtung | Bedarf |
+|---|---|---|
+| Discord | nur **ausgehend** (Gateway-WebSocket) | Kein öffentlicher Endpunkt nötig |
+| Telegram | **Long Polling**, also nur ausgehend (Standard). Webhook optional | Kein öffentlicher Endpunkt nötig |
+| Teams | **eingehend**: Microsoft ruft `https://<host>/api/messages` auf | Öffentlich erreichbarer HTTPS-Endpunkt (Reverse Proxy oder DMZ) nötig. Das SDK bietet zusätzlich einen experimentellen „Socket Mode“ (nur ausgehend), laut Microsoft aber nur für die Entwicklung empfohlen. Er ist per Schalter aktivierbar |
+
+Teams ist damit der einzige Kanal, der eine Freigabe in der Firewall des Kunden braucht.
+
+## 1. Zielbild
+
+Anders als Rakazo, OpenClaw oder Hermes (ein Bot mit eigenem Gedächtnis pro Person) setzt zorma-agents auf einen **zentralen Kern**:
+
+- **Eine zentrale Wissensdatenbank** für die ganze Organisation, mit Zugriffsrechten.
+- **Agenten als Konfigurationen** im Kern, also Rolle, Modell, Tools und Wissensbereiche. Sie besitzen keine eigenen Datensilos.
+  - **Persönliche Agenten:** Ein Nutzer hat einen oder mehrere.
+  - **Team-Agenten:** Für eine Gruppe freigegeben.
+  - **Globale Agenten:** Für alle Nutzer verfügbar, z. B. „HR-Assistent“ oder „IT-Support“.
+- **Kanäle sind nur Zugänge:** Microsoft Teams, Discord und Telegram, später Web oder API. Die gesamte Logik liegt im Kern, die Kanäle sind dünne Adapter.
+
+```
+ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐
+ │  Teams   │ │ Discord  │ │ Telegram │ │ Web/API  │   Kanal-Adapter
+ └────┬─────┘ └────┬─────┘ └────┬─────┘ └────┬─────┘   (normalisieren Nachrichten)
+      └────────────┴─────┬──────┴────────────┘
+                         ▼
+ ┌─────────────────────────────────────────────────────────────┐
+ │                        ZORMA CORE                           │
+ │  Identity & Rechte │ Router │ Agent-Registry │ Agent-Runtime │
+ │  Wissensdatenbank (RAG) │ Gedächtnis │ Tools/MCP │ Routinen  │
+ │  Model-Gateway │ Audit & Observability │ Admin-API          │
+ └─────────────────────────────────────────────────────────────┘
+                         ▼
+        Postgres (+pgvector) · Objektspeicher · LLM-Provider
+```
+
+## 2. Kernkomponenten
+
+### 2.1 Identity & Rechte
+- Der Kern verwaltet Organisationen, Nutzer, Teams bzw. Gruppen und Rollen (Admin, Wissensredakteur, Nutzer).
+- **Identity-Linking:** Eine Person hat genau einen Zorma-User. Daran hängen ihre Kanal-Identitäten: die Entra-ID bzw. AAD-Object-ID aus Teams, die Discord-User-ID und die Telegram-User-ID. Die Verknüpfung erfolgt über einen Einmal-Code oder Login-Link (`/link`) oder automatisch per SSO bei Teams.
+- Unbekannte Kanal-Nutzer bekommen entweder nur globale, öffentliche Agenten oder werden abgewiesen. Das ist pro Kanal konfigurierbar.
+
+### 2.2 Wissensdatenbank (zentral)
+- **Wissensbereiche (Spaces/Collections)**, z. B. „Allgemein“, „Vertrieb“, „IT intern“, jeweils mit eigener Zugriffsliste (ACL).
+- **Ingestion-Pipeline:** Upload (PDF, Office, Markdown), Konnektoren wie SharePoint, Confluence, Git-Repos oder Webseiten, danach Chunking, Embeddings und Indexierung. Läuft asynchron als Job.
+- **Suche:** hybrid aus Vektorsuche (pgvector) und Volltext (Postgres FTS), optional mit Re-Ranking. Antworten werden **mit Quellenangabe** ausgegeben.
+- Dokumente sind versioniert und haben Metadaten (Besitzer, Gültigkeit, Tags).
+
+> **Zentrale Sicherheitsregel:** Ein Agent darf bei einer Anfrage nur Wissen abrufen, das **sowohl dem Agenten als auch dem anfragenden Nutzer** zugänglich ist:
+> `abrufbar = Wissensbereiche(Agent) ∩ Wissensbereiche(Nutzer)`
+> Bei Gruppen-Chats in Discord- oder Teams-Kanälen gilt zusätzlich die Freigabe des Kanals selbst, da alle Mitlesenden die Antwort sehen. Erzwungen wird das im Retrieval-Layer, also im SQL-Filter bzw. per Row-Level-Security, **nicht per Prompt**.
+
+### 2.3 Gedächtnis (getrennt von der Wissensdatenbank)
+| Ebene | Inhalt | Sichtbar für |
+|---|---|---|
+| Wissensdatenbank | kuratiertes Organisationswissen | laut ACL |
+| Nutzer-Gedächtnis | Präferenzen und Fakten zu einer Person | nur diese Person (und deren Agenten) |
+| Konversation | Verlauf eines Threads oder Chats | Teilnehmer |
+| Agent-Lernwissen | Erkenntnisse, die ein Agent vorschlägt | erst **nach Freigabe** in der Wissensdatenbank |
+
+Agenten dürfen also neues Wissen *vorschlagen*. In den zentralen Bestand gelangt es erst über einen Review-Workflow. Das verhindert, dass sich Halluzinationen oder vertrauliche Inhalte verbreiten.
+
+### 2.4 Agent-Registry
+Ein Agent ist ein Datensatz, kein eigener Prozess:
+```yaml
+id: it-support
+name: IT-Support
+visibility: global            # personal | team | global
+owner: org                    # bzw. user-/team-id
+model: { provider: openai-compatible, name: qwen3-32b }
+instructions: "Du hilfst Mitarbeitenden bei IT-Fragen …"
+knowledge_spaces: [allgemein, it-intern]
+tools: [ticket.create, kb.search, web.search]
+channels: [teams, discord, telegram]
+limits: { max_steps: 15, monthly_budget_eur: 200 }
+```
+- Nutzer können persönliche Agenten aus Vorlagen erstellen. Wissensbereiche dürfen sie nur zuweisen, wenn sie selbst Zugriff darauf haben.
+- Delegation: Ein Agent kann andere Agenten als Tool aufrufen. Dabei gilt weiter die Rechte-Schnittmenge des ursprünglichen Nutzers.
+
+### 2.5 Router
+Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
+1. Explizit: `@agentname` oder ein Slash-Command `/ask it-support …`
+2. Bindung: Kanal oder Chat ist fest an einen Agenten gebunden (z. B. Discord-Channel #support an IT-Support).
+3. Direktnachricht: der Standard-Agent des Nutzers
+4. Optional: automatische Auswahl per Klassifikation (später)
+
+### 2.6 Agent-Runtime
+- Agent-Loop mit Tool-Calls, Streaming, Schritt- und Budget-Limits.
+- **Human-in-the-Loop:** Kritische Tools wie E-Mail-Versand oder Ticket-Schließen brauchen eine Bestätigung per Button im jeweiligen Kanal.
+- Jede Anfrage läuft als Job in einer Queue. Dadurch gibt es keine Timeouts in den Kanälen, das System skaliert horizontal und Wiederholungen sind möglich.
+
+### 2.7 Tools & Integrationen
+- Interne Tools: `kb.search`, `kb.propose`, `memory.*`, `agent.delegate`
+- **MCP** als Standard für externe Tools (HTTPS-MCP-Server), zusätzlich OpenAPI-Import.
+- Credentials liegen verschlüsselt im Kern. Pro Tool gibt es Berechtigungen, die festlegen, welcher Agent und welche Rolle ein Tool nutzen dürfen.
+- Optional später: eine Code- bzw. Browser-Sandbox (E2B, Docker) nach dem Vorbild von Rakazo.
+
+### 2.8 Routinen
+Zeitgesteuerte oder ereignisgesteuerte Läufe (Cron, Webhook), z. B. eine tägliche Zusammenfassung in einen Teams-Kanal. Sie laufen über dieselbe Runtime mit einer Service-Identität.
+
+### 2.9 Modell-Anbindung
+- Der Kunde stellt **einen OpenAI-kompatiblen Endpunkt** bereit (`LLM_BASE_URL`, `LLM_API_KEY`). Pro Agent wird ein Chat-Modell gewählt. Das Embedding-Modell gilt instanzweit.
+- Es wird nur der kleinste gemeinsame Nenner genutzt: Chat Completions (mit optionalem Tool-Calling) und Embeddings. Agenten haben deshalb zwei Retrieval-Modi:
+  - `always`: Wissen wird vor jeder Antwort gesucht und mitgegeben. Funktioniert mit jedem Modell.
+  - `tool`: Das Modell entscheidet selbst über `search_knowledge`. Das setzt Tool-Calling-Fähigkeit voraus.
+- **Die Embedding-Dimension wird bei der Installation festgelegt** (`EMBEDDING_DIMENSIONS`). Wechselt man das Embedding-Modell, muss neu indexiert werden.
+- Token-Verbrauch wird pro Agent und Nutzer protokolliert, als Basis für Kontingente.
+
+### 2.10 Audit & Observability
+Pro Antwort werden protokolliert: Wer hat was gefragt, welcher Agent hat geantwortet, welche Dokumente und Tools wurden genutzt, welche Tokens und Kosten sind entstanden. Tracing läuft über OpenTelemetry, optional mit Langfuse. Das ist auch die Grundlage für Evaluierungen.
+
+## 3. Kanal-Adapter
+
+Alle Adapter übersetzen in ein einheitliches internes Format:
+```ts
+type InboundMessage = {
+  channel: "teams" | "discord" | "telegram" | "web";
+  channelUserId: string;          // → Identity-Linking → zormaUserId
+  conversationId: string;         // DM, Gruppe, Kanal, Thread
+  conversationType: "direct" | "group";
+  text: string;
+  attachments: Attachment[];
+  mentions: string[];             // erwähnte Agenten
+  replyTo?: string;
+};
+```
+Ausgehend unterstützen die Adapter Text bzw. Markdown, Streaming oder Zwischenstände (Typing-Indikator, Nachricht editieren), Quellen-Links und Bestätigungs-Buttons.
+
+| Kanal | Bibliothek | Anbindung | Besonderheiten |
+|---|---|---|---|
+| **Microsoft Teams** | **Teams SDK** (`microsoft/teams.ts`) bzw. Microsoft 365 Agents SDK. *Das alte Bot Framework SDK ist archiviert.* | Azure-Bot-Registrierung (Entra-App), HTTPS-Webhook | Bei Bedarf SSO über Entra ID, Adaptive Cards für Buttons. Erfordert einen M365-Tenant und eine Admin-Freigabe der App |
+| **Discord** | `discord.js` | Gateway-WebSocket (dauerhaft laufender Prozess) | Slash-Commands, Threads pro Anfrage, Buttons. *Message-Content-Intent* nötig, wenn ohne Erwähnung gelesen werden soll |
+| **Telegram** | `grammY` | Long Polling (Standard), Webhook optional | Gruppen haben Privacy-Mode (der Bot sieht nur Commands und Erwähnungen), Inline-Keyboards für Bestätigungen |
+
+Pro Kanal gilt **ein Bot pro Plattform, der viele Agenten bedient**, unterschieden per Erwähnung, Command oder Kanalbindung. Optional bekommen besonders wichtige globale Agenten einen eigenen Bot-Account, z. B. einen eigenen Telegram-Bot „Zorma IT“.
+
+### Menschliches Gesprächsgefühl (kanalübergreifend)
+
+Die Logik liegt im Kern (`humanize.ts`), damit sich alle Plattformen gleich anfühlen:
+- **Chat-Stil im System-Prompt:** kurz, kollegial, Anrede du/Sie pro Agent, frei definierbare Persona.
+- **Zitate im Satz:** Marker `[n]` werden zu Links im Satz, eine Quellenliste entfällt.
+- **Mehrere Nachrichten:** Die Antwort wird an Absätzen in bis zu drei Nachrichten geteilt. Die Adapter senden sie mit „schreibt…“ und längenabhängiger Pause (`deliverReply`).
+- **Natürliche Sprache statt Befehlen:** Code einfach schicken, Agenten per Namen ansprechen, Begrüßung beim ersten Kontakt.
+- **Transparenz:** Die KI bleibt erkennbar, wie es die EU-KI-Verordnung (Art. 50) verlangt.
+
+## 4. Datenmodell (Kern, vereinfacht)
+
+```
+instanz ─────┬─ user ── channel_identity (teams|discord|telegram, external_id)
+              ├─ group ── group_member
+              ├─ knowledge_space ── space_access (user|group|everyone, read|write)
+              │     ├─ source (upload|wikijs, config, letzter Sync)
+              │     └─ document ── document_version ── chunk (embedding vector, tsvector)
+              ├─ agent (visibility, owner) ── agent_space ── agent_tool
+              ├─ channel_binding (channel, conversation_id → agent_id, space-Freigabe)
+              ├─ conversation ── message ── run (tokens, kosten, tool_calls, quellen)
+              ├─ user_memory
+              ├─ knowledge_proposal (status: offen|freigegeben|abgelehnt)
+              ├─ tool / mcp_server ── credential (verschlüsselt)
+              └─ routine (cron|webhook → agent)
+```
+Da jeder Kunde eine eigene Instanz hat, entfällt `organization`: **Eine Instanz entspricht einer Organisation.** Die Zugriffsprüfung auf Wissen erfolgt in jeder Suchabfrage (SQL-Filter auf die erlaubten Wissensbereiche).
+
+Bei **Wiki.js** wird per GraphQL-API (API-Key) synchronisiert. Neue und geänderte Seiten werden über `updatedAt` und einen Content-Hash erkannt, gelöschte Seiten werden entfernt. Pro Wiki-Quelle gibt es einen Ziel-Wissensbereich, optional gefiltert nach Pfad-Präfix (z. B. `it/`). Mehrere Quellen pro Wiki sind möglich, um Bereiche unterschiedlich freizugeben.
+
+## 5. Technologie & Auslieferung
+
+| Bereich | Wahl | Begründung |
+|---|---|---|
+| Sprache | **TypeScript** auf Node 26 (native Type-Stripping, kein Build-Schritt), pnpm-Monorepo | Alle drei Kanal-SDKs sind TS-nativ (Teams SDK, discord.js, grammY) |
+| LLM-Client | offizielles `openai`-npm-Paket mit `baseURL` | Funktioniert mit jedem OpenAI-kompatiblen Endpunkt |
+| HTTP | Hono | Klein und schnell, Web-Standard-APIs |
+| Datenbank | **Postgres 17 + pgvector** (Image `pgvector/pgvector`) | Relationen, Vektoren (HNSW) und Volltext in einer Datenbank |
+| Jobs | **pg-boss** | Queue und Cron in Postgres, keine zusätzliche Infrastruktur |
+| Parser | `unpdf` (PDF), `mammoth` (DOCX), Markdown, Text, HTML | Läuft ohne externe Dienste. Optional später Docling oder Tika für OCR |
+
+**Ein Image, mehrere Dienste.** Der Compose-Stack startet dasselbe `zorma`-Image mit unterschiedlichen Kommandos:
+
+| Dienst | Aufgabe | Bind Mount |
+|---|---|---|
+| `postgres` | Daten und Vektoren | `./data/postgres` |
+| `server` | Dashboard, Admin-API, Nachrichten-API für das Gateway, Agent-Runtime | `./data/uploads` |
+| `worker` | Indexierung, Wiki.js-Sync (Cron) | `./data/uploads` |
+| `gateway` | Telegram, Discord und Teams in einem Prozess. Welche Kanäle laufen, wird im Dashboard festgelegt | – |
+
+**Konfiguration im Dashboard statt in der `.env`.**
+- Die `.env` enthält nur Startwerte, die `setup.sh` automatisch erzeugt: DB-Passwort, `SECRET_KEY`, interne Tokens und Ports.
+- KI-Endpunkt, Kanal-Zugangsdaten und Feineinstellungen liegen in der Tabelle `settings`. Geheimnisse sind dort mit AES-256-GCM verschlüsselt, abgeleitet aus `SECRET_KEY`.
+- Beim Speichern verschickt Postgres ein `NOTIFY`. Server, Worker und Gateway laden die Einstellungen daraufhin neu.
+- Das Gateway verbindet nur die geänderten Kanäle neu und meldet den Zustand in `channel_status` zurück.
+- Die Embedding-Dimension wird beim Speichern des Modells per Probeaufruf erkannt. `applySearchIndex` passt dann Vektorspalte und HNSW-Index an und stößt bei Bedarf eine Neuindexierung an.
+- Anmeldung im Dashboard: E-Mail und Passwort (scrypt) mit Session-Cookie (httpOnly, SameSite=Strict). Das erste Admin-Konto wird mit einem Einmal-Code angelegt, den der Server ins Log schreibt.
+
+Monorepo-Struktur:
+```
+apps/
+  server/            # Hono-API, Dashboard-Auslieferung, Router, Agent-Runtime
+  dashboard/         # React-Dashboard (Vite, HeroUI)
+  worker/            # pg-boss-Worker: Ingestion, Wiki.js-Sync
+  gateway/           # startet/stoppt die Adapter nach Dashboard-Einstellungen
+  adapter-teams/     # Teams SDK (HTTP oder Socket Mode)
+  adapter-discord/   # discord.js (Gateway)
+  adapter-telegram/  # grammY (Long Polling)
+packages/
+  core/              # Konfiguration, DB, Migrationen, LLM, Wissen, Agenten, Rechte, Router
+  channel-sdk/       # Nachrichtenformat und Client für Adapter → Server
+```
+
+## 6. Abgrenzung zu bestehenden Lösungen
+
+| | Rakazo / OpenClaw / Hermes | n8n | **zorma-agents** |
+|---|---|---|---|
+| Wissen | pro Bot bzw. Person | pro Workflow | **zentral, mit Rechten** |
+| Agenten | ein Bot = eigene Welt | Knoten im Workflow | **Konfigurationen auf gemeinsamem Kern** |
+| Mehrbenutzer | begrenzt bzw. Team-Instanz | ja (Workflows) | **Kernkonzept: persönlich / Team / global** |
+| Kanäle | Messenger bzw. eigene Apps | Trigger-Nodes | Teams, Discord, Telegram |
+
+## 7. Umsetzung in Phasen
+
+1. **MVP (Grundgerüst in diesem Repo):** Kern mit Nutzern, Gruppen, Wissensbereichen und Rechten. Upload und Wiki.js-Sync, Indexierung in pgvector, hybride Suche mit Rechte-Schnittmenge. Agenten (persönlich, Gruppe, global) mit Quellenangabe, Identity-Linking per `/link`, alle drei Adapter, Admin-API per Token, Docker-Compose-Stack.
+2. ~~Admin-Web-UI~~ (umgesetzt: Dashboard mit lokaler Anmeldung), Login per OIDC (Entra ID oder Keycloak beim Kunden), Teams-SSO für automatisches Identity-Linking.
+3. Tools und MCP, Human-in-the-Loop-Bestätigungen, Nutzer-Gedächtnis, Wissensvorschläge mit Review.
+4. Routinen, weitere Konnektoren (SharePoint, Confluence, Dateifreigaben), Evaluierungen, Verbrauchs-Dashboards.
+5. Installer/Updater für Kundeninstanzen, signierte Images, Lizenzschlüssel.
+
+## 8. Offene Punkte
+
+- **Admin-Oberfläche und Login:** Welcher Identity-Provider ist beim Kunden üblich (Entra ID, Keycloak, LDAP)?
+- **Updates der Kundeninstanzen:** Über eine eigene Registry (`docker compose pull`) oder Offline-Pakete (`docker save`)?
+- **OCR** für gescannte PDFs nötig?
+- **Teams-Endpunkt:** Steht beim Kunden ein Reverse Proxy mit öffentlichem Zertifikat zur Verfügung?

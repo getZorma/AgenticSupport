@@ -1,0 +1,68 @@
+/**
+ * Minimaler OpenAI-kompatibler Fake-Endpunkt für Entwicklung und Tests – ohne echtes Modell.
+ *  - /v1/embeddings: deterministische Bag-of-Words-Hash-Vektoren (ähnliche Texte → ähnliche Vektoren)
+ *  - /v1/chat/completions: ruft bei verfügbarem Tool einmal search_knowledge auf und zitiert danach Auszug [1]
+ * Start: node tools/fake-llm.ts  (PORT, FAKE_DIMENSIONS)
+ */
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+
+const DIMS = Number(process.env.FAKE_DIMENSIONS ?? 256);
+const PORT = Number(process.env.PORT ?? 11500);
+
+function embed(text: string): number[] {
+  const v = new Array<number>(DIMS).fill(0);
+  for (const word of text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []) {
+    const h = createHash("md5").update(word).digest();
+    v[h.readUInt32LE(0) % DIMS]! += 1;
+  }
+  const norm = Math.hypot(...v) || 1;
+  return v.map((x) => x / norm);
+}
+
+type Msg = { role: string; content: string | null; tool_calls?: unknown[] };
+
+function chat(body: { model: string; messages: Msg[]; tools?: unknown[] }) {
+  const messages = body.messages;
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const usedTool = messages.some((m) => m.role === "tool");
+  let message: Record<string, unknown>;
+  if (body.tools?.length && !usedTool) {
+    message = {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "search_knowledge", arguments: JSON.stringify({ query: lastUser }) } }],
+    };
+  } else {
+    const context = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && m.content?.includes("[1]"))?.content;
+    const lines = context?.split("\n") ?? [];
+    const start = lines.findIndex((l) => l.startsWith("[1]"));
+    const excerpt = start >= 0 ? lines.slice(start + 1, start + 4).filter((l) => l && !l.startsWith("#") && l !== "---").join(" ").slice(0, 160) : undefined;
+    message = { role: "assistant", content: excerpt ? `Klar! ${excerpt} [1]\n\nSag Bescheid, falls noch was hakt.` : `Echo: ${lastUser}` };
+  }
+  return {
+    id: "chatcmpl-fake",
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model: body.model,
+    choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+  };
+}
+
+createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+  const send = (status: number, data: unknown) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(data));
+  };
+  if (req.url?.endsWith("/embeddings")) {
+    const input: string[] = Array.isArray(body.input) ? body.input : [body.input];
+    return send(200, { object: "list", model: body.model, data: input.map((t, index) => ({ object: "embedding", index, embedding: embed(t) })), usage: { prompt_tokens: 0, total_tokens: 0 } });
+  }
+  if (req.url?.endsWith("/chat/completions")) return send(200, chat(body));
+  if (req.url?.endsWith("/models")) return send(200, { object: "list", data: [{ id: "fake-chat", object: "model" }, { id: "fake-embed", object: "model" }] });
+  send(404, { error: { message: "not found" } });
+}).listen(PORT, () => console.log(`Fake-LLM auf http://0.0.0.0:${PORT}/v1 (${DIMS} Dimensionen)`));

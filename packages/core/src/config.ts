@@ -1,0 +1,45 @@
+import { z } from "zod";
+
+/**
+ * Bootstrap-Konfiguration aus der Umgebung – nur, was vor dem ersten Datenbankzugriff feststehen muss.
+ * Alles andere (KI-Endpunkt, Kanäle, Feineinstellungen) wird im Dashboard gepflegt, siehe settings.ts.
+ * setup.sh erzeugt diese Werte automatisch; niemand muss die .env von Hand bearbeiten.
+ */
+const envSchema = z.object({
+  DATABASE_URL: z.string().min(1),
+  /** Schlüssel für die Verschlüsselung von Geheimnissen (API-Keys, Bot-Tokens) in der Datenbank. */
+  SECRET_KEY: z.string().min(32, "SECRET_KEY muss mindestens 32 Zeichen lang sein"),
+  /** Token zwischen Gateway (Kanal-Adapter) und Server. */
+  INTERNAL_API_TOKEN: z.string().min(16),
+  /** Optional: Bearer-Token für Skripte/Automatisierung zusätzlich zur Dashboard-Anmeldung. */
+  ADMIN_API_TOKEN: z.string().min(16).optional(),
+  UPLOAD_DIR: z.string().default("/data/uploads"),
+  PORT: z.coerce.number().int().positive().default(8080),
+  /** Gebautes Dashboard (statische Dateien). */
+  DASHBOARD_DIR: z.string().optional(),
+  ZORMA_SERVER_URL: z.string().default("http://server:8080"),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
+  // Leere Werte (z. B. "ADMIN_API_TOKEN=" in .env) wie nicht gesetzt behandeln, damit Standardwerte greifen.
+  const parsed = envSchema.safeParse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== "")));
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
+    throw new Error(`Ungültige Konfiguration in .env:\n${issues}\n(Tipp: setup.sh erzeugt eine gültige .env)`);
+  }
+  return parsed.data;
+}
+
+/**
+ * pgvector-HNSW-Indizes unterstützen bis 2000 Dimensionen (vector) bzw. 4000 (halfvec).
+ * Größere Embeddings werden ohne Index (exakte Suche) gespeichert.
+ */
+export type VectorIndexMode = "vector" | "halfvec" | "none";
+
+export function vectorIndexMode(dimensions: number): VectorIndexMode {
+  if (dimensions <= 2000) return "vector";
+  if (dimensions <= 4000) return "halfvec";
+  return "none";
+}

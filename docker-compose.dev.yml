@@ -1,0 +1,17 @@
+# Entwicklung: Image aus dem Quellcode bauen, dazu ein Fake-LLM statt echtem KI-Endpunkt.
+#   ./scripts/setup.sh                      # einmalig: .env erzeugen, Image bauen, Stack starten
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# Im Dashboard unter „KI-Modelle“ eintragen: URL http://fake-llm:11500/v1, Modelle fake-chat / fake-embed
+x-build: &build
+  build: .
+
+services:
+  server: *build
+  worker: *build
+  gateway: *build
+  fake-llm:
+    image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./scripts/setup.sh ausführen}
+    command: ["tools/fake-llm.ts"]
+    environment:
+      PORT: "11500"
+      FAKE_DIMENSIONS: "256"

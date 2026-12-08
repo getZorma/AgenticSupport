@@ -1,0 +1,262 @@
+import type { InboundMessage, OutboundReply } from "@zorma/channel-sdk";
+import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope } from "./access.ts";
+import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
+import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
+import { runAgent, type RuntimeDeps } from "./runtime.ts";
+import { LlmNotConfiguredError } from "./llm.ts";
+import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
+
+export type ParsedCommand =
+  | { kind: "help" }
+  | { kind: "link"; code: string }
+  | { kind: "agents" }
+  | { kind: "agent"; query: string }
+  | { kind: "ask"; slug: string; text: string }
+  | { kind: "message"; text: string; slug?: string };
+
+/**
+ * Erkennt Befehle. Telegram hängt in Gruppen den Botnamen an (/link@ZormaBot), das wird entfernt.
+ * "@slug Frage" wählt einen Agenten explizit aus.
+ */
+export function parseCommand(raw: string): ParsedCommand {
+  const text = raw.trim();
+  const cmd = /^\/([a-z]+)(?:@\S+)?(?:\s+([\s\S]*))?$/i.exec(text);
+  if (cmd) {
+    const name = cmd[1]!.toLowerCase();
+    const args = (cmd[2] ?? "").trim();
+    switch (name) {
+      case "start":
+      case "help":
+      case "hilfe":
+        return { kind: "help" };
+      case "link":
+        return { kind: "link", code: args };
+      case "agents":
+      case "agenten":
+        return { kind: "agents" };
+      case "agent":
+      case "assistent":
+      case "use":
+        return { kind: "agent", query: args };
+      case "ask": {
+        const [slug = "", ...rest] = args.split(/\s+/);
+        return { kind: "ask", slug: slug.toLowerCase().replace(/^@/, ""), text: rest.join(" ") };
+      }
+    }
+  }
+  const mention = /^@([a-z0-9][a-z0-9-]*)\s+([\s\S]+)$/i.exec(text);
+  if (mention) return { kind: "message", slug: mention[1]!.toLowerCase(), text: mention[2]!.trim() };
+  return { kind: "message", text };
+}
+
+const HELP = [
+  "Schreib mir einfach ganz normal, was du wissen willst.",
+  "Wenn du einen bestimmten Assistenten brauchst, sprich ihn mit Namen an, z. B. „IT-Support, wie komme ich ins VPN?“. Wer alles da ist, siehst du mit /agents.",
+  "Mit /agent <name> wechselst du, mit wem du schreibst, z. B. /agent it-support oder /agent persönlich für deinen eigenen Assistenten. /agent allein zeigt dir, mit wem du gerade schreibst.",
+].join("\n\n");
+
+const reply = (text: string, agent?: Agent): OutboundReply => ({
+  text,
+  messages: splitIntoBubbles(text),
+  sources: [],
+  ...(agent ? { agent: { slug: agent.slug, name: agent.name } } : {}),
+});
+
+const firstName = (name: string) => name.split(/\s+/)[0] ?? name;
+
+const CHANNEL_NAMES = { teams: "Teams", discord: "Discord", telegram: "Telegram", web: "das Web" } as const;
+
+/** Zentrale Verarbeitung einer eingehenden Nachricht aus einem beliebigen Kanal. */
+export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Promise<OutboundReply> {
+  const { sql } = deps;
+  const settings = deps.settings.get();
+  const command = parseCommand(msg.text);
+
+  // Unbekannte Nutzer können den Code auch einfach so schicken – ohne /link
+  const linkCode =
+    command.kind === "link"
+      ? command.code
+      : msg.conversationType === "direct" && looksLikeLinkCode(msg.text) && !(await findUserByChannel(sql, msg.channel, msg.channelUserId))
+        ? msg.text.trim()
+        : undefined;
+  if (linkCode !== undefined) {
+    if (msg.conversationType !== "direct") return reply("Lass uns das lieber privat machen – schick mir den Code bitte als Direktnachricht.");
+    const user = await redeemLinkCode(sql, {
+      code: linkCode,
+      channel: msg.channel,
+      externalId: msg.channelUserId,
+      ...(msg.channelUserName ? { displayName: msg.channelUserName } : {}),
+    });
+    if (!user) return reply("Hm, der Code passt leider nicht – vielleicht ist er schon abgelaufen? Frag am besten nach einem neuen.");
+    return greet(deps, user, msg.channel);
+  }
+  if (command.kind === "link") return reply(HELP); // nicht erreichbar – oben behandelt, dient der Typ-Eingrenzung
+  if (command.kind === "help") return reply(HELP);
+
+  const user = await findUserByChannel(sql, msg.channel, msg.channelUserId);
+  if (!user) {
+    if (msg.conversationType !== "direct") return reply("Hi! Wir kennen uns noch nicht – schreib mir kurz privat, dann richten wir das ein.");
+    return reply(
+      "Hi! Ich bin der KI-Assistent eures Unternehmens. Damit ich weiß, wer du bist und welche Infos ich dir zeigen darf, brauche ich einmalig deinen Zugangscode.\n\n" +
+        "Den bekommst du von deiner IT bzw. Administration – schick ihn mir dann einfach hier rein.",
+    );
+  }
+
+  if (command.kind === "agents") return listAgents(deps, user, msg);
+  if (command.kind === "agent") return switchAgent(deps, user, msg, command.query);
+
+  let explicitSlug: string | undefined = command.slug;
+  let text = command.text;
+  if (!explicitSlug) {
+    // "IT-Support, wie …" – Agent per Namen ansprechen
+    const byName = matchAgentByName(text, await listUsableAgents(sql, user.id));
+    if (byName) {
+      explicitSlug = byName.agent.slug;
+      text = byName.text || "Hallo!";
+    }
+  }
+  if (!text) return reply("Ja? Was kann ich für dich tun?");
+
+  const binding = await findBinding(deps, msg);
+  const agent = await resolveAgent(deps, user, explicitSlug, binding?.agentId);
+  if (!agent) {
+    return reply(
+      explicitSlug
+        ? `„${explicitSlug}“ ist für dich leider nicht erreichbar. Mit /agents siehst du, wer da ist.`
+        : "Gerade ist leider kein Assistent für dich freigeschaltet. Sprich am besten deine Administration an.",
+    );
+  }
+
+  const scope: ConversationScope =
+    msg.conversationType === "direct"
+      ? { type: "direct" }
+      : { type: "group", allowedSpaceIds: binding && binding.allowedSpaceIds.length > 0 ? binding.allowedSpaceIds : await publicSpaceIds(sql) };
+  const spaceIds = await effectiveSpaceIds(sql, { agentId: agent.id, userId: user.id, scope });
+
+  const conversationId = await upsertConversation(deps, msg);
+  const history = (
+    await sql<{ role: "user" | "assistant"; content: string }[]>`
+      select role, content from messages
+      where conversation_id = ${conversationId} and agent_id = ${agent.id}
+      order by id desc limit ${settings.chat.historyMessages}`
+  ).reverse();
+
+  const started = Date.now();
+  try {
+    const out = await runAgent(deps, { agent, userName: user.displayName, text, history, spaceIds });
+    await sql.begin(async (tx) => {
+      await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
+      await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text})`;
+      await tx`
+        insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, duration_ms)
+        values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
+                ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${Date.now() - started})`;
+    });
+    return { text: out.text, messages: out.messages, sources: out.sources, agent: { slug: agent.slug, name: agent.name } };
+  } catch (err) {
+    await sql`
+      insert into runs (conversation_id, agent_id, user_id, model, allowed_space_ids, duration_ms, error)
+      values (${conversationId}, ${agent.id}, ${user.id}, ${agent.model || settings.llm.chatModel || "?"}, ${spaceIds}::uuid[],
+              ${Date.now() - started}, ${err instanceof Error ? err.message : String(err)})`;
+    if (err instanceof LlmNotConfiguredError) {
+      return reply("Ich bin leider noch nicht ganz fertig eingerichtet – meine KI-Anbindung fehlt noch. Sag am besten deiner Administration Bescheid.");
+    }
+    throw err;
+  }
+}
+
+const agentLine = (a: Agent, bySlug = false) =>
+  a.visibility === "personal" && !bySlug
+    ? `- ${a.name} (/agent persönlich) – dein persönlicher Assistent`
+    : `- ${a.name} (/agent ${a.slug})${a.description ? ` – ${a.description}` : ""}`;
+
+async function listAgents(deps: RuntimeDeps, user: User, msg: InboundMessage): Promise<OutboundReply> {
+  const agents = await listUsableAgents(deps.sql, user.id);
+  if (agents.length === 0) return reply("Gerade ist leider niemand für dich freigeschaltet. Sprich am besten deine Administration an.");
+  const current = await resolveAgent(deps, user, undefined, (await findBinding(deps, msg))?.agentId);
+  return reply(
+    (current ? `Gerade schreibst du mit ${current.name}.\n\n` : "") +
+      `Diese Assistenten sind für dich da:\n${agents.map((a) => agentLine(a)).join("\n")}\n\n` +
+      `Wechseln kannst du mit /agent <name> – oder sprich jemanden direkt an, z. B. „${agents[0]!.name}, …“.`,
+  );
+}
+
+/** /agent <name>: legt fest, mit wem der Nutzer schreibt (gilt plattformübergreifend für alle Chats ohne feste Kanalbindung). */
+async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, query: string): Promise<OutboundReply> {
+  const { sql } = deps;
+  if (!query) return listAgents(deps, user, msg);
+  const binding = await findBinding(deps, msg);
+  const boundNote = async () => {
+    const bound = binding ? await getAgentById(sql, binding.agentId) : undefined;
+    return bound ? `\n\nHier im Kanal antwortet allerdings fest ${bound.name} – deine Auswahl gilt für deine anderen Chats.` : "";
+  };
+
+  if (/^(standard|default|reset|zurück|zurueck)$/i.test(query)) {
+    await sql`update users set default_agent_id = null where id = ${user.id}`;
+    const agent = await resolveAgent(deps, { ...user, defaultAgentId: null }, undefined, undefined);
+    return reply(`Okay, du schreibst wieder mit ${agent?.name ?? "dem Standard-Assistenten"}.${await boundNote()}`, agent);
+  }
+
+  const pick = pickAgent(query, await listUsableAgents(sql, user.id), user.id);
+  switch (pick.kind) {
+    case "not-found":
+      return reply(`„${query}“ kenne ich leider nicht. Mit /agents siehst du, wer da ist.`);
+    case "no-personal":
+      return reply("Du hast noch keinen eigenen Assistenten. Den kann dir deine Administration einrichten – bis dahin helfen dir gern die anderen (/agents).");
+    case "ambiguous":
+      return reply(`Da passen mehrere – wen meinst du?\n${pick.agents.map((a) => agentLine(a, true)).join("\n")}`);
+    case "found": {
+      const { agent } = pick;
+      await sql`update users set default_agent_id = ${agent.id} where id = ${user.id}`;
+      return reply(`Alles klar, ab jetzt schreibst du mit ${agent.name}.${await boundNote()}`, agent);
+    }
+  }
+}
+
+async function findBinding(deps: RuntimeDeps, msg: InboundMessage) {
+  const [binding] = await deps.sql<{ agentId: string; allowedSpaceIds: string[] }[]>`
+    select agent_id, allowed_space_ids from channel_bindings where channel = ${msg.channel} and conversation_id = ${msg.conversationId}`;
+  return binding;
+}
+
+/** Reihenfolge: explizit (@agent, /ask) → Kanalbindung → Standard-Agent des Nutzers → globaler Standard-Agent. */
+async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string | undefined, boundAgentId: string | undefined): Promise<Agent | undefined> {
+  const { sql } = deps;
+  const usable = async (agent: Agent | undefined) => (agent && (await canUseAgent(sql, user.id, agent.id)) ? agent : undefined);
+  if (explicitSlug) return usable(await getAgentBySlug(sql, explicitSlug));
+  for (const candidate of [
+    boundAgentId ? () => getAgentById(sql, boundAgentId) : undefined,
+    user.defaultAgentId ? () => getAgentById(sql, user.defaultAgentId!) : undefined,
+    () => getAgentBySlug(sql, deps.settings.get().chat.defaultAgent),
+  ]) {
+    const agent = candidate ? await usable(await candidate()) : undefined;
+    if (agent) return agent;
+  }
+  return undefined;
+}
+
+async function upsertConversation(deps: RuntimeDeps, msg: InboundMessage): Promise<string> {
+  const [row] = await deps.sql<{ id: string }[]>`
+    insert into conversations (channel, external_id, type, title, last_message_at)
+    values (${msg.channel}, ${msg.conversationId}, ${msg.conversationType}, ${msg.conversationName ?? null}, now())
+    on conflict (channel, external_id) do update
+      set type = excluded.type, title = coalesce(excluded.title, conversations.title), last_message_at = now()
+    returning id`;
+  return row!.id;
+}
+
+/** Begrüßung nach dem Verknüpfen – beim allerersten Mal mit Vorstellung, sonst kurz. */
+async function greet(deps: RuntimeDeps, user: User, channel: InboundMessage["channel"]): Promise<OutboundReply> {
+  const { sql } = deps;
+  const [prev] = await sql<{ greetedAt: Date | null }[]>`select greeted_at from users where id = ${user.id}`;
+  await sql`update users set greeted_at = now() where id = ${user.id} and greeted_at is null`;
+  const name = firstName(user.displayName);
+  if (prev?.greetedAt) return reply(`Super, ${name} – jetzt erreichst du mich auch über ${CHANNEL_NAMES[channel]}.`);
+  const agent = await resolveAgent(deps, user, undefined, undefined);
+  const intro = agent && !/assistent/i.test(agent.name) ? `Ich bin ${agent.name}, ein KI-Assistent,` : "Ich bin dein KI-Assistent";
+  return reply(
+    `Hi ${name}, schön dass du da bist! ${intro} und kenne mich mit dem internen Wissen aus, das für dich freigegeben ist.\n\n` +
+      "Frag mich einfach, was du wissen willst – so wie du einer Kollegin oder einem Kollegen schreiben würdest.",
+    agent,
+  );
+}

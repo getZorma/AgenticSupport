@@ -1,0 +1,9 @@
+node_modules/
+data/*
+!data/.gitkeep
+.env
+*.log
+backups/
+apps/dashboard/dist
+dist/
+docker-compose.override.yml

@@ -11,6 +11,8 @@
 #    ./setup.sh status          Zustand der Dienste
 #    ./setup.sh logs [dienst]   Logs ansehen
 #
+#  Docker wird bei Bedarf automatisch installiert (get.docker.com).
+#
 #  Optionen:
 #    --port <port|ip:port>      Port des Dashboards bei der Erstinstallation (Standard 8080)
 #    --images <datei.tar.gz>    Images aus einer Datei laden statt aus der Registry (ohne Internet)
@@ -45,7 +47,7 @@ while [[ $# -gt 0 ]]; do
     --port) port=${2:?--port braucht einen Wert}; shift ;;
     --images) images_archive=${2:?--images braucht eine Datei}; shift ;;
     --image) image_override=${2:?--image braucht einen Wert}; shift ;;
-    -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unbekannte Option: $1 (Hilfe: ./setup.sh --help)" ;;
   esac
   shift
@@ -68,13 +70,55 @@ env_get() { [[ -f .env ]] && grep -E "^$1=" .env | tail -1 | cut -d= -f2- || tru
 env_set() {
   if grep -qE "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
 }
+# Ist der Benutzer (noch) nicht in der Gruppe docker, läuft Docker über sudo
+DOCKER_SUDO=0
+docker() { if [[ $DOCKER_SUDO == 1 ]]; then sudo docker "$@"; else command docker "$@"; fi; }
 compose() { docker compose "$@"; }
 service_running() { [[ -n $(compose ps -q --status running "$1" 2>/dev/null) ]]; }
+is_root() { [[ $(id -u) == 0 ]]; }
+as_root() {
+  if is_root; then "$@"; else
+    command -v sudo > /dev/null || die "Dafür werden Root-Rechte gebraucht: setup.sh als root ausführen."
+    sudo "$@"
+  fi
+}
+
+# Installiert Docker Engine und Compose-Plugin mit dem offiziellen Skript von get.docker.com
+install_docker() {
+  say "Docker ist nicht (vollständig) installiert – wird jetzt über https://get.docker.com installiert …"
+  [[ -n $images_archive ]] && say "Hinweis: Dafür braucht der Server Internet. Ohne Internet Docker vorher manuell installieren."
+  command -v curl > /dev/null || die "curl fehlt – bitte installieren (z. B. apt install curl) und setup.sh erneut ausführen."
+  local tmp
+  tmp=$(mktemp)
+  curl -fsSL https://get.docker.com -o "$tmp" || { rm -f "$tmp"; die "Docker-Installationsskript konnte nicht geladen werden."; }
+  as_root sh "$tmp" || { rm -f "$tmp"; die "Docker-Installation fehlgeschlagen. Anleitung: https://docs.docker.com/engine/install/"; }
+  rm -f "$tmp"
+  as_root systemctl enable --now docker > /dev/null 2>&1 || as_root service docker start > /dev/null 2>&1 || true
+  if ! is_root; then
+    as_root usermod -aG docker "$(id -un)" && say "Benutzer $(id -un) zur Gruppe docker hinzugefügt (wirkt ab der nächsten Anmeldung)."
+  fi
+  say "Docker ist installiert."
+}
+
+docker_ok() { command docker info > /dev/null 2>&1; }
+sudo_docker_ok() { ! is_root && command -v sudo > /dev/null && sudo docker info > /dev/null 2>&1; }
 
 check_docker() {
-  command -v docker > /dev/null || die "Docker ist nicht installiert. Anleitung: https://docs.docker.com/engine/install/"
-  docker compose version > /dev/null 2>&1 || die "Das Docker-Compose-Plugin fehlt (docker compose). Anleitung: https://docs.docker.com/compose/install/linux/"
-  docker info > /dev/null 2>&1 || die "Kein Zugriff auf Docker. Als root ausführen oder den Benutzer zur Gruppe 'docker' hinzufügen."
+  if ! command -v docker > /dev/null || ! command docker compose version > /dev/null 2>&1; then
+    install_docker
+  fi
+  if ! docker_ok && ! sudo_docker_ok; then
+    say "Docker-Dienst wird gestartet …"
+    as_root systemctl start docker > /dev/null 2>&1 || as_root service docker start > /dev/null 2>&1 || true
+    for _ in $(seq 1 15); do { docker_ok || sudo_docker_ok; } && break; sleep 1; done
+  fi
+  docker_ok && return 0
+  if sudo_docker_ok; then
+    DOCKER_SUDO=1
+    say "Docker wird über sudo verwendet."
+    return 0
+  fi
+  die "Kein Zugriff auf Docker. setup.sh als root ausführen oder den Benutzer zur Gruppe 'docker' hinzufügen."
 }
 
 # --- docker-compose.yml ---------------------------------------------------------
@@ -138,6 +182,11 @@ prepare_dirs() {
   fi
 }
 
+all_images_present() {
+  local img
+  for img in $(compose config --images); do docker image inspect "$img" > /dev/null 2>&1 || return 1; done
+}
+
 # --- Images -------------------------------------------------------------------------
 provide_images() {
   if [[ -n $images_archive ]]; then
@@ -147,7 +196,7 @@ provide_images() {
     say "Image wird aus dem Quellcode gebaut (beim ersten Mal dauert das einige Minuten) …"
     docker build -q -t "$image" . > /dev/null
     compose pull -q postgres
-  elif docker image inspect "$image" > /dev/null 2>&1 && compose config --images | xargs docker image inspect > /dev/null 2>&1; then
+  elif docker image inspect "$image" > /dev/null 2>&1 && all_images_present; then
     say "Images sind bereits vorhanden ($image)."
   else
     say "Images werden geladen ($image) …"

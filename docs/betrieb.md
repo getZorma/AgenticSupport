@@ -2,7 +2,9 @@
 
 ## 1. Voraussetzungen
 
-- Linux-Server mit Docker Engine und dem Compose-Plugin. Empfohlen: 2 vCPU, 4 GB RAM plus Speicher für Dokumente.
+- Linux-Server (amd64), z. B. Ubuntu, Debian, RHEL/Rocky/Alma oder Fedora. Empfohlen: 2 vCPU, 4 GB RAM plus Speicher für Dokumente.
+- `curl` und Root-Rechte (als root oder per sudo).
+- **Docker muss nicht vorinstalliert sein.** Fehlt Docker oder das Compose-Plugin, installiert `setup.sh` beides über das offizielle Skript von get.docker.com und startet den Dienst. Ohne Internet muss Docker vorher manuell installiert werden.
 - Ein OpenAI-kompatibler KI-Endpunkt des Kunden mit einem **Chat-Modell** und einem **Embedding-Modell** (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI).
 - Für Teams zusätzlich: ein öffentlich erreichbarer HTTPS-Endpunkt (Reverse Proxy).
 

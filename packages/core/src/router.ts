@@ -148,9 +148,9 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text})`;
       await tx`
-        insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, duration_ms)
+        insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms)
         values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
-                ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${Date.now() - started})`;
+                ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
     });
     return { text: out.text, messages: out.messages, sources: out.sources, agent: { slug: agent.slug, name: agent.name } };
   } catch (err) {

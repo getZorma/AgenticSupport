@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
 import { Bot, MessageCircle, Pencil, Plus, Send, Trash2 } from "lucide-react";
-import { api, errorMessage, type Agent, type AgentInput, type Group, type PlaygroundReply, type Settings, type Space, type User } from "../api.ts";
+import { api, errorMessage, type Agent, type AgentInput, type Group, type McpServer, type PlaygroundReply, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
   ConfirmButton,
@@ -10,6 +10,7 @@ import {
   EmptyHint,
   ErrorBox,
   Field,
+  Hint,
   Loading,
   MultiSelectField,
   NumberInput,
@@ -50,6 +51,7 @@ const emptyAgent: AgentInput = {
   addressForm: "du",
   persona: "",
   spaceIds: [],
+  mcpServerIds: [],
 };
 
 export function AgentsPage() {
@@ -58,6 +60,7 @@ export function AgentsPage() {
   const users = useQuery({ queryKey: ["users"], queryFn: () => api.get<User[]>("/users") });
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => api.get<Group[]>("/groups") });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
+  const mcpServers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => api.get<McpServer[]>("/mcp-servers") });
   const [editing, setEditing] = useState<Agent | "new">();
   const [trying, setTrying] = useState<Agent>();
   const qc = useQueryClient();
@@ -121,6 +124,11 @@ export function AgentsPage() {
                   <Chip size="sm" variant="soft">
                     {a.spaceIds.length} Wissensbereich{a.spaceIds.length === 1 ? "" : "e"}
                   </Chip>
+                  {a.mcpServerIds.length > 0 && (
+                    <Chip size="sm" variant="soft">
+                      {a.mcpServerIds.length} MCP-Server
+                    </Chip>
+                  )}
                 </div>
               </Card.Content>
               <Card.Footer className="flex justify-end gap-1">
@@ -154,6 +162,7 @@ export function AgentsPage() {
           spaces={spaces.data ?? []}
           users={users.data ?? []}
           groups={groups.data ?? []}
+          mcpServers={mcpServers.data ?? []}
           existingSlugs={(agents.data ?? []).map((a) => a.slug)}
           onClose={() => setEditing(undefined)}
         />
@@ -168,6 +177,7 @@ function AgentDialog({
   spaces,
   users,
   groups,
+  mcpServers,
   existingSlugs,
   onClose,
 }: {
@@ -175,6 +185,7 @@ function AgentDialog({
   spaces: Space[];
   users: User[];
   groups: Group[];
+  mcpServers: McpServer[];
   existingSlugs: string[];
   onClose: () => void;
 }) {
@@ -260,6 +271,10 @@ function AgentDialog({
             </Tabs.Tab>
             <Tabs.Tab id="wissen">
               Wissen
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="tools">
+              Tools
               <Tabs.Indicator />
             </Tabs.Tab>
           </Tabs.List>
@@ -358,12 +373,38 @@ function AgentDialog({
             <NumberInput label="Anzahl Textstellen" value={form.topK} onChange={(topK) => set({ topK })} min={1} max={50} description="Wie viele Fundstellen der Agent pro Frage liest. Standard: 6." />
           </div>
         </Tabs.Panel>
+
+        <Tabs.Panel id="tools" className="flex flex-col gap-4 pt-4">
+          {mcpServers.length === 0 ? (
+            <Hint>
+              Noch keine MCP-Server angebunden. Unter <strong>Tools (MCP)</strong> kannst du z. B. euer Ticketsystem oder CRM anbinden und es danach hier zuweisen.
+            </Hint>
+          ) : (
+            <>
+              <MultiSelectField
+                label="MCP-Server"
+                value={form.mcpServerIds}
+                onChange={(mcpServerIds) => set({ mcpServerIds })}
+                options={mcpServers.map((s) => ({
+                  id: s.id,
+                  label: `${s.name} (${s.enabledTools === null ? s.tools.length : s.enabledTools.filter((n) => s.tools.some((t) => t.name === n)).length} Tools${s.enabled ? "" : ", deaktiviert"})`,
+                }))}
+                description="Der Agent darf alle freigegebenen Tools dieser Server aufrufen. Welche Tools freigegeben sind, legst du beim Server fest."
+              />
+              {form.mcpServerIds.length > 0 && (
+                <Hint tone="warning">
+                  Tools laufen mit den Zugangsdaten des Servers – jede Person, die diesen Agenten nutzen darf, kann sie indirekt verwenden. Das Modell muss Tool-Calling beherrschen.
+                </Hint>
+              )}
+            </>
+          )}
+        </Tabs.Panel>
       </Tabs>
     </Dialog>
   );
 }
 
-type ChatLine = { role: "user" | "assistant"; text: string; sources?: PlaygroundReply["sources"]; error?: boolean };
+type ChatLine = { role: "user" | "assistant"; text: string; sources?: PlaygroundReply["sources"]; tools?: PlaygroundReply["tools"]; error?: boolean };
 
 function Playground({ agent, users, onClose }: { agent: Agent; users: User[]; onClose: () => void }) {
   const [userId, setUserId] = useState<string | null>(users[0]?.id ?? null);
@@ -379,7 +420,7 @@ function Playground({ agent, users, onClose }: { agent: Agent; users: User[]; on
     setBusy(true);
     try {
       const reply = await api.post<PlaygroundReply>("/playground", { userId, agentSlug: agent.slug, text: question });
-      setLines((l) => [...l, ...reply.messages.map((m, i) => ({ role: "assistant" as const, text: m, ...(i === reply.messages.length - 1 ? { sources: reply.sources } : {}) }))]);
+      setLines((l) => [...l, ...reply.messages.map((m, i) => ({ role: "assistant" as const, text: m, ...(i === reply.messages.length - 1 ? { sources: reply.sources, tools: reply.tools.filter((t) => t.name !== "search_knowledge") } : {}) }))]);
     } catch (err) {
       setLines((l) => [...l, { role: "assistant", text: errorMessage(err), error: true }]);
     } finally {
@@ -412,6 +453,11 @@ function Playground({ agent, users, onClose }: { agent: Agent; users: User[]; on
               {l.sources && l.sources.length > 0 && (
                 <div className="mt-2 border-t border-border pt-2 text-xs text-muted">
                   Quellen: {l.sources.map((s) => `${s.title} (${s.space})`).join(" · ")}
+                </div>
+              )}
+              {l.tools && l.tools.length > 0 && (
+                <div className="mt-2 border-t border-border pt-2 text-xs text-muted">
+                  Tools: {l.tools.map((t) => `${t.server}: ${t.name}${t.ok ? "" : " (Fehler)"}`).join(" · ")}
                 </div>
               )}
             </div>

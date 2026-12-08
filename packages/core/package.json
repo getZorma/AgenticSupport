@@ -5,6 +5,7 @@
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@zorma/channel-sdk": "workspace:*",
     "mammoth": "^1.13.1",
     "openai": "^7.71.0",

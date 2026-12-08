@@ -21,18 +21,33 @@ function embed(text: string): number[] {
 }
 
 type Msg = { role: string; content: string | null; tool_calls?: unknown[] };
+type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } };
 
-function chat(body: { model: string; messages: Msg[]; tools?: unknown[] }) {
+/** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
+function pickTool(tools: Tool[], text: string): { name: string; arguments: string } {
+  const tool =
+    tools.find((t) => t.function.name === "search_knowledge") ??
+    tools.find((t) => text.toLowerCase().includes(t.function.name.split("__").pop()!.toLowerCase())) ??
+    tools[0]!;
+  const params = tool.function.parameters;
+  const args = Object.fromEntries(
+    (params?.required ?? []).filter((p) => params?.properties?.[p]?.type === "string").map((p) => [p, text]),
+  );
+  if (tool.function.name === "search_knowledge") args.query = text;
+  return { name: tool.function.name, arguments: JSON.stringify(args) };
+}
+
+function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const messages = body.messages;
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const usedTool = messages.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
   if (body.tools?.length && !usedTool) {
-    message = {
-      role: "assistant",
-      content: null,
-      tool_calls: [{ id: "call_1", type: "function", function: { name: "search_knowledge", arguments: JSON.stringify({ query: lastUser }) } }],
-    };
+    message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(body.tools, lastUser) }] };
+  } else if (usedTool && !messages.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
+    // Ergebnis eines externen Tools (MCP) einfach wiedergeben
+    const result = [...messages].reverse().find((m) => m.role === "tool")?.content ?? "";
+    message = { role: "assistant", content: `Erledigt: ${result.slice(0, 300)}` };
   } else {
     const context = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && m.content?.includes("[1]"))?.content;
     const lines = context?.split("\n") ?? [];

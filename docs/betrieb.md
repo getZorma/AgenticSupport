@@ -82,9 +82,10 @@ Außerdem im Dashboard:
   - Anlegen und bearbeiten: Anweisungen, Persona, du/Sie, Modell, Wissensbereiche.
   - Sichtbarkeit: global für alle, für eine Gruppe oder persönlich für eine Person.
   - Im Bereich *Ausprobieren* testet man einen Agenten aus Sicht eines bestimmten Nutzers.
+- **Tools (MCP):** externe Systeme über MCP-Server anbinden (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen.
-- **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen und Fehlern.
+- **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
 - **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen.
 
 **Sichtbarkeit von Agenten:**
@@ -96,6 +97,21 @@ Außerdem im Dashboard:
 - *Immer* (Standard): Funktioniert mit jedem Modell.
 - *Als Werkzeug:* Das Modell entscheidet selbst, wann es sucht, und braucht dafür Tool-Calling.
 - *Aus:* keine Wissenssuche.
+
+### Tools über MCP-Server
+
+Über das [Model Context Protocol](https://modelcontextprotocol.io) greifen Agenten auf externe Systeme zu, z. B. Ticketsystem, Kalender oder CRM.
+
+1. Unter **Tools (MCP)** einen Server hinzufügen: Name, Kurzname, Adresse (meist `https://…/mcp`, ältere Server `…/sse`) und die Anmeldung als HTTP-Header, z. B. `Authorization` = `Bearer <Token>`. Header-Werte werden verschlüsselt gespeichert.
+2. *Verbindung testen* zeigt die Tools des Servers. Entweder alle freigeben oder nur einzelne auswählen. Tools, die laut Server nur lesen bzw. Daten verändern können, sind markiert.
+3. Den Server beim Agenten im Reiter **Tools** zuweisen. Das Modell braucht Tool-Calling.
+
+Gut zu wissen:
+- Angeboten werden nur Tools aus der zuletzt abgerufenen Liste. Neue Tools eines Servers erscheinen erst nach *Tools aktualisieren*.
+- Zorma verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
+- Unterstützt werden entfernte Server per Streamable HTTP und HTTP+SSE. Lokale stdio-Server und OAuth-Anmeldung werden derzeit nicht unterstützt. Lokale Server lassen sich über einen Proxy (z. B. `mcp-proxy`) als HTTP-Server betreiben.
+- **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
+- Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 
 ### Gesprächsstil: wie mit einem Menschen schreiben
 
@@ -132,7 +148,9 @@ Ein Agent findet bei einer Anfrage nur Wissen aus der Schnittmenge von:
 2. den Bereichen, die **der fragende Nutzer** lesen darf (direkt, über eine Gruppe oder „alle“),
 3. in **Gruppenchats** zusätzlich den Bereichen, die für diesen Chat freigegeben sind (*Kanäle › Gruppenchats*). Ohne Freigabe gelten nur die für alle lesbaren Bereiche, weil alle Mitlesenden die Antwort sehen.
 
-Jede Anfrage wird mit den verwendeten Bereichen, Quellen und Tokens im *Protokoll* festgehalten.
+**Tools (MCP)** sind davon getrennt: Ein Agent nutzt die ihm zugewiesenen MCP-Server mit deren Zugangsdaten. Wer den Agenten verwenden darf, kann damit auch seine Tools auslösen.
+
+Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *Protokoll* festgehalten.
 
 ## 5. Kanäle einrichten
 
@@ -175,6 +193,7 @@ pnpm test && pnpm typecheck
 # kompletter Stack mit Fake-LLM (kein echter KI-Endpunkt nötig):
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter KI-Modelle: http://fake-llm:11500/v1, Modelle fake-chat und fake-embed
+# Unter Tools (MCP): http://fake-mcp:11600/mcp mit Header Authorization = Bearer dev-token
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)
 ```
 

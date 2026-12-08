@@ -236,7 +236,7 @@ packages/
 
 1. **MVP (Grundgerüst in diesem Repo):** Kern mit Nutzern, Gruppen, Wissensbereichen und Rechten. Upload und Wiki.js-Sync, Indexierung in pgvector, hybride Suche mit Rechte-Schnittmenge. Agenten (persönlich, Gruppe, global) mit Quellenangabe, Identity-Linking per `/link`, alle drei Adapter, Admin-API per Token, Docker-Compose-Stack.
 2. ~~Admin-Web-UI~~ (umgesetzt: Dashboard mit lokaler Anmeldung), Login per OIDC (Entra ID oder Keycloak beim Kunden), Teams-SSO für automatisches Identity-Linking.
-3. Tools und MCP, Human-in-the-Loop-Bestätigungen, Nutzer-Gedächtnis, Wissensvorschläge mit Review.
+3. ~~MCP~~ (umgesetzt: entfernte MCP-Server per Streamable HTTP/SSE, Header-Anmeldung, Tool-Freigabe pro Server, Zuordnung pro Agent), OAuth für MCP, OpenAPI-Tools, Human-in-the-Loop-Bestätigungen, Nutzer-Gedächtnis, Wissensvorschläge mit Review.
 4. Routinen, weitere Konnektoren (SharePoint, Confluence, Dateifreigaben), Evaluierungen, Verbrauchs-Dashboards.
 5. Installer/Updater für Kundeninstanzen, signierte Images, Lizenzschlüssel.
 

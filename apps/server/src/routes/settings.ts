@@ -238,7 +238,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
       counts,
       recentRuns: await sql`
         select r.id, r.created_at, a.slug as agent_slug, u.display_name as user_name, r.model, r.prompt_tokens, r.completion_tokens,
-               r.duration_ms, r.tool_calls, r.sources, r.error
+               r.duration_ms, r.tool_calls, r.tools, r.sources, r.error
         from runs r left join agents a on a.id = r.agent_id left join users u on u.id = r.user_id
         order by r.created_at desc limit 10`,
     });

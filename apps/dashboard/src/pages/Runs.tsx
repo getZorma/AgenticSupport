@@ -4,6 +4,14 @@ import { Chip, Table } from "@heroui/react";
 import { api, type Run } from "../api.ts";
 import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, formatRelative } from "../ui.tsx";
 
+/** „· 2 Suchen · tickets: create_ticket“ – ältere Läufe ohne Tool-Protokoll zeigen nur die Anzahl. */
+function toolSummary(r: Run): string {
+  if (!r.tools?.length) return (r.toolCalls ?? 0) > 0 ? ` · ${r.toolCalls} Suche${r.toolCalls === 1 ? "" : "n"}` : "";
+  const searches = r.tools.filter((t) => t.name === "search_knowledge").length;
+  const mcp = r.tools.filter((t) => t.name !== "search_knowledge").map((t) => `${t.server}: ${t.name}${t.ok ? "" : " (Fehler)"}`);
+  return [searches ? `${searches} Suche${searches === 1 ? "" : "n"}` : "", ...mcp].filter(Boolean).map((p) => ` · ${p}`).join("");
+}
+
 export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean }) {
   if (runs.length === 0)
     return <EmptyHint title="Noch keine Anfragen">Sobald jemand einem Agenten schreibt, erscheint die Anfrage hier – mit Modell, Dauer und verwendeten Quellen.</EmptyHint>;
@@ -35,7 +43,7 @@ export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean })
                   ) : (
                     <span className="text-sm">
                       {(r.sources?.length ?? 0) > 0 ? `${r.sources!.length} Quelle${r.sources!.length === 1 ? "" : "n"}` : "ohne Quellen"}
-                      {!compact && (r.toolCalls ?? 0) > 0 ? ` · ${r.toolCalls} Suche${r.toolCalls === 1 ? "" : "n"}` : ""}
+                      {!compact && toolSummary(r)}
                     </span>
                   )}
                 </Table.Cell>

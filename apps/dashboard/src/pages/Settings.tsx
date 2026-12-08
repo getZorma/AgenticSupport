@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
 import { api, type Agent, type ChatSettings, type KnowledgeSettings, type Settings } from "../api.ts";
-import { ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, SwitchField, withToast } from "../ui.tsx";
+import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, SwitchField, withToast } from "../ui.tsx";
 
 const LANGUAGES = [
   { id: "german", label: "Deutsch" },
@@ -21,6 +21,15 @@ const SYNC = [
   { id: "0 */6 * * *", label: "alle 6 Stunden" },
   { id: "0 3 * * *", label: "täglich um 3 Uhr" },
 ];
+
+const TIME_ZONES: string[] = (() => {
+  try {
+    const zones = Intl.supportedValuesOf("timeZone");
+    return zones.includes("UTC") ? zones : [...zones, "UTC"];
+  } catch {
+    return ["Europe/Berlin", "Europe/Vienna", "Europe/Zurich", "UTC"];
+  }
+})();
 
 export function SettingsPage() {
   const qc = useQueryClient();
@@ -117,6 +126,13 @@ export function SettingsPage() {
             description="Antwortet allen, die keinen anderen Agenten gewählt haben. Nur globale Agenten."
           />
           <NumberInput label="Gesprächsverlauf (Nachrichten)" value={c.historyMessages} onChange={(v) => setChat({ ...c, historyMessages: v })} min={0} max={100} description="Wie viele frühere Nachrichten der Agent sich merkt." />
+          <ComboField
+            label="Zeitzone"
+            value={c.timezone}
+            onChange={(v) => setChat({ ...c, timezone: v })}
+            options={TIME_ZONES}
+            description="Für Uhrzeiten im Chat und für Erinnerungen („morgen um 8“)."
+          />
         </div>
         <div className="mt-4">
           <SwitchField
@@ -127,7 +143,7 @@ export function SettingsPage() {
           />
         </div>
         <div className="mt-6 flex justify-end">
-          <Button variant="primary" onPress={saveChat} isPending={busy === "chat"} isDisabled={Number.isNaN(c.historyMessages) || !c.defaultAgent}>
+          <Button variant="primary" onPress={saveChat} isPending={busy === "chat"} isDisabled={Number.isNaN(c.historyMessages) || !c.defaultAgent || !TIME_ZONES.includes(c.timezone)}>
             Speichern
           </Button>
         </div>

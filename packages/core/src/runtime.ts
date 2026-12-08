@@ -6,6 +6,7 @@ import type { ChatMessage, ChatTool, Llm } from "./llm.ts";
 import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
 import { inlineCitations, splitIntoBubbles } from "./humanize.ts";
 import { loadAgentToolbox, type McpToolbox, type ToolCallLog } from "./mcp.ts";
+import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 
 export type RunInput = {
   agent: Agent;
@@ -14,6 +15,10 @@ export type RunInput = {
   history: { role: "user" | "assistant"; content: string }[];
   /** Bereits berechnete Rechte-Schnittmenge. */
   spaceIds: string[];
+  /** Zeitzone für Datum/Uhrzeit im Prompt (Standard: Dashboard › Einstellungen › Chat). */
+  timeZone?: string;
+  /** Gesetzt, wenn der Agent in diesem Chat Erinnerungen anlegen darf. */
+  reminders?: ReminderContext;
 };
 
 export type RunOutput = {
@@ -82,7 +87,13 @@ class SourceRegistry {
   }
 }
 
-export function buildSystemPrompt(agent: Agent, userName: string, now = new Date(), opts: { hasTools?: boolean } = {}): string {
+export function buildSystemPrompt(
+  agent: Agent,
+  userName: string,
+  now = new Date(),
+  opts: { hasTools?: boolean; reminders?: boolean; timeZone?: string } = {},
+): string {
+  const timeZone = opts.timeZone ?? "Europe/Berlin";
   const firstName = userName.split(/\s+/)[0] ?? userName;
   const du = agent.addressForm === "du";
   return [
@@ -117,7 +128,8 @@ export function buildSystemPrompt(agent: Agent, userName: string, now = new Date
         "- Bevor du etwas veränderst, löschst oder verschickst, frag kurz nach, ob das wirklich gewünscht ist – außer die Person hat es ausdrücklich verlangt.",
         "- Wenn ein Tool fehlschlägt, sag das ehrlich, statt ein Ergebnis zu erfinden.",
       ].join("\n"),
-    `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full" })}. Antworte in der Sprache, in der du angeschrieben wirst.`,
+    opts.reminders && reminderPrompt(),
+    `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -127,10 +139,12 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const { agent } = input;
   const canSearch = agent.retrievalMode !== "off" && input.spaceIds.length > 0;
   const searchTools = agent.retrievalMode === "tool" && canSearch ? [SEARCH_TOOL] : [];
-  const reserved = [SEARCH_TOOL.function.name];
+  const reminders = agent.remindersEnabled && input.reminders ? input.reminders : undefined;
+  const reminderTools = reminders ? [...REMINDER_TOOLS] : [];
+  const reserved = [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES];
   const toolbox = await (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })))(agent, reserved);
   try {
-    return await runLoop(deps, input, { canSearch, tools: [...searchTools, ...toolbox.definitions()], toolbox });
+    return await runLoop(deps, input, { canSearch, tools: [...searchTools, ...reminderTools, ...toolbox.definitions()], toolbox, reminders });
   } finally {
     await toolbox.close();
   }
@@ -139,7 +153,7 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
 async function runLoop(
   deps: RuntimeDeps,
   input: RunInput,
-  ctx: { canSearch: boolean; tools: ChatTool[]; toolbox: McpToolbox },
+  ctx: { canSearch: boolean; tools: ChatTool[]; toolbox: McpToolbox; reminders: ReminderContext | undefined },
 ): Promise<RunOutput> {
   const { agent } = input;
   const { toolbox } = ctx;
@@ -149,7 +163,13 @@ async function runLoop(
   const log: ToolCallLog[] = [];
   let toolCalls = 0;
 
-  const messages: ChatMessage[] = [{ role: "system", content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0 }) }];
+  const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, reminders: !!ctx.reminders, timeZone }),
+    },
+  ];
   for (const m of input.history) messages.push({ role: m.role, content: m.content });
 
   if (agent.retrievalMode === "always" && ctx.canSearch) {
@@ -202,6 +222,10 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
+      } else if (ctx.reminders && REMINDER_TOOL_NAMES.includes(call.function.name)) {
+        const started = Date.now();
+        result = await callReminderTool(deps.sql, ctx.reminders, call.function.name, call.function.arguments);
+        log.push({ name: call.function.name, server: "erinnerungen", ok: !result.startsWith("Fehler:"), ms: Date.now() - started });
       } else if (toolbox.has(call.function.name)) {
         result = await toolbox.call(call.function.name, call.function.arguments);
         const entry = toolbox.log.at(-1);

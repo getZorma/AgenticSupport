@@ -3,12 +3,13 @@
  * Welche Kanäle laufen und mit welchen Zugangsdaten, kommt aus dem Dashboard. Änderungen werden
  * per Postgres NOTIFY empfangen; betroffene Kanäle werden ohne Neustart neu verbunden.
  * Der Zustand jedes Kanals wird in `channel_status` gemeldet und im Dashboard angezeigt.
+ * Nachrichten, die der Bot von sich aus schickt (Erinnerungen), kommen über die Queue `channel.deliver`.
  */
 import { startDiscord } from "@zorma/adapter-discord";
 import { startTeams } from "@zorma/adapter-teams";
 import { startTelegram } from "@zorma/adapter-telegram";
 import { ZormaClient, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
-import { createSql, loadEnv, SettingsStore, type Settings } from "@zorma/core";
+import { createBoss, createSql, loadEnv, QUEUES, SettingsStore, type DeliverJob, type Settings } from "@zorma/core";
 
 const env = loadEnv();
 const sql = createSql(env, { max: 3 });
@@ -112,9 +113,29 @@ settings.onChange(() => {
   for (const channel of CHANNELS) void reconcile(channel);
 });
 await Promise.all(CHANNELS.map(reconcile));
+
+/** Vom Bot ausgehende Nachrichten zustellen. Ist der Kanal gerade nicht verbunden, versucht pg-boss es später erneut. */
+const boss = await createBoss(env, { worker: false });
+await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
+  const { channel, reminderId } = job!.data;
+  try {
+    if (channel === "web") throw new Error("Im Web-Chat kann der Bot nicht von sich aus schreiben");
+    const running = slots[channel]?.running;
+    if (!running) throw new Error(`${channel} ist gerade nicht verbunden`);
+    await running.send(job!.data);
+    if (reminderId) await sql`update reminders set last_error = null where id = ${reminderId} and last_error like 'Zustellung%'`;
+  } catch (err) {
+    console.error(`[${channel}] Zustellung fehlgeschlagen (Versuch ${job!.retryCount + 1}):`, message(err));
+    if (reminderId) {
+      await sql`update reminders set last_error = ${`Zustellung fehlgeschlagen: ${message(err)}`} where id = ${reminderId}`.catch(() => {});
+    }
+    throw err;
+  }
+});
 console.log("Zorma-Gateway gestartet");
 
 const shutdown = async () => {
+  await boss.stop({ graceful: true, timeout: 15_000 });
   for (const channel of CHANNELS) {
     slots[channel].generation++;
     clearTimeout(slots[channel].retry);

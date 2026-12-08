@@ -43,7 +43,7 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
 {
   llm: { baseUrl: string; apiKey: string /*maskiert*/; chatModel: string; embeddingModel: string; embeddingBatchSize: number },
   knowledge: { textSearchConfig: "german"|"english"|"simple"|...; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string },
-  chat: { defaultAgent: string /*Agent-Slug*/; historyMessages: number; humanTyping: boolean },
+  chat: { defaultAgent: string /*Agent-Slug*/; historyMessages: number; humanTyping: boolean; timezone: string /*IANA, Standard "Europe/Berlin"*/ },
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
 }
 ```
@@ -101,7 +101,7 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, spaceIds: string[], mcpServerIds: string[] }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, spaceIds: string[], mcpServerIds: string[] }`
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
 **PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
@@ -137,9 +137,28 @@ McpTool = { name, title?, description, inputSchema, readOnly?: boolean, destruct
 Im Modell heißen die Tools `<slug>__<toolname>`.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
+## Erinnerungen
+
+Legen Nutzer im Chat an („erinnere mich werktags um 8 …“). Das Dashboard kann sie nur ansehen, pausieren, auslösen und löschen.
+
+```ts
+Reminder = {
+  id, text, cron: string | null /* null = einmalig */, timezone,
+  nextRunAt: string | null /* null = erledigt */, lastRunAt, lastError, runCount, active, createdAt,
+  userId, userName, agentId, agentName, channel, conversationType: "direct"|"group", conversationTitle
+}
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /reminders` | – | `Reminder[]` |
+| `PATCH /reminders/:id` | `{ active: boolean }` | `Reminder`; beim Fortsetzen wird ein wiederkehrender Termin ab jetzt neu geplant, eine vergangene einmalige Erinnerung ergibt 400 |
+| `POST /reminders/:id/run` | – | 202; der Worker löst sie innerhalb einer Minute aus (wiederkehrende laufen danach normal weiter) |
+| `DELETE /reminders/:id` | – | 204 |
+
 ## Test & Protokoll
 
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug bzw. "wissen" für search_knowledge */, ok: boolean, ms }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_* */, ok: boolean, ms }`

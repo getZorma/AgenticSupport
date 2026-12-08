@@ -50,6 +50,7 @@ const emptyAgent: AgentInput = {
   enabled: true,
   addressForm: "du",
   persona: "",
+  remindersEnabled: true,
   spaceIds: [],
   mcpServerIds: [],
 };
@@ -372,6 +373,12 @@ function AgentDialog({
             <SelectField label="Wissenssuche" value={form.retrievalMode} onChange={(v) => set({ retrievalMode: v as Agent["retrievalMode"] })} options={RETRIEVAL} />
             <NumberInput label="Anzahl Textstellen" value={form.topK} onChange={(topK) => set({ topK })} min={1} max={50} description="Wie viele Fundstellen der Agent pro Frage liest. Standard: 6." />
           </div>
+          <SwitchField
+            label="Erinnerungen & geplante Aufgaben"
+            description="Der Agent darf sich zu einem Zeitpunkt oder regelmäßig von selbst melden, z. B. „Erinnere mich werktags um 8 an den Standup“. Das Modell muss Tool-Calling beherrschen."
+            isSelected={form.remindersEnabled}
+            onChange={(remindersEnabled) => set({ remindersEnabled })}
+          />
         </Tabs.Panel>
 
         <Tabs.Panel id="tools" className="flex flex-col gap-4 pt-4">

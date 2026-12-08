@@ -113,6 +113,25 @@ Gut zu wissen:
 - **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
 - Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 
+### Erinnerungen und geplante Aufgaben
+
+Nutzer können Agenten im Chat bitten, sich später von selbst zu melden:
+- „Erinnere mich morgen um 9 an das Angebot für Müller“ (einmalig)
+- „Erinnere mich werktags um 8:45 an den Standup“ (wiederkehrend)
+- „Schick mir jeden Montag um 8 eine Zusammenfassung der neuen Wiki-Artikel“ (Aufgabe: Der Agent sucht zum Zeitpunkt selbst und schickt das Ergebnis)
+- „Welche Erinnerungen habe ich?“, „Lösch die Standup-Erinnerung“
+
+So funktioniert es:
+- Der Agent legt die Erinnerung über eingebaute Tools an. Das Modell braucht dafür **Tool-Calling**.
+- Die Nachricht kommt im selben Chat an, in dem die Erinnerung angelegt wurde, auch in Gruppenchats. Das klappt in Telegram, Discord und Teams.
+- Zum Zeitpunkt formuliert der Agent die Nachricht selbst und darf dabei Wissenssuche und MCP-Tools nutzen. Es gelten dieselben Rechte wie bei einer normalen Anfrage der Person. Ist der KI-Endpunkt nicht erreichbar, geht der Erinnerungstext unverändert raus.
+- Uhrzeiten gelten in der Zeitzone unter *Einstellungen › Chat* (Standard `Europe/Berlin`).
+- Der Worker prüft jede Minute. Wiederkehrende Termine laufen höchstens alle 15 Minuten. Pro Person sind bis zu 25 aktiv. Was wegen eines Ausfalls über eine Stunde verpasst wurde, wird bei wiederkehrenden Terminen übersprungen. Einmalige Erinnerungen kommen verspätet trotzdem an.
+- Ist ein Kanal kurz nicht verbunden, versucht das Gateway die Zustellung etwa eine Stunde lang erneut.
+- Darf die Person den Agenten nicht mehr nutzen oder wird er deaktiviert, stoppt die Erinnerung automatisch.
+- Pro Agent abschaltbar unter *Agenten › Verhalten*. Unter **Erinnerungen** im Dashboard sieht man alle Erinnerungen und kann sie pausieren, sofort auslösen oder löschen. Jede Auslösung erscheint im *Protokoll*.
+- **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich Zorma den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
+
 ### Gesprächsstil: wie mit einem Menschen schreiben
 
 Agenten antworten im Chat-Stil eines hilfsbereiten Kollegen: kurz, ohne Überschriften und Floskeln, mit Rückfragen bei Unklarheiten. Längere Antworten kommen als **mehrere Nachrichten** (höchstens drei). Dazwischen erscheint „schreibt…“ mit einer zur Länge passenden Pause, abschaltbar unter *Einstellungen › Chat*. Quellen stehen **im Satz** als Link, z. B. „… Port 51820 ([VPN-Zugang](…))“, statt als Liste am Ende.

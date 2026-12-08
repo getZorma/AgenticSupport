@@ -89,6 +89,20 @@ export async function startTelegram(config: TelegramConfig, ctx: AdapterContext)
 
   return {
     account: `@${bot.botInfo.username}`,
+    send: async ({ conversationId, reply }) => {
+      await deliverReply(
+        reply,
+        {
+          typing: () => bot.api.sendChatAction(conversationId, "typing"),
+          send: (part) =>
+            bot.api
+              .sendMessage(conversationId, markdownToTelegramHtml(part), { parse_mode: "HTML" })
+              // HTML abgelehnt (z. B. kaputtes Markup) → als Klartext
+              .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? bot.api.sendMessage(conversationId, part) : Promise.reject(err))),
+        },
+        { maxLength: 4000, humanTyping: ctx.humanTyping() },
+      );
+    },
     stop: async () => {
       stopping = true;
       await bot.stop();

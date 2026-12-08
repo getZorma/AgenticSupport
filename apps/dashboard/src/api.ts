@@ -105,7 +105,7 @@ export type Overview = {
 
 export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; embeddingModel: string; embeddingBatchSize: number };
 export type KnowledgeSettings = { textSearchConfig: string; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string };
-export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean };
+export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean; timezone: string };
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
@@ -194,10 +194,31 @@ export type Agent = {
   enabled: boolean;
   addressForm: "du" | "sie";
   persona: string;
+  remindersEnabled: boolean;
   spaceIds: string[];
   mcpServerIds: string[];
 };
 export type AgentInput = Omit<Agent, "id">;
+
+export type Reminder = {
+  id: string;
+  text: string;
+  cron: string | null; // null = einmalig
+  timezone: string;
+  nextRunAt: string | null; // null = erledigt
+  lastRunAt: string | null;
+  lastError: string | null;
+  runCount: number;
+  active: boolean;
+  createdAt: string;
+  userId: string;
+  userName: string;
+  agentId: string;
+  agentName: string;
+  channel: ChannelName | "web";
+  conversationType: "direct" | "group";
+  conversationTitle: string | null;
+};
 
 export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };
 export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[]; tools: ToolCallLog[] };

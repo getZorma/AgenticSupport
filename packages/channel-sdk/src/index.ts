@@ -19,6 +19,8 @@ export type InboundMessage = {
   conversationName?: string;
   /** Nachrichtentext ohne Bot-Erwähnung. */
   text: string;
+  /** Plattformspezifische Zustelldaten für spätere, vom Bot ausgehende Nachrichten (z. B. Teams-serviceUrl). */
+  delivery?: Record<string, string>;
 };
 
 export type SourceRef = {
@@ -111,8 +113,24 @@ export type AdapterContext = {
   onError: (err: unknown) => void;
 };
 
+/** Eine Nachricht, die der Bot von sich aus schickt (z. B. eine fällige Erinnerung). */
+export type ProactiveMessage = {
+  /** Chat/Kanal/Thread auf der Plattform – wie `InboundMessage.conversationId`. */
+  conversationId: string;
+  conversationType: "direct" | "group";
+  /** Beim letzten Eingang gespeicherte `InboundMessage.delivery`. */
+  delivery: Record<string, string> | null;
+  reply: OutboundReply;
+};
+
 /** Ein laufender Kanal-Adapter. `account` ist der angezeigte Bot-Name, z. B. "@ZormaBot". */
-export type RunningAdapter = { account: string | null; detail?: string; stop: () => Promise<void> };
+export type RunningAdapter = {
+  account: string | null;
+  detail?: string;
+  stop: () => Promise<void>;
+  /** Schickt eine Nachricht von sich aus. Wirft, wenn sie nicht zugestellt werden konnte. */
+  send: (message: ProactiveMessage) => Promise<void>;
+};
 
 /** Fehlertext, der nicht nach Maschine klingt. */
 export const FRIENDLY_ERROR = "Sorry, bei mir hakt es gerade. Magst du es in ein paar Minuten nochmal versuchen?";

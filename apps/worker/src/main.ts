@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
 import {
+  claimDueReminders,
   createBoss,
   createLlm,
   createSql,
   extractText,
+  fireReminder,
   indexDocumentText,
   LlmNotConfiguredError,
   llmConfigured,
@@ -14,6 +16,8 @@ import {
   sendJob,
   SettingsStore,
   syncWikiJsSource,
+  type DeliverJob,
+  type FireReminderJob,
   type IngestDocumentJob,
   type SyncSourceJob,
 } from "@zorma/core";
@@ -80,6 +84,28 @@ settings.onChange((s) => {
     () => console.log(`Wiki.js-Sync neu geplant: ${cron}`),
     (err) => console.error("Ungültiges Sync-Intervall:", err),
   );
+});
+
+/** Jede Minute: fällige Erinnerungen einsammeln und weiterplanen. */
+await boss.work(QUEUES.reminderTick, async () => {
+  for (const due of await claimDueReminders(sql)) {
+    if (due.late) {
+      console.warn(`Erinnerung ${due.id} übersprungen – Termin ${due.scheduledFor.toISOString()} liegt zu lange zurück`);
+      continue;
+    }
+    await boss.send(QUEUES.reminderFire, { reminderId: due.id, scheduledFor: due.scheduledFor.toISOString() } satisfies FireReminderJob, {
+      singletonKey: `${due.id}:${due.scheduledFor.toISOString()}`,
+    });
+  }
+});
+await boss.schedule(QUEUES.reminderTick, "* * * * *");
+
+/** Erinnerung ausführen: Agent formuliert die Nachricht, das Gateway stellt sie zu. */
+await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcurrency: 4 }, async ([job]) => {
+  const delivery = await fireReminder(deps, job!.data);
+  if (!delivery) return;
+  await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
+  console.log(`Erinnerung ${job!.data.reminderId} ausgelöst (${delivery.channel})`);
 });
 
 // Liegengebliebene Upload-Dokumente (z. B. nach Modellwechsel) erneut einreihen

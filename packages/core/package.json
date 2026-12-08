@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@zorma/channel-sdk": "workspace:*",
+    "cron-parser": "^5.10.7",
     "mammoth": "^1.13.1",
     "openai": "^7.71.0",
     "pg-boss": "^12.41.0",

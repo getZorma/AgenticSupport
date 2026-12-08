@@ -16,9 +16,10 @@ export type Agent = {
   enabled: boolean;
   addressForm: "du" | "sie";
   persona: string;
+  remindersEnabled: boolean;
 };
 
-const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona";
+const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled";
 
 export async function getAgentBySlug(sql: Sql, slug: string): Promise<Agent | undefined> {
   const [agent] = await sql.unsafe<Agent[]>(`select ${columns} from agents where slug = $1`, [slug]);

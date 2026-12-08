@@ -7,6 +7,7 @@ import {
   createLinkCode,
   effectiveSpaceIds,
   getAgentBySlug,
+  nextCronRun,
   hashPassword,
   keepSecret,
   maskSecret,
@@ -276,6 +277,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     enabled: z.boolean().default(true),
     addressForm: z.enum(["du", "sie"]).default("du"),
     persona: z.string().default(""),
+    remindersEnabled: z.boolean().default(true),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
   });
@@ -300,9 +302,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const owners = ownerCheck(b);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
@@ -416,6 +418,49 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     } catch (err) {
       throw new HTTPException(502, { message: `Der KI-Endpunkt hat nicht geantwortet: ${err instanceof Error ? err.message : String(err)}` });
     }
+  });
+
+  // ---- Erinnerungen --------------------------------------------------------------------------
+  const selectReminders = (where = sql``) => sql`
+    select r.id, r.text, r.cron, r.timezone, r.next_run_at, r.last_run_at, r.last_error, r.run_count, r.active, r.created_at,
+           r.user_id, u.display_name as user_name, r.agent_id, a.name as agent_name,
+           c.channel, c.type as conversation_type, c.title as conversation_title
+    from reminders r join users u on u.id = r.user_id join agents a on a.id = r.agent_id join conversations c on c.id = r.conversation_id
+    ${where}
+    order by (r.active and r.next_run_at is not null) desc, r.next_run_at nulls last, r.created_at desc`;
+
+  api.get("/reminders", async (c) => c.json(await selectReminders()));
+  api.patch("/reminders/:id", async (c) => {
+    const id = c.req.param("id");
+    const b = await body(c, z.object({ active: z.boolean() }));
+    const [r] = await sql<{ cron: string | null; timezone: string; nextRunAt: Date | null }[]>`select cron, timezone, next_run_at from reminders where id = ${id}`;
+    if (!r) throw new HTTPException(404, { message: "Erinnerung nicht gefunden" });
+    let nextRunAt = r.nextRunAt;
+    if (b.active) {
+      if (r.cron) {
+        // Beim Fortsetzen ab jetzt weiterplanen, statt Verpasstes nachzuholen
+        try {
+          nextRunAt = nextCronRun(r.cron, r.timezone, new Date());
+        } catch {
+          throw new HTTPException(400, { message: "Der Zeitplan dieser Erinnerung ist ungültig" });
+        }
+      } else if (!nextRunAt || nextRunAt.getTime() <= Date.now()) {
+        throw new HTTPException(400, { message: "Diese einmalige Erinnerung liegt in der Vergangenheit" });
+      }
+    }
+    await sql`update reminders set active = ${b.active}, next_run_at = ${nextRunAt}, last_error = ${b.active ? null : sql`last_error`} where id = ${id}`;
+    const [row] = await selectReminders(sql`where r.id = ${id}`);
+    return c.json(row);
+  });
+  /** Zum Ausprobieren: beim nächsten Durchlauf des Workers (spätestens in einer Minute) auslösen. */
+  api.post("/reminders/:id/run", async (c) => {
+    const [row] = await sql`update reminders set active = true, next_run_at = now() where id = ${c.req.param("id")} returning id`;
+    if (!row) throw new HTTPException(404, { message: "Erinnerung nicht gefunden" });
+    return c.body(null, 202);
+  });
+  api.delete("/reminders/:id", async (c) => {
+    await sql`delete from reminders where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
   });
 
   api.get("/runs", async (c) =>

@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { Bot, BookOpen, Cpu, LayoutDashboard, LogOut, MessagesSquare, Plug, ScrollText, Settings as SettingsIcon, Users } from "lucide-react";
+import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, LogOut, MessagesSquare, Plug, ScrollText, Settings as SettingsIcon, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
@@ -15,6 +15,7 @@ import { UsersPage } from "./pages/Users.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { RunsPage } from "./pages/Runs.tsx";
 import { ToolsPage } from "./pages/Tools.tsx";
+import { RemindersPage } from "./pages/Reminders.tsx";
 
 export function useAuth() {
   return useQuery({ queryKey: ["auth"], queryFn: () => api.get<AuthState>("/auth/state"), staleTime: 60_000 });
@@ -52,6 +53,7 @@ const NAV = [
   { to: "/agenten", label: "Agenten", icon: Bot },
   { to: "/wissen", label: "Wissen", icon: BookOpen },
   { to: "/tools", label: "Tools (MCP)", icon: Plug },
+  { to: "/erinnerungen", label: "Erinnerungen", icon: AlarmClock },
   { to: "/kanaele", label: "Kanäle", icon: MessagesSquare },
   { to: "/nutzer", label: "Nutzer & Gruppen", icon: Users },
   { to: "/ki", label: "KI-Modelle", icon: Cpu },
@@ -110,6 +112,7 @@ function Shell({ user }: { user: string }) {
             <Route path="/agenten" element={<AgentsPage />} />
             <Route path="/wissen" element={<KnowledgePage />} />
             <Route path="/tools" element={<ToolsPage />} />
+            <Route path="/erinnerungen" element={<RemindersPage />} />
             <Route path="/kanaele" element={<ChannelsPage />} />
             <Route path="/nutzer" element={<UsersPage />} />
             <Route path="/ki" element={<LlmPage />} />

@@ -23,8 +23,19 @@ function embed(text: string): number[] {
 type Msg = { role: string; content: string | null; tool_calls?: unknown[] };
 type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } };
 
+const isReminderTool = (t: Tool) => t.function.name.startsWith("reminder_");
+
+/** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“. */
+function usableTools(tools: Tool[], text: string): Tool[] {
+  return /erinner/i.test(text) ? tools.filter(isReminderTool) : tools.filter((t) => !isReminderTool(t));
+}
+
 /** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
 function pickTool(tools: Tool[], text: string): { name: string; arguments: string } {
+  // „Erinnere mich …“ → werktags um 8 Uhr, damit sich der Ablauf ohne echtes Modell ausprobieren lässt
+  if (tools.some((t) => t.function.name === "reminder_create")) {
+    return { name: "reminder_create", arguments: JSON.stringify({ text, cron: "0 8 * * 1-5" }) };
+  }
   const tool =
     tools.find((t) => t.function.name === "search_knowledge") ??
     tools.find((t) => text.toLowerCase().includes(t.function.name.split("__").pop()!.toLowerCase())) ??
@@ -42,8 +53,9 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const usedTool = messages.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
-  if (body.tools?.length && !usedTool) {
-    message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(body.tools, lastUser) }] };
+  const tools = usableTools(body.tools ?? [], lastUser);
+  if (tools.length && !usedTool) {
+    message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
   } else if (usedTool && !messages.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben
     const result = [...messages].reverse().find((m) => m.role === "tool")?.content ?? "";

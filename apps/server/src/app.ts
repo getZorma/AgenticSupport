@@ -68,6 +68,7 @@ export function createApp(deps: AppDeps): Hono {
     conversationType: z.enum(["direct", "group"]),
     conversationName: z.string().max(300).optional(),
     text: z.string().max(20_000),
+    delivery: z.record(z.string().max(100), z.string().max(2000)).optional(),
   });
   app.use("/internal/*", bearer(env.INTERNAL_API_TOKEN));
   app.post("/internal/v1/messages", async (c) => {

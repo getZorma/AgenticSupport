@@ -39,6 +39,8 @@ export async function startTeams(config: TeamsConfig, ctx: AdapterContext): Prom
           conversationType,
           ...(activity.conversation.name ? { conversationName: activity.conversation.name } : {}),
           text,
+          // Regionaler Bot-Framework-Endpunkt dieses Chats – nötig, um später von selbst schreiben zu können
+          ...(activity.serviceUrl ? { delivery: { serviceUrl: activity.serviceUrl } } : {}),
         });
         clearInterval(keepTyping);
         await deliverReply(
@@ -58,6 +60,21 @@ export async function startTeams(config: TeamsConfig, ctx: AdapterContext): Prom
   await app.start(config.port);
   return {
     account: config.clientId,
+    send: async ({ conversationId, delivery, reply }) => {
+      const serviceUrl = delivery?.serviceUrl;
+      // Ohne gespeicherte serviceUrl (Chat vor diesem Update) über den globalen Endpunkt des SDK
+      const post = (activity: { type: "message"; text: string; textFormat: "markdown" } | { type: "typing" }) => {
+        if (!serviceUrl) return app.send(conversationId, activity);
+        // Absender wie beim SDK-eigenen Versand (ActivitySender) mitschicken
+        const withSender = { ...activity, from: { id: app.id ?? config.clientId, role: "bot" } };
+        return app.api.clone({ serviceUrl }).conversations.createActivity(conversationId, withSender);
+      };
+      await deliverReply(
+        reply,
+        { typing: () => post({ type: "typing" }), send: (part) => post({ type: "message", text: part, textFormat: "markdown" }) },
+        { maxLength: 25_000, humanTyping: ctx.humanTyping() },
+      );
+    },
     detail: config.socketMode ? "Socket Mode (experimentell)" : `Wartet auf Nachrichten unter /api/messages (Port ${config.port})`,
     stop: () => app.stop(),
   };

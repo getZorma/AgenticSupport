@@ -179,7 +179,7 @@ test("runAgent nutzt MCP-Tools und protokolliert sie", async () => {
   };
   const agent: Agent = {
     id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
-    instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "",
+    instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: true,
   };
   const deps = {
     sql: undefined as never,

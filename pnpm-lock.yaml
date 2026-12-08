@@ -304,6 +304,9 @@ importers:
       '@zorma/channel-sdk':
         specifier: workspace:*
         version: link:../channel-sdk
+      cron-parser:
+        specifier: ^5.10.7
+        version: 5.10.7
       mammoth:
         specifier: ^1.13.1
         version: 1.13.1

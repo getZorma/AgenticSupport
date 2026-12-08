@@ -85,6 +85,11 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
   return {
     account: client.user!.tag,
     detail: `Auf ${client.guilds.cache.size} Server(n)`,
+    send: async ({ conversationId, reply }) => {
+      const channel = await client.channels.fetch(conversationId);
+      if (!channel?.isSendable()) throw new Error(`Discord-Kanal ${conversationId} ist für den Bot nicht erreichbar`);
+      await deliverReply(reply, { typing: () => channel.sendTyping(), send: (part) => channel.send(part) }, { maxLength: 1900, humanTyping: ctx.humanTyping() });
+    },
     stop: () => client.destroy(),
   };
 }

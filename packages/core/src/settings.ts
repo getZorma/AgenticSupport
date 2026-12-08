@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Sql } from "./db.ts";
 import { keepSecret, maskSecret, SecretBox } from "./secrets.ts";
+import { isValidTimeZone } from "./reminders.ts";
 
 /**
  * Laufzeit-Einstellungen – gepflegt im Dashboard, gespeichert in der Tabelle `settings`.
@@ -26,6 +27,12 @@ export const chatSettingsSchema = z.object({
   defaultAgent: z.string().default("assistent"),
   historyMessages: z.number().int().min(0).max(50).default(10),
   humanTyping: z.boolean().default(true),
+  /** Zeitzone für Uhrzeiten im Prompt und für Erinnerungen. */
+  timezone: z
+    .string()
+    .trim()
+    .refine((tz) => isValidTimeZone(tz), "Unbekannte Zeitzone")
+    .default("Europe/Berlin"),
 });
 
 export const telegramSettingsSchema = z.object({ enabled: z.boolean().default(false), botToken: z.string().default("") });

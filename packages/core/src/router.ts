@@ -127,10 +127,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
     );
   }
 
-  const scope: ConversationScope =
-    msg.conversationType === "direct"
-      ? { type: "direct" }
-      : { type: "group", allowedSpaceIds: binding && binding.allowedSpaceIds.length > 0 ? binding.allowedSpaceIds : await publicSpaceIds(sql) };
+  const scope = await conversationScope(deps, msg.conversationType, binding);
   const spaceIds = await effectiveSpaceIds(sql, { agentId: agent.id, userId: user.id, scope });
 
   const conversationId = await upsertConversation(deps, msg);
@@ -143,7 +140,15 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
 
   const started = Date.now();
   try {
-    const out = await runAgent(deps, { agent, userName: user.displayName, text, history, spaceIds });
+    const out = await runAgent(deps, {
+      agent,
+      userName: user.displayName,
+      text,
+      history,
+      spaceIds,
+      timeZone: settings.chat.timezone,
+      reminders: { userId: user.id, agentId: agent.id, conversationId, timeZone: settings.chat.timezone },
+    });
     await sql.begin(async (tx) => {
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text})`;
@@ -213,10 +218,22 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
   }
 }
 
-async function findBinding(deps: RuntimeDeps, msg: InboundMessage) {
-  const [binding] = await deps.sql<{ agentId: string; allowedSpaceIds: string[] }[]>`
+export type ChannelBinding = { agentId: string; allowedSpaceIds: string[] };
+
+export async function findBinding(deps: Pick<RuntimeDeps, "sql">, msg: Pick<InboundMessage, "channel" | "conversationId">): Promise<ChannelBinding | undefined> {
+  const [binding] = await deps.sql<ChannelBinding[]>`
     select agent_id, allowed_space_ids from channel_bindings where channel = ${msg.channel} and conversation_id = ${msg.conversationId}`;
   return binding;
+}
+
+/** Direktchat: Rechte der Person. Gruppenchat: zusätzlich nur, was für die Unterhaltung freigegeben ist (sonst öffentliche Bereiche). */
+export async function conversationScope(
+  deps: Pick<RuntimeDeps, "sql">,
+  type: InboundMessage["conversationType"],
+  binding: ChannelBinding | undefined,
+): Promise<ConversationScope> {
+  if (type === "direct") return { type: "direct" };
+  return { type: "group", allowedSpaceIds: binding && binding.allowedSpaceIds.length > 0 ? binding.allowedSpaceIds : await publicSpaceIds(deps.sql) };
 }
 
 /** Reihenfolge: explizit (@agent, /ask) → Kanalbindung → Standard-Agent des Nutzers → globaler Standard-Agent. */
@@ -237,10 +254,11 @@ async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string 
 
 async function upsertConversation(deps: RuntimeDeps, msg: InboundMessage): Promise<string> {
   const [row] = await deps.sql<{ id: string }[]>`
-    insert into conversations (channel, external_id, type, title, last_message_at)
-    values (${msg.channel}, ${msg.conversationId}, ${msg.conversationType}, ${msg.conversationName ?? null}, now())
+    insert into conversations (channel, external_id, type, title, last_message_at, delivery)
+    values (${msg.channel}, ${msg.conversationId}, ${msg.conversationType}, ${msg.conversationName ?? null}, now(), ${msg.delivery ? deps.sql.json(msg.delivery) : null})
     on conflict (channel, external_id) do update
-      set type = excluded.type, title = coalesce(excluded.title, conversations.title), last_message_at = now()
+      set type = excluded.type, title = coalesce(excluded.title, conversations.title), last_message_at = now(),
+          delivery = coalesce(excluded.delivery, conversations.delivery)
     returning id`;
   return row!.id;
 }

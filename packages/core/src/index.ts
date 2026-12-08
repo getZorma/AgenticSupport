@@ -11,6 +11,7 @@ export * from "./runtime.ts";
 export * from "./router.ts";
 export * from "./humanize.ts";
 export * from "./jobs.ts";
+export * from "./mcp.ts";
 export * from "./knowledge/chunk.ts";
 export * from "./knowledge/parse.ts";
 export * from "./knowledge/indexer.ts";

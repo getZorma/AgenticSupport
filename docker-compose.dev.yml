@@ -2,6 +2,7 @@
 #   ./scripts/setup.sh                      # einmalig: .env erzeugen, Image bauen, Stack starten
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter „KI-Modelle“ eintragen: URL http://fake-llm:11500/v1, Modelle fake-chat / fake-embed
+# Unter „Tools (MCP)“ lässt sich der Demo-Server http://fake-mcp:11600/mcp anbinden (Header: Authorization = Bearer dev-token)
 x-build: &build
   build: .
 
@@ -15,3 +16,9 @@ services:
     environment:
       PORT: "11500"
       FAKE_DIMENSIONS: "256"
+  fake-mcp:
+    image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./scripts/setup.sh ausführen}
+    command: ["tools/fake-mcp.ts"]
+    environment:
+      PORT: "11600"
+      FAKE_MCP_TOKEN: "dev-token"

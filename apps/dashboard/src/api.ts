@@ -80,6 +80,7 @@ export type Run = {
   completionTokens: number | null;
   durationMs: number | null;
   toolCalls: number | null;
+  tools: ToolCallLog[] | null;
   sources: { title: string; uri: string | null; space: string }[] | null;
   error: string | null;
 };
@@ -194,11 +195,39 @@ export type Agent = {
   addressForm: "du" | "sie";
   persona: string;
   spaceIds: string[];
+  mcpServerIds: string[];
 };
 export type AgentInput = Omit<Agent, "id">;
 
 export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };
-export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[] };
+export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[]; tools: ToolCallLog[] };
+
+export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number };
+
+export type McpTransport = "auto" | "streamable-http" | "sse";
+export type McpHeader = { name: string; value: string };
+export type McpTool = { name: string; title?: string; description: string; inputSchema: Record<string, unknown>; readOnly?: boolean; destructive?: boolean };
+export type McpServerInfo = { name: string; version: string; title?: string; transport?: Exclude<McpTransport, "auto"> };
+export type McpServer = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  url: string;
+  transport: McpTransport;
+  headers: McpHeader[]; // Werte maskiert
+  enabled: boolean;
+  enabledTools: string[] | null; // null = alle
+  tools: McpTool[];
+  serverInfo: McpServerInfo | null;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  agentIds: string[];
+};
+export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "enabled" | "enabledTools">;
+export type McpTestResult =
+  | { ok: true; ms: number; serverInfo: McpServerInfo; transport: Exclude<McpTransport, "auto">; tools: McpTool[] }
+  | { ok: false; ms: number; error: string };
 
 export const UPLOAD_EXTENSIONS = [".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".html", ".htm", ".pdf", ".docx"];
 

@@ -16,7 +16,7 @@ import {
   SUPPORTED_EXTENSIONS,
   wikiJsConfigSchema,
 } from "@zorma/core";
-import { body, removeSpaceFiles, type AppDeps } from "../app.ts";
+import { body, patchSchema, removeSpaceFiles, type AppDeps } from "../app.ts";
 import type { AuthVars } from "../auth.ts";
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "nur Kleinbuchstaben, Ziffern und Bindestriche");
@@ -51,7 +51,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   });
   api.patch("/users/:id", async (c) => {
     const id = c.req.param("id");
-    const b = await body(c, userSchema.partial().extend({ password: z.string().min(10, "Das Passwort braucht mindestens 10 Zeichen").optional() }));
+    const b = await body(c, patchSchema(userSchema).extend({ password: z.string().min(10, "Das Passwort braucht mindestens 10 Zeichen").optional() }));
     const me = c.get("me");
     if (me?.id === id && b.role === "user") throw new HTTPException(400, { message: "Du kannst dir die Admin-Rolle nicht selbst entziehen" });
     const fields: Record<string, unknown> = {};
@@ -237,7 +237,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   });
   api.patch("/sources/:id", async (c) => {
     const id = c.req.param("id");
-    const b = await body(c, z.object({ name: z.string().trim().min(1).optional(), config: wikiJsConfigSchema.partial().optional() }));
+    const b = await body(c, z.object({ name: z.string().trim().min(1).optional(), config: patchSchema(wikiJsConfigSchema).optional() }));
     const [current] = await sql<{ type: string; config: Record<string, unknown> }[]>`select type, config from sources where id = ${id}`;
     if (!current || current.type !== "wikijs") throw new HTTPException(404, { message: "Quelle nicht gefunden" });
     if (b.name) await sql`update sources set name = ${b.name} where id = ${id}`;
@@ -268,7 +268,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     visibility: z.enum(["personal", "group", "global"]),
     ownerUserId: z.uuid().nullable().default(null),
     ownerGroupId: z.uuid().nullable().default(null),
-    model: z.string().trim().nullable().default(null).transform((m) => m || null),
+    model: z.string().trim().nullable().transform((m) => m || null).default(null),
     instructions: z.string().default(""),
     retrievalMode: z.enum(["always", "tool", "off"]).default("always"),
     topK: z.number().int().min(1).max(50).default(6),
@@ -277,6 +277,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     addressForm: z.enum(["du", "sie"]).default("du"),
     persona: z.string().default(""),
     spaceIds: z.array(z.uuid()).default([]),
+    mcpServerIds: z.array(z.uuid()).default([]),
   });
   const ownerCheck = (b: { visibility?: string; ownerUserId?: string | null; ownerGroupId?: string | null }) => {
     if (b.visibility === "personal" && !b.ownerUserId) throw new HTTPException(400, { message: "Persönliche Agenten brauchen eine Besitzerin bzw. einen Besitzer" });
@@ -287,9 +288,11 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     };
   };
   const selectAgents = (where = sql``) => sql`
-    select a.*, coalesce(array_agg(x.space_id) filter (where x.space_id is not null), '{}') as space_ids
-    from agents a left join agent_spaces x on x.agent_id = a.id ${where}
-    group by a.id order by a.visibility desc, a.name`;
+    select a.*,
+           coalesce((select array_agg(x.space_id) from agent_spaces x where x.agent_id = a.id), '{}') as space_ids,
+           coalesce((select array_agg(m.server_id) from agent_mcp_servers m where m.agent_id = a.id), '{}') as mcp_server_ids
+    from agents a ${where}
+    order by a.visibility desc, a.name`;
 
   api.get("/agents", async (c) => c.json(await selectAgents()));
   api.post("/agents", async (c) => {
@@ -302,6 +305,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
                 ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
+      for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
       return a!.id;
     });
     const [row] = await selectAgents(sql`where a.id = ${id}`);
@@ -309,8 +313,8 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   });
   api.patch("/agents/:id", async (c) => {
     const id = c.req.param("id");
-    const b = await body(c, agentSchema.partial().omit({ slug: true }));
-    const { spaceIds, ...fields } = b;
+    const b = await body(c, patchSchema(agentSchema).omit({ slug: true }));
+    const { spaceIds, mcpServerIds, ...fields } = b;
     const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
       select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
@@ -330,6 +334,10 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
       if (spaceIds) {
         await tx`delete from agent_spaces where agent_id = ${id}`;
         for (const spaceId of spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${id}, ${spaceId})`;
+      }
+      if (mcpServerIds) {
+        await tx`delete from agent_mcp_servers where agent_id = ${id}`;
+        for (const serverId of mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${id}, ${serverId})`;
       }
     });
     const [row] = await selectAgents(sql`where a.id = ${id}`);
@@ -404,7 +412,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     if (!user) throw new HTTPException(404, { message: "Nutzer nicht gefunden" });
     try {
       const out = await runAgent(deps, { agent, userName: user.displayName, text: b.text, history: [], spaceIds });
-      return c.json({ text: out.text, messages: out.messages, sources: out.sources, model: out.model, toolCalls: out.toolCalls });
+      return c.json({ text: out.text, messages: out.messages, sources: out.sources, model: out.model, toolCalls: out.toolCalls, tools: out.tools });
     } catch (err) {
       throw new HTTPException(502, { message: `Der KI-Endpunkt hat nicht geantwortet: ${err instanceof Error ? err.message : String(err)}` });
     }
@@ -413,7 +421,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.get("/runs", async (c) =>
     c.json(await sql`
       select r.id, r.created_at, a.slug as agent_slug, a.name as agent_name, u.display_name as user_name, r.model, r.prompt_tokens,
-             r.completion_tokens, r.duration_ms, r.tool_calls, r.sources, r.error
+             r.completion_tokens, r.duration_ms, r.tool_calls, r.tools, r.sources, r.error
       from runs r left join agents a on a.id = r.agent_id left join users u on u.id = r.user_id
       order by r.created_at desc limit ${Math.min(Number(c.req.query("limit") ?? 50) || 50, 500)}`),
   );

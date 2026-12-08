@@ -10,6 +10,7 @@ import { bearer, createSession, destroySession, RateLimiter, requireAdmin, sessi
 import { handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
+import { registerMcpRoutes } from "./routes/mcp.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
 
@@ -24,6 +25,17 @@ export async function body<T extends z.ZodType>(c: Context, schema: T): Promise<
   const parsed = schema.safeParse(await c.req.json().catch(() => undefined));
   if (!parsed.success) throw new HTTPException(400, { message: z.prettifyError(parsed.error) });
   return parsed.data;
+}
+
+type WithoutDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
+
+/**
+ * Wie `schema.partial()`, aber ohne Standardwerte: Fehlende Felder bleiben `undefined`.
+ * (Zod 4 wendet `.default()` auch innerhalb von `.partial()` an – ein PATCH würde sonst nicht gesendete Felder zurücksetzen.)
+ */
+export function patchSchema<T extends z.ZodRawShape>(schema: z.ZodObject<T>) {
+  const shape = Object.fromEntries(Object.entries(schema.shape as unknown as Record<string, z.ZodType>).map(([key, field]) => [key, (field instanceof z.ZodDefault ? (field.unwrap() as z.ZodType) : field).optional()]));
+  return z.object(shape) as unknown as z.ZodObject<{ [K in keyof T]: z.ZodOptional<WithoutDefault<T[K]>> }>;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -125,6 +137,7 @@ export function createApp(deps: AppDeps): Hono {
   api.use("*", async (c, next) => (c.req.path.includes("/auth/") ? next() : requireAdmin(sql, env.ADMIN_API_TOKEN)(c, next)));
   registerSettingsRoutes(api, deps);
   registerAdminRoutes(api, deps);
+  registerMcpRoutes(api, deps);
   api.all("*", (c) => c.json({ error: "Nicht gefunden" }, 404));
 
   app.route("/api/v1", api);

@@ -1,0 +1,124 @@
+import type { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import {
+  decryptHeaders,
+  describeMcpError,
+  encryptHeaders,
+  maskHeaders,
+  MCP_TRANSPORTS,
+  mcpHeaderSchema,
+  mcpUrlSchema,
+  mergeHeaders,
+  probeMcpServer,
+  type McpHeader,
+  type McpTransportMode,
+} from "@zorma/core";
+import { body, patchSchema, type AppDeps } from "../app.ts";
+import type { AuthVars } from "../auth.ts";
+
+const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "nur Kleinbuchstaben, Ziffern und Bindestriche").max(40, "höchstens 40 Zeichen");
+
+const serverSchema = z.object({
+  slug,
+  name: z.string().trim().min(1, "Name fehlt"),
+  description: z.string().default(""),
+  url: mcpUrlSchema,
+  transport: z.enum(MCP_TRANSPORTS).default("auto"),
+  headers: z.array(mcpHeaderSchema).max(20).default([]),
+  enabled: z.boolean().default(true),
+  /** null = alle Tools */
+  enabledTools: z.array(z.string()).nullable().default(null),
+});
+
+type StoredServer = { id: string; url: string; transport: McpTransportMode; headers: McpHeader[] };
+
+export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
+  const { sql } = deps;
+  const secrets = deps.settings.secrets;
+
+  const selectServers = (where = sql``) => sql<{ headers: McpHeader[] }[]>`
+    select s.id, s.slug, s.name, s.description, s.url, s.transport, s.headers, s.enabled, s.enabled_tools, s.tools, s.server_info,
+           s.last_checked_at, s.last_error, s.created_at, s.updated_at,
+           coalesce((select array_agg(x.agent_id) from agent_mcp_servers x where x.server_id = s.id), '{}') as agent_ids
+    from mcp_servers s ${where} order by s.name`;
+  const view = <T extends { headers: McpHeader[] }>(row: T) => ({ ...row, headers: maskHeaders(row.headers) });
+  const one = async (id: string) => {
+    const [row] = await selectServers(sql`where s.id = ${id}`);
+    if (!row) throw new HTTPException(404, { message: "MCP-Server nicht gefunden" });
+    return view(row);
+  };
+  const stored = async (id: string): Promise<StoredServer> => {
+    const [row] = await sql<StoredServer[]>`select id, url, transport, headers from mcp_servers where id = ${id}`;
+    if (!row) throw new HTTPException(404, { message: "MCP-Server nicht gefunden" });
+    return { ...row, headers: decryptHeaders(secrets, row.headers) };
+  };
+
+  /** Verbindet sich mit dem Server und speichert Tool-Liste bzw. Fehler. */
+  const refresh = async (id: string) => {
+    const s = await stored(id);
+    try {
+      const probe = await probeMcpServer(s);
+      await sql`
+        update mcp_servers set tools = ${sql.json(probe.tools as never)}, server_info = ${sql.json({ ...probe.serverInfo, transport: probe.transport })},
+               last_checked_at = now(), last_error = null
+        where id = ${id}`;
+    } catch (err) {
+      await sql`update mcp_servers set last_checked_at = now(), last_error = ${describeMcpError(err)} where id = ${id}`;
+    }
+  };
+
+  api.get("/mcp-servers", async (c) => c.json((await selectServers()).map(view)));
+
+  /** Verbindung testen, ohne zu speichern. Mit `id` werden maskierte Header-Werte aus dem gespeicherten Server übernommen. */
+  api.post("/mcp-servers/test", async (c) => {
+    const b = await body(c, z.object({ id: z.uuid().optional(), url: mcpUrlSchema, transport: z.enum(MCP_TRANSPORTS).default("auto"), headers: z.array(mcpHeaderSchema).max(20).default([]) }));
+    const previous = b.id ? (await stored(b.id)).headers : [];
+    const started = Date.now();
+    try {
+      const probe = await probeMcpServer({ url: b.url, transport: b.transport, headers: mergeHeaders(b.headers, previous) });
+      return c.json({ ok: true, ms: Date.now() - started, ...probe });
+    } catch (err) {
+      return c.json({ ok: false, ms: Date.now() - started, error: describeMcpError(err) });
+    }
+  });
+
+  api.post("/mcp-servers", async (c) => {
+    const b = await body(c, serverSchema);
+    const headers = encryptHeaders(secrets, mergeHeaders(b.headers, []));
+    const [row] = await sql<{ id: string }[]>`
+      insert into mcp_servers (slug, name, description, url, transport, headers, enabled, enabled_tools)
+      values (${b.slug}, ${b.name}, ${b.description}, ${b.url}, ${b.transport}, ${sql.json(headers)}, ${b.enabled}, ${b.enabledTools})
+      returning id`;
+    await refresh(row!.id);
+    return c.json(await one(row!.id), 201);
+  });
+
+  api.patch("/mcp-servers/:id", async (c) => {
+    const id = c.req.param("id");
+    const b = await body(c, patchSchema(serverSchema).omit({ slug: true }));
+    const current = await stored(id);
+    const fields: Record<string, unknown> = {};
+    if (b.name !== undefined) fields.name = b.name;
+    if (b.description !== undefined) fields.description = b.description;
+    if (b.url !== undefined) fields.url = b.url;
+    if (b.transport !== undefined) fields.transport = b.transport;
+    if (b.enabled !== undefined) fields.enabled = b.enabled;
+    if (b.enabledTools !== undefined) fields.enabled_tools = b.enabledTools;
+    if (b.headers !== undefined) fields.headers = sql.json(encryptHeaders(secrets, mergeHeaders(b.headers, current.headers)));
+    if (Object.keys(fields).length) await sql`update mcp_servers set ${sql(fields)}, updated_at = now() where id = ${id}`;
+    // Verbindungsdaten geändert → Tool-Liste neu abrufen
+    if (b.url !== undefined || b.transport !== undefined || b.headers !== undefined) await refresh(id);
+    return c.json(await one(id));
+  });
+
+  api.post("/mcp-servers/:id/refresh", async (c) => {
+    await refresh(c.req.param("id"));
+    return c.json(await one(c.req.param("id")));
+  });
+
+  api.delete("/mcp-servers/:id", async (c) => {
+    await sql`delete from mcp_servers where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
+  });
+}

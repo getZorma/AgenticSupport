@@ -101,12 +101,45 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, spaceIds: string[] }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, spaceIds: string[], mcpServerIds: string[] }`
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
+
+**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
+
+## Tools (MCP-Server)
+
+Entfernte MCP-Server per Streamable HTTP oder HTTP+SSE. Header-Werte (z. B. `Authorization`) sind Geheimnisse: verschlüsselt gespeichert, maskiert ausgeliefert, die Maske behält den alten Wert (Abgleich über den Header-Namen).
+
+```ts
+McpServer = {
+  id, slug /* Präfix der Tool-Namen, max. 40 Zeichen */, name, description, url,
+  transport: "auto"|"streamable-http"|"sse",
+  headers: { name: string; value: string /*maskiert*/ }[],
+  enabled: boolean,
+  enabledTools: string[] | null,          // null = alle Tools des Servers
+  tools: McpTool[],                       // zuletzt abgerufene Tool-Liste – nur diese werden Agenten angeboten
+  serverInfo: { name, version, title?, transport } | null,
+  lastCheckedAt: string | null, lastError: string | null,
+  agentIds: string[]
+}
+McpTool = { name, title?, description, inputSchema, readOnly?: boolean, destructive?: boolean }
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /mcp-servers` | – | `McpServer[]` |
+| `POST /mcp-servers/test` | `{ id?, url, transport?, headers? }` – mit `id` werden maskierte Header-Werte des gespeicherten Servers verwendet | `{ ok: true, ms, serverInfo, transport, tools }` oder `{ ok: false, ms, error }` – speichert nichts |
+| `POST /mcp-servers` | `{ slug, name, description?, url, transport?, headers?, enabled?, enabledTools? }` | `McpServer` (201); ruft direkt die Tool-Liste ab, Verbindungsfehler stehen in `lastError` |
+| `PATCH /mcp-servers/:id` | wie POST ohne `slug` | `McpServer`; bei geänderter URL, Protokoll oder Headern wird die Tool-Liste neu abgerufen |
+| `POST /mcp-servers/:id/refresh` | – | `McpServer` mit aktualisierter Tool-Liste |
+| `DELETE /mcp-servers/:id` | – | 204 (Zuordnungen zu Agenten entfallen) |
+
+Im Modell heißen die Tools `<slug>__<toolname>`.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
 ## Test & Protokoll
 
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
-- `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
-- `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, sources, error }[]`
+- `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
+- `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
+- `ToolCall = { name, server /* MCP-Slug bzw. "wissen" für search_knowledge */, ok: boolean, ms }`

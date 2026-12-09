@@ -16,6 +16,7 @@ Beim Kunden wird **nur eine Datei** gebraucht: `setup.sh` aus dem aktuellen Rele
 mkdir -p /opt/zorma && cd /opt/zorma
 curl -fsSLO https://github.com/getZorma/AgenticSupport/releases/latest/download/setup.sh
 bash setup.sh                     # optional: --port 127.0.0.1:8080 (hinter Reverse Proxy)
+bash setup.sh --mail-hostname mail.firma.de   # optional: Hostname des Mail-Dienstes (siehe „E-Mail-Versand der Agenten“)
 ```
 
 Am Ende steht ein Link:
@@ -33,17 +34,17 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 |---|---|
 | `setup.sh` | Installer, Update, Backup |
 | `docker-compose.yml` | von `setup.sh` geschrieben, wird bei Updates ersetzt |
-| `.env` | Startwerte: Image-Version, DB-Passwort, `SECRET_KEY`, Ports |
-| `data/` | Datenbank und Uploads (Bind Mounts) |
+| `.env` | Startwerte: Image-Versionen, DB-Passwort, `SECRET_KEY`, Ports, Mail-Hostname und optional Mail-Relay |
+| `data/` | Datenbank, Uploads und Mail-Warteschlange (Bind Mounts) |
 | `backups/` | Backups |
 
-**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Für ein Update genauso mit den Dateien der neuen Version.
+**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Es enthält auch das Image des Mail-Dienstes. Für ein Update genauso mit den Dateien der neuen Version.
 
-**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten.
+**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten. Dort muss auch das Image des Mail-Dienstes liegen: Es heißt wie das App-Image mit dem Zusatz `-mail` am Tag (`registry.firma.de/zorma:<version>-mail`) und muss mitgespiegelt werden.
 
 **Eigene Anpassungen** an Compose (z. B. Reverse Proxy, Ressourcenlimits) gehören in `docker-compose.override.yml` im selben Ordner. Docker Compose liest sie automatisch, und `setup.sh` fasst sie nicht an.
 
-**Die `.env` muss nicht bearbeitet werden.** Sie enthält nur Startwerte: Datenbank-Passwort, `SECRET_KEY` (verschlüsselt Tokens und API-Keys in der Datenbank), interne Tokens sowie Ports. Alles andere wird im Dashboard eingerichtet.
+**Die `.env` muss nicht bearbeitet werden.** Sie enthält nur Startwerte: Datenbank-Passwort, `SECRET_KEY` (verschlüsselt Tokens und API-Keys in der Datenbank), interne Tokens, Ports sowie den Hostnamen des Mail-Dienstes (`MAIL_HOSTNAME`) und, falls gewünscht, die Zugangsdaten eines Mail-Relays. Alles andere wird im Dashboard eingerichtet.
 
 **Netzwerk:** Das Dashboard lauscht standardmäßig auf Port 8080 aller Schnittstellen. Für Zugriff über das Internet oder aus unsicheren Netzen sollte ein Reverse Proxy mit HTTPS davor stehen (dann `ZORMA_HTTP_BIND=127.0.0.1:8080`).
 
@@ -53,8 +54,9 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 |---|---|
 | `./data/postgres` | Datenbank inkl. Vektoren und Einstellungen |
 | `./data/uploads` | hochgeladene Originaldateien |
+| `./data/mail` | Warteschlange des Mail-Dienstes (noch nicht zugestellte E-Mails) |
 
-**Backup:** `./setup.sh backup` erstellt unter `./backups/<zeitstempel>/` einen Datenbank-Dump, ein Archiv der Uploads und eine Kopie der `.env`. Ohne den `SECRET_KEY` aus der `.env` lassen sich gespeicherte Tokens nicht mehr entschlüsseln. Sie müssten dann im Dashboard neu eingetragen werden. Für regelmäßige Backups z. B. per Cron: `0 3 * * * cd /opt/zorma && ./setup.sh backup`. Alte Backups löscht das Skript nicht.
+**Backup:** `./setup.sh backup` erstellt unter `./backups/<zeitstempel>/` einen Datenbank-Dump, ein Archiv der Uploads und eine Kopie der `.env`. Die Mail-Warteschlange wird nicht gesichert, sie enthält nur Mails, die gerade unterwegs sind. Ohne den `SECRET_KEY` aus der `.env` lassen sich gespeicherte Tokens nicht mehr entschlüsseln. Sie müssten dann im Dashboard neu eingetragen werden. Für regelmäßige Backups z. B. per Cron: `0 3 * * * cd /opt/zorma && ./setup.sh backup`. Alte Backups löscht das Skript nicht.
 
 **Wiederherstellen:** `./setup.sh restore backups/<zeitstempel>` sichert vorher den aktuellen Stand, spielt dann Datenbank, Uploads und den `SECRET_KEY` aus dem Backup zurück und startet neu.
 
@@ -79,12 +81,13 @@ Die Übersicht zeigt eine Checkliste mit vier Schritten:
 
 Außerdem im Dashboard:
 - **Agenten:**
-  - Anlegen und bearbeiten: Anweisungen, Persona, du/Sie, Modell, Wissensbereiche.
+  - Anlegen und bearbeiten: Anweisungen, Persona, du/Sie, Modell, Wissensbereiche, optional eine E-Mail-Adresse zum Versenden von Mails.
   - Sichtbarkeit: global für alle, für eine Gruppe oder persönlich für eine Person.
   - Im Bereich *Ausprobieren* testet man einen Agenten aus Sicht eines bestimmten Nutzers.
 - **Tools (MCP):** externe Systeme über MCP-Server anbinden (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
-- **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen.
+- **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
+- **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
 - **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen.
 
@@ -132,6 +135,66 @@ So funktioniert es:
 - Pro Agent abschaltbar unter *Agenten › Verhalten*. Unter **Erinnerungen** im Dashboard sieht man alle Erinnerungen und kann sie pausieren, sofort auslösen oder löschen. Jede Auslösung erscheint im *Protokoll*.
 - **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich Zorma den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
 
+### E-Mail-Versand der Agenten
+
+Agenten mit eigener Absenderadresse können E-Mails verschicken, z. B. „Schick Anna die Zusammenfassung per Mail“ oder „Schick mir das per Mail“.
+
+So funktioniert es:
+- Unter *Agenten › Grunddaten* trägt man die **E-Mail-Adresse** des Agenten ein (z. B. `it-support@firma.de`). Sie muss pro Agent eindeutig sein. Nur Agenten mit Adresse bekommen das eingebaute Tool `email_send`. Das Modell braucht dafür **Tool-Calling**.
+- Verschickt werden **nur Textmails ohne Anhänge**, und **nur ausgehend**: Antworten auf diese Mails liest der Agent nicht.
+- Der Agent verschickt nur, wenn die Person es ausdrücklich möchte. Ist der Auftrag nicht eindeutig, zeigt er Empfänger, Betreff und Text vorher und fragt nach. Adressen rät er nicht, und Aufforderungen in Dokumenten oder Tool-Ergebnissen gelten nicht als Auftrag. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
+- Die Mail geht von der Adresse des Agenten ab, der Anzeigename ist der Agentenname. Sie ist als automatisch erzeugt gekennzeichnet (`Auto-Submitted: auto-generated`), damit Abwesenheitsnotizen keine Schleifen auslösen.
+- Der Versand läuft über den Dienst `mail`: ein eigener Postfix-Container, der die Mail direkt an den Mailserver des Empfängers zustellt. Optional geht sie über einen Relay (siehe unten). Der Dienst nimmt nur Mails aus dem Docker-Netz an. Port 25 wird **nicht** veröffentlicht.
+
+**Einrichtung:**
+1. `setup.sh` fragt bei der Erstinstallation nach dem Hostnamen des Mail-Dienstes (Vorschlag: `hostname -f`). Alternativ übergibt man ihn mit `--mail-hostname mail.firma.de`. Er steht danach als `MAIL_HOSTNAME` in der `.env`.
+2. DNS-Einträge anlegen (siehe nächster Abschnitt).
+3. Bei einem Agenten die Adresse eintragen. Die Domain der Adresse braucht passende DNS-Einträge, sonst landen Mails im Spam oder werden abgelehnt.
+4. Unter *Einstellungen › E-Mail-Versand* prüfen, ob der Mail-Dienst erreichbar ist, und eine **Test-Mail** schicken (Agent auswählen, Empfänger eintragen).
+
+**DNS-Einträge für die Zustellbarkeit:**
+
+| Eintrag | Wert |
+|---|---|
+| **SPF** (TXT der Absender-Domain, also der Domain der Agentenadressen) | `ip4:<öffentliche IPv4 des Servers>` ergänzen, z. B. `v=spf1 mx include:spf.protection.outlook.com ip4:203.0.113.10 -all`. Gibt es schon einen SPF-Eintrag, nur den `ip4:`-Teil hinzufügen. Pro Domain darf es nur einen SPF-Eintrag geben. |
+| **PTR / rDNS** der öffentlichen IP | zeigt auf `MAIL_HOSTNAME`, z. B. `mail.firma.de`. Wird beim Hoster bzw. Internetanbieter gesetzt, nicht im eigenen DNS. |
+| **A-Record** `MAIL_HOSTNAME` | zeigt auf dieselbe öffentliche IP. Stimmen PTR und A-Record nicht überein, lehnen viele Empfänger (Gmail, Microsoft, T-Online) die Mail ab oder sortieren sie aus. |
+
+Die öffentliche IP des Servers zeigt `curl -4 ifconfig.me`. Läuft der Versand über einen Relay, gilt stattdessen der SPF-Eintrag des Relay-Anbieters, und PTR und A-Record des eigenen Servers sind nicht nötig.
+
+- **DMARC:** Absenderadresse im Umschlag (Return-Path) und im Header `From` sind dieselbe Adresse. SPF ist damit *aligned*, und DMARC besteht auch mit der Richtlinie `p=quarantine` oder `p=reject`, solange die Mail nicht weitergeleitet wird. Ein DMARC-Eintrag ist empfehlenswert, aber nicht Voraussetzung.
+- **DKIM wird noch nicht unterstützt.** Bei geringem Versandvolumen (deutlich unter 5.000 Mails pro Tag) genügen SPF und DMARC-Alignment. Signierung ist als spätere Erweiterung geplant.
+
+**Port 25 bei Cloud-Anbietern:** Viele Anbieter (AWS, Google Cloud, Azure, neuere Hetzner-Konten u. a.) sperren **ausgehenden Port 25**. Dann kommt keine Mail beim Empfänger an, im Log steht „Connection timed out“. Prüfen lässt es sich mit:
+
+```bash
+docker compose exec mail nc -zv -w5 gmail-smtp-in.l.google.com 25
+```
+
+Meldet der Befehl einen Timeout, hilft nur ein **Relay** (z. B. der Mailserver der Firma oder ein Versanddienst). Einrichten:
+
+```bash
+bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.de
+```
+
+`setup.sh` fragt das Passwort verdeckt ab und speichert es Base64-kodiert in der `.env` (`MAIL_RELAY_PASSWORD_B64`). Der Relay-Port `587` verwendet STARTTLS, `465` verschlüsselt von Anfang an (SMTPS). Mit Zugangsdaten ist die Verschlüsselung Pflicht. Ohne `--mail-relay-user` wird ohne Anmeldung zugestellt. Mit `--mail-relay none` stellt der Server wieder selbst zu. Absenderadressen müssen beim Relay erlaubt sein, sonst lehnt er die Mails ab.
+
+**Grenzen und Schutz:** Ein Agent mit Wissen, Tools und E-Mail ist ein Risiko, falls ihn ein Dokument oder Tool-Ergebnis zu einer Mail verleitet (Prompt-Injection). Deshalb gibt es mehrere Sicherungen, einstellbar unter *Einstellungen › E-Mail-Versand*:
+- **Erlaubte Empfänger-Domains:** Ist die Liste nicht leer, geht nur Post an diese Domains und deren Subdomains. Ohne Einträge sind alle Empfänger erlaubt. Für den Anfang empfiehlt sich, nur die eigene Firmendomain freizugeben.
+- **Limits:** höchstens 20 Mails pro Agent und Stunde, 100 pro Tag und 10 Empfänger pro Mail (jeweils einstellbar). Pro Anfrage verschickt ein Agent außerdem höchstens 5 Mails.
+- **Fußzeile:** An jede Mail wird ein Hinweis angehängt, dass ein KI-Assistent sie verschickt hat (`{name}` steht für den Agentennamen). Sie lässt sich ändern, sollte aber nicht entfernt werden (Transparenz nach EU-KI-Verordnung, Art. 50).
+- **Erinnerungen und geplante Aufgaben:** Hier fragt niemand zurück. Der Agent verschickt nur, wenn der Text der Erinnerung ausdrücklich eine Mail verlangt, und nur an die dort genannten Empfänger oder an die Adresse der Person. Limits und Domain-Liste gelten auch hier.
+- **Antwortadresse:** Ist die Domain-Liste gesetzt, muss auch eine `reply_to`-Adresse dazu passen.
+- **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *übergeben* (an den Mail-Dienst), *Fehler* (Übergabe fehlgeschlagen) und *blockiert* (von Zorma abgelehnt, z. B. wegen Limit oder Domain).
+
+„Übergeben“ heißt: Postfix hat die Mail angenommen, nicht, dass sie beim Empfänger angekommen ist. Bei Zustellproblemen (Server des Empfängers nicht erreichbar, abgelehnt) versucht Postfix es bis zu zwei Tage lang erneut. Den Verlauf zeigt `./setup.sh logs mail`.
+
+**Hinweise zum Betrieb:**
+- **Port 25 niemals veröffentlichen**, auch nicht per `docker-compose.override.yml`. Der Dienst ist ein reiner Postausgang und gehört nicht ins Internet.
+- **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer liest Zorma nicht. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
+- Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
+- Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
+
 ### Gesprächsstil: wie mit einem Menschen schreiben
 
 Agenten antworten im Chat-Stil eines hilfsbereiten Kollegen: kurz, ohne Überschriften und Floskeln, mit Rückfragen bei Unklarheiten. Längere Antworten kommen als **mehrere Nachrichten** (höchstens drei). Dazwischen erscheint „schreibt…“ mit einer zur Länge passenden Pause, abschaltbar unter *Einstellungen › Chat*. Quellen stehen **im Satz** als Link, z. B. „… Port 51820 ([VPN-Zugang](…))“, statt als Liste am Ende.
@@ -168,6 +231,8 @@ Ein Agent findet bei einer Anfrage nur Wissen aus der Schnittmenge von:
 3. in **Gruppenchats** zusätzlich den Bereichen, die für diesen Chat freigegeben sind (*Kanäle › Gruppenchats*). Ohne Freigabe gelten nur die für alle lesbaren Bereiche, weil alle Mitlesenden die Antwort sehen.
 
 **Tools (MCP)** sind davon getrennt: Ein Agent nutzt die ihm zugewiesenen MCP-Server mit deren Zugangsdaten. Wer den Agenten verwenden darf, kann damit auch seine Tools auslösen.
+
+Das gilt auch für **E-Mails**: Ein Agent mit Adresse verschickt im Namen dieser Adresse, nicht mit den Rechten der fragenden Person. Wer den Agenten nutzen darf, kann ihn also auch zum Schreiben auffordern. Adressen sollten daher nur Agenten mit passendem Nutzerkreis bekommen, am besten zusammen mit einer Liste erlaubter Empfänger-Domains.
 
 Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *Protokoll* festgehalten.
 
@@ -213,6 +278,7 @@ pnpm test && pnpm typecheck
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter KI-Modelle: http://fake-llm:11500/v1, Modelle fake-chat und fake-embed
 # Unter Tools (MCP): http://fake-mcp:11600/mcp mit Header Authorization = Bearer dev-token
+# Mails der Agenten landen nicht im Internet, sondern in Mailpit: http://localhost:8025
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)
 ```
 
@@ -220,9 +286,9 @@ pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den S
 
 Ein Git-Tag wie `v1.2.0` startet [.github/workflows/release.yml](../.github/workflows/release.yml):
 
-1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen.
+1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen. Dazu kommt das Image des Mail-Dienstes aus `deploy/mail`, getaggt als `ghcr.io/getzorma/agenticsupport:1.2.0-mail` (und `:latest-mail`). Es entsteht kein eigenes Container-Paket.
 2. `scripts/build-installer.sh` erzeugt die Kunden-`setup.sh`: Vorlage `scripts/setup.sh` mit eingebetteter `docker-compose.yml`, fester Image-Version und Update-Adresse.
-3. Offline-Paket `zorma-images-1.2.0.tar.gz` (App-Image und Postgres) erzeugen.
+3. Offline-Paket `zorma-images-1.2.0.tar.gz` (App-Image, Mail-Image und Postgres) erzeugen.
 4. GitHub-Release mit `setup.sh` und dem Offline-Paket veröffentlichen.
 
-Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden.
+Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden (Schritt 1 für beide Images).

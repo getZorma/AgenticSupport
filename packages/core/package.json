@@ -11,10 +11,14 @@
     "@zorma/channel-sdk": "workspace:*",
     "cron-parser": "^5.10.7",
     "mammoth": "^1.13.1",
+    "nodemailer": "^10.6.4",
     "openai": "^7.71.0",
     "pg-boss": "^12.41.0",
     "postgres": "^4.2.0",
     "unpdf": "~2.2.3",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2"
   }
 }

@@ -24,10 +24,13 @@ type Msg = { role: string; content: string | null; tool_calls?: unknown[] };
 type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } };
 
 const isReminderTool = (t: Tool) => t.function.name.startsWith("reminder_");
+const isEmailTool = (t: Tool) => t.function.name === "email_send";
 
-/** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“. */
+/** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“, E-Mail-Tool nur bei „mail“. */
 function usableTools(tools: Tool[], text: string): Tool[] {
-  return /erinner/i.test(text) ? tools.filter(isReminderTool) : tools.filter((t) => !isReminderTool(t));
+  if (/erinner/i.test(text)) return tools.filter(isReminderTool);
+  if (/mail/i.test(text) && tools.some(isEmailTool)) return tools.filter(isEmailTool);
+  return tools.filter((t) => !isReminderTool(t) && !isEmailTool(t));
 }
 
 /** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
@@ -35,6 +38,11 @@ function pickTool(tools: Tool[], text: string): { name: string; arguments: strin
   // „Erinnere mich …“ → werktags um 8 Uhr, damit sich der Ablauf ohne echtes Modell ausprobieren lässt
   if (tools.some((t) => t.function.name === "reminder_create")) {
     return { name: "reminder_create", arguments: JSON.stringify({ text, cron: "0 8 * * 1-5" }) };
+  }
+  // „Schick eine Mail an test@example.com …“ → Mail an die erste Adresse im Text (sonst test@example.com)
+  if (tools.some(isEmailTool)) {
+    const to = text.match(/[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+/)?.[0] ?? "test@example.com";
+    return { name: "email_send", arguments: JSON.stringify({ to: [to], subject: "Test von Zorma", body: text }) };
   }
   const tool =
     tools.find((t) => t.function.name === "search_knowledge") ??

@@ -11,6 +11,7 @@ import { handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
+import { registerMailRoutes } from "./routes/mail.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
 
@@ -139,6 +140,7 @@ export function createApp(deps: AppDeps): Hono {
   registerSettingsRoutes(api, deps);
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
+  registerMailRoutes(api, deps);
   api.all("*", (c) => c.json({ error: "Nicht gefunden" }, 404));
 
   app.route("/api/v1", api);

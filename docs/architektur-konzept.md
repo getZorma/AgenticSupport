@@ -199,9 +199,17 @@ Bei **Wiki.js** wird per GraphQL-API (API-Key) synchronisiert. Neue und geänder
 | `server` | Dashboard, Admin-API, Nachrichten-API für das Gateway, Agent-Runtime | `./data/uploads` |
 | `worker` | Indexierung, Wiki.js-Sync (Cron) | `./data/uploads` |
 | `gateway` | Telegram, Discord und Teams in einem Prozess. Welche Kanäle laufen, wird im Dashboard festgelegt | – |
+| `mail` | Postfix für ausgehende E-Mails der Agenten (eigenes Image aus `deploy/mail`, Tag `<Version>-mail`) | `./data/mail` |
+
+**E-Mail-Versand.** Ein Agent kann eine eigene Absenderadresse (`agents.email`, eindeutig) bekommen. Dann erhält er das eingebaute Tool `email_send`, das wie die Erinnerungs-Tools in der Tool-Schleife der Runtime behandelt wird. Server und Worker übergeben die Mail per SMTP (`SMTP_URL`, Standard `smtp://mail:25`) an den Dienst `mail`. Postfix stellt direkt an die Mailserver der Empfänger zu, optional über einen Relayhost. Er nimmt nur Verbindungen aus dem Docker-Netz an und veröffentlicht keinen Port. Seine Konfiguration entsteht beim Start vollständig aus Umgebungsvariablen, denn der Installer liefert keine weiteren Dateien mit. Jeder Versuch wird in `emails` protokolliert, auch von Zorma blockierte. Gegen Missbrauch (Prompt-Injection, Datenabfluss) gibt es Limits pro Agent, eine optionale Allowlist für Empfänger-Domains, höchstens 5 Mails pro Anfrage und eine KI-Fußzeile.
+
+- **Zustellbarkeit:** SPF mit der öffentlichen IP des Servers, PTR auf den Mail-Hostnamen und ein passender A-Record. Envelope-From und Header-From sind dieselbe Adresse, damit besteht DMARC über SPF. Sperrt der Hoster ausgehenden Port 25, bleibt der Relayhost.
+- **Ausblick eingehende Mails:** `agents.email` ordnet eine Mail genau einem Agenten zu. Die Tabelle `emails` kennt `direction` und `message_id`, `in_reply_to` und Threads kommen später per Migration. Postfix würde dann für eigene Domains annehmen und an einen neuen Kanal `email` im Gateway weiterreichen. Das Tool-Schema `email_*` ist dafür vorbereitet (`email_reply`, `email_list`).
+- **Offen: DKIM.** Für geringe Mengen genügen SPF und DMARC-Alignment. Signierung braucht pro Absender-Domain einen Schlüssel, einen DNS-Eintrag und einen Milter (z. B. OpenDKIM im `mail`-Image) samt Schlüsselverwaltung im Dashboard.
+- Eine Bestätigung per Button vor dem Versand (siehe Human-in-the-Loop, §2.6) ist noch nicht umgesetzt.
 
 **Konfiguration im Dashboard statt in der `.env`.**
-- Die `.env` enthält nur Startwerte, die `setup.sh` automatisch erzeugt: DB-Passwort, `SECRET_KEY`, interne Tokens und Ports.
+- Die `.env` enthält nur Startwerte, die `setup.sh` automatisch erzeugt: DB-Passwort, `SECRET_KEY`, interne Tokens und Ports, dazu Hostname und optional Relay-Zugang des Mail-Dienstes.
 - KI-Endpunkt, Kanal-Zugangsdaten und Feineinstellungen liegen in der Tabelle `settings`. Geheimnisse sind dort mit AES-256-GCM verschlüsselt, abgeleitet aus `SECRET_KEY`.
 - Beim Speichern verschickt Postgres ein `NOTIFY`. Server, Worker und Gateway laden die Einstellungen daraufhin neu.
 - Das Gateway verbindet nur die geänderten Kanäle neu und meldet den Zustand in `channel_status` zurück.
@@ -221,6 +229,8 @@ apps/
 packages/
   core/              # Konfiguration, DB, Migrationen, LLM, Wissen, Agenten, Rechte, Router
   channel-sdk/       # Nachrichtenformat und Client für Adapter → Server
+deploy/
+  mail/              # Postfix-Image (Alpine) für den E-Mail-Versand, Konfiguration über Umgebungsvariablen
 ```
 
 ## 6. Abgrenzung zu bestehenden Lösungen
@@ -246,3 +256,4 @@ packages/
 - **Updates der Kundeninstanzen:** Über eine eigene Registry (`docker compose pull`) oder Offline-Pakete (`docker save`)?
 - **OCR** für gescannte PDFs nötig?
 - **Teams-Endpunkt:** Steht beim Kunden ein Reverse Proxy mit öffentlichem Zertifikat zur Verfügung?
+- **E-Mail:** DKIM-Signierung, eingehende Mails (Antworten an Agenten) und Bestätigung per Button vor dem Versand.

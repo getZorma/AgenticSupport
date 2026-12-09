@@ -17,6 +17,11 @@
 #    --port <port|ip:port>      Port des Dashboards bei der Erstinstallation (Standard 8080)
 #    --images <datei.tar.gz>    Images aus einer Datei laden statt aus der Registry (ohne Internet)
 #    --image <name:tag>         Anderes Image verwenden, z. B. aus einer eigenen Registry
+#    --mail-hostname <fqdn>     Hostname des Mail-Dienstes für den E-Mail-Versand der Agenten (Standard: hostname -f);
+#                               sollte zum PTR-Eintrag der öffentlichen IP passen
+#    --mail-relay <host:port|none>  E-Mails über einen Relayhost versenden (z. B. smtp.firma.de:587, 465 = SMTPS)
+#                               statt direkt an die Empfänger; none = wieder direkt zustellen
+#    --mail-relay-user <name>   Benutzer für den Relayhost (das Passwort wird abgefragt)
 #
 #  setup.sh erzeugt docker-compose.yml und .env selbst. Beide muss niemand bearbeiten – alles
 #  Weitere (KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer) wird im Dashboard eingerichtet.
@@ -37,6 +42,7 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 
 # --- Argumente ----------------------------------------------------------------
 cmd=install; port=""; images_archive=""; image_override=""; restore_from=""; logs_service=""
+mail_hostname=""; mail_relay=""; mail_relay_user=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     install) cmd=install ;;
@@ -47,6 +53,9 @@ while [[ $# -gt 0 ]]; do
     --port) port=${2:?--port braucht einen Wert}; shift ;;
     --images) images_archive=${2:?--images braucht eine Datei}; shift ;;
     --image) image_override=${2:?--image braucht einen Wert}; shift ;;
+    --mail-hostname) mail_hostname=${2:?--mail-hostname braucht einen Wert}; shift ;;
+    --mail-relay) mail_relay=${2:?--mail-relay braucht einen Wert (host:port oder none)}; shift ;;
+    --mail-relay-user) mail_relay_user=${2:?--mail-relay-user braucht einen Wert}; shift ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unbekannte Option: $1 (Hilfe: ./setup.sh --help)" ;;
   esac
@@ -67,8 +76,19 @@ dir=$(pwd)
 # --- Hilfsfunktionen -------------------------------------------------------------
 random_hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 env_get() { [[ -f .env ]] && grep -E "^$1=" .env | tail -1 | cut -d= -f2- || true; }
+# Setzt oder ergänzt KEY=WERT. Der Wert geht per Umgebung an awk (keine Sonderzeichen-Probleme wie bei sed);
+# geschrieben wird mit cat in die bestehende Datei, damit die Dateirechte erhalten bleiben.
 env_set() {
-  if grep -qE "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
+  local tmp
+  tmp=$(mktemp)
+  ENV_KEY=$1 ENV_VAL=$2 awk '
+    BEGIN { k = ENVIRON["ENV_KEY"]; v = ENVIRON["ENV_VAL"]; done = 0 }
+    index($0, k "=") == 1 { print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }
+  ' .env > "$tmp"
+  cat "$tmp" > .env
+  rm -f "$tmp"
 }
 # Ist der Benutzer (noch) nicht in der Gruppe docker, läuft Docker über sudo
 DOCKER_SUDO=0
@@ -144,6 +164,8 @@ write_env() {
 # API-Keys und Bot-Tokens nicht mehr lesbar.
 # =====================================================================
 ZORMA_IMAGE=${image}
+# Postfix-Image für den E-Mail-Versand (immer <ZORMA_IMAGE>-mail, wird von setup.sh abgeleitet)
+ZORMA_MAIL_IMAGE=${mail_image}
 POSTGRES_PASSWORD=$(random_hex)
 SECRET_KEY=$(random_hex)
 INTERNAL_API_TOKEN=$(random_hex)
@@ -159,7 +181,22 @@ TEAMS_BIND=127.0.0.1:3978
 ZORMA_UID=${uid}
 ZORMA_GID=${gid}
 EOF
+  mail_env_block >> .env
   umask 022
+}
+
+# Abschnitt der .env für den E-Mail-Versand der Agenten (Werte setzt configure_mail)
+mail_env_block() {
+  cat << 'EOF'
+
+# E-Mail-Versand der Agenten (Postfix-Dienst "mail"). Zustellbarkeit: SPF-Eintrag der Absender-Domain und
+# PTR-Eintrag der öffentlichen IP auf MAIL_HOSTNAME. Änderungen: ./setup.sh --mail-hostname / --mail-relay
+MAIL_HOSTNAME=
+# Optional: Relayhost statt Direktzustellung, z. B. [smtp.firma.de]:587 (Anmeldedaten: Benutzer und Passwort Base64-kodiert)
+MAIL_RELAYHOST=
+MAIL_RELAY_USER=
+MAIL_RELAY_PASSWORD_B64=
+EOF
 }
 
 # Fehlende Werte älterer Installationen ergänzen, Image-Version setzen
@@ -171,12 +208,61 @@ upgrade_env() {
   [[ -n $(env_get ZORMA_UID) ]] || { env_set ZORMA_UID 1000; env_set ZORMA_GID 1000; }
   [[ -n $port ]] && env_set ZORMA_HTTP_BIND "$port"
   env_set ZORMA_IMAGE "$image"
+  env_set ZORMA_MAIL_IMAGE "$mail_image"
+  grep -q '^MAIL_HOSTNAME=' .env || mail_env_block >> .env
+}
+
+# Mail-Hostname und Relayhost aus den Optionen bzw. mit Standardwerten in die .env übernehmen
+configure_mail() {
+  local first=$1 host answer relay current_relay user pw
+  host=$mail_hostname
+  if [[ -z $host && -z $(env_get MAIL_HOSTNAME) ]]; then
+    host=$(hostname -f 2> /dev/null || hostname 2> /dev/null || true)
+    if [[ $first == 1 && -t 0 && -t 1 ]]; then
+      read -r -p "Hostname für den E-Mail-Versand (sollte zum PTR-Eintrag der öffentlichen IP passen)${host:+ [$host]}: " answer
+      host=${answer:-$host}
+    fi
+  fi
+  if [[ -n $host ]]; then
+    [[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "Ungültiger Mail-Hostname: $host"
+    env_set MAIL_HOSTNAME "$host"
+  fi
+
+  if [[ -n $mail_relay ]]; then
+    if [[ $mail_relay == none ]]; then
+      env_set MAIL_RELAYHOST ""; env_set MAIL_RELAY_USER ""; env_set MAIL_RELAY_PASSWORD_B64 ""
+      say "E-Mails werden direkt an die Empfänger zugestellt (kein Relayhost)."
+    else
+      # host:port → [host]:port (Postfix schlägt dann keine MX-Einträge nach); eckige Klammern sind schon erlaubt
+      relay=$mail_relay
+      if [[ $relay != \[* ]]; then
+        [[ $relay == *:* ]] || die "--mail-relay erwartet host:port (z. B. smtp.firma.de:587) oder none"
+        relay="[${relay%:*}]:${relay##*:}"
+      fi
+      [[ $relay =~ ^\[[A-Za-z0-9.-]+\](:[0-9]+)?$ ]] || die "Ungültiger Relayhost: $mail_relay"
+      current_relay=$(env_get MAIL_RELAYHOST)
+      # Anderer Relayhost: alte Zugangsdaten nicht mitnehmen
+      if [[ $relay != "$current_relay" ]]; then env_set MAIL_RELAY_USER ""; env_set MAIL_RELAY_PASSWORD_B64 ""; fi
+      env_set MAIL_RELAYHOST "$relay"
+    fi
+  fi
+
+  if [[ -n $mail_relay_user ]]; then
+    [[ -n $(env_get MAIL_RELAYHOST) ]] || die "--mail-relay-user braucht einen Relayhost (--mail-relay host:port)."
+    user=$mail_relay_user
+    [[ $user =~ ^[^[:space:]:\$\'\"#]+$ ]] || die "Ungültiger Relay-Benutzer (keine Leerzeichen, Doppelpunkte, \$, Anführungszeichen oder #): $user"
+    read -r -s -p "Passwort für den Relay-Benutzer $user: " pw
+    echo
+    [[ -n $pw ]] || die "Kein Passwort eingegeben."
+    env_set MAIL_RELAY_USER "$user"
+    env_set MAIL_RELAY_PASSWORD_B64 "$(printf '%s' "$pw" | base64 | tr -d '\n')"
+  fi
 }
 
 prepare_dirs() {
   local uid gid
   uid=$(env_get ZORMA_UID); gid=$(env_get ZORMA_GID)
-  mkdir -p data/postgres data/uploads
+  mkdir -p data/postgres data/uploads data/mail
   if [[ $(stat -c %u data/uploads) != "$uid" ]]; then
     chown "$uid:$gid" data/uploads 2> /dev/null || sudo chown "$uid:$gid" data/uploads
   fi
@@ -195,6 +281,7 @@ provide_images() {
   elif [[ $EMBEDDED == 0 ]]; then
     say "Image wird aus dem Quellcode gebaut (beim ersten Mal dauert das einige Minuten) …"
     docker build -q -t "$image" . > /dev/null
+    docker build -q -t "$mail_image" deploy/mail > /dev/null
     compose pull -q postgres
   elif docker image inspect "$image" > /dev/null 2>&1 && all_images_present; then
     say "Images sind bereits vorhanden ($image)."
@@ -279,6 +366,8 @@ install() {
   else
     image="zorma-agents:dev"
   fi
+  # Postfix-Image für den E-Mail-Versand: gleiche Registry und Version, Tag mit Suffix -mail
+  mail_image="${image}-mail"
 
   if [[ $first == 1 ]]; then
     say "Neue Installation in $dir"
@@ -297,6 +386,7 @@ install() {
 
   write_compose
   upgrade_env
+  configure_mail "$first"
   prepare_dirs
   provide_images
   say "Dienste werden gestartet …"
@@ -322,6 +412,26 @@ install() {
   [[ $EMBEDDED == 1 ]] && echo "  Update:  ./setup.sh update"
   echo "  Backup:  ./setup.sh backup"
   echo
+  print_mail_hints
+}
+
+# Hinweise zu den DNS-Einträgen, die der E-Mail-Versand der Agenten für die Zustellbarkeit braucht
+print_mail_hints() {
+  local host relay
+  host=$(env_get MAIL_HOSTNAME); relay=$(env_get MAIL_RELAYHOST)
+  echo "  E-Mail-Versand der Agenten (nur nötig, wenn ein Agent eine E-Mail-Adresse bekommt):"
+  if [[ -n $relay ]]; then
+    relay=${relay#\[}; relay=${relay/\]/}
+    echo "    Versand über Relay ${relay} – es gilt der SPF-Eintrag des Relay-Anbieters (siehe dessen Anleitung)."
+  else
+    echo "    Die Mails gehen direkt an die Empfänger. Folgende DNS-Einträge sorgen dafür, dass sie ankommen:"
+    echo "    1. SPF der Absender-Domain um ip4:<öffentliche IP des Servers> ergänzen"
+    echo "       (die öffentliche IP zeigt z. B. curl -4 ifconfig.me)"
+    echo "    2. PTR/rDNS dieser IP (beim Hoster einstellen) auf ${host:-<Mail-Hostname>}"
+    echo "    3. A-Record ${host:-<Mail-Hostname>} auf dieselbe IP"
+    echo "    Sperrt der Hoster ausgehenden Port 25, hilft ein Relayhost: ./setup.sh --mail-relay host:587 --mail-relay-user <name>"
+  fi
+  echo
 }
 
 # Lädt den Installer der neuesten Version, ersetzt diese Datei und führt ihn aus
@@ -343,7 +453,7 @@ self_update() {
   say "Update von $ZORMA_VERSION auf $latest."
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
-  exec "$script_dir/setup.sh" install ${port:+--port "$port"}
+  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"}
 }
 
 case $cmd in

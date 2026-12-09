@@ -13,6 +13,7 @@ import {
   listModels,
   llmConfigured,
   llmSettingsSchema,
+  mailSettingsSchema,
   probeChat,
   probeEmbedding,
   QUEUES,
@@ -39,7 +40,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   const view = () => {
     const s = store.get();
-    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, index: s.index };
+    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, index: s.index };
   };
 
   api.get("/settings", (c) => c.json(view()));
@@ -130,6 +131,12 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     const agent = await getAgentBySlug(sql, b.defaultAgent);
     if (!agent || agent.visibility !== "global") throw new HTTPException(400, { message: "Der Standard-Agent muss ein globaler Agent sein" });
     await store.save("chat", b);
+    return c.json({ settings: view() });
+  });
+
+  api.put("/settings/mail", async (c) => {
+    const b = await body(c, mailSettingsSchema);
+    await store.save("mail", b);
     return c.json({ settings: view() });
   });
 

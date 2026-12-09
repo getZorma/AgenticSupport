@@ -55,7 +55,7 @@ test("Wiki.js-Client filtert nach Pfad, Sprache und Veröffentlichung", async ()
       },
     });
   }) as unknown as typeof fetch;
-  const client = new WikiJsClient({ baseUrl: "https://wiki.example", apiKey: "k", pathPrefix: "it/", locale: "de" }, fakeFetch);
+  const client = new WikiJsClient({ baseUrl: "https://wiki.example", apiKey: "k", pathPrefix: "it/", locale: "de", hostIp: "", ignoreTlsErrors: false }, fakeFetch);
   const pages = await client.listPages();
   assert.deepEqual(pages.map((p) => p.id), [1]);
   assert.equal(calls[0]!.auth, "Bearer k");

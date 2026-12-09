@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { fetchFor, type NetOptions } from "./net.ts";
 import type { LlmSettings, SettingsStore } from "./settings.ts";
 
 export type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
@@ -25,11 +26,11 @@ export class LlmNotConfiguredError extends Error {
   }
 }
 
-type Connection = Pick<LlmSettings, "baseUrl" | "apiKey">;
+type Connection = Pick<LlmSettings, "baseUrl" | "apiKey"> & NetOptions;
 
 export function openaiClient(conn: Connection, timeout = 120_000): OpenAI {
   if (!conn.baseUrl) throw new LlmNotConfiguredError();
-  return new OpenAI({ baseURL: conn.baseUrl, apiKey: conn.apiKey || "not-needed", maxRetries: 2, timeout });
+  return new OpenAI({ baseURL: conn.baseUrl, apiKey: conn.apiKey || "not-needed", maxRetries: 2, timeout, fetch: fetchFor(conn.baseUrl, conn) });
 }
 
 /** LLM-Client, der immer die aktuellen Einstellungen aus dem Dashboard verwendet. */
@@ -37,7 +38,7 @@ export function createLlm(store: SettingsStore): Llm {
   let cached: { key: string; client: OpenAI } | undefined;
   const client = () => {
     const { llm } = store.get();
-    const key = `${llm.baseUrl}\n${llm.apiKey}`;
+    const key = `${llm.baseUrl}\n${llm.apiKey}\n${llm.hostIp}\n${llm.ignoreTlsErrors}`;
     if (cached?.key !== key) cached = { key, client: openaiClient(llm) };
     return cached.client;
   };

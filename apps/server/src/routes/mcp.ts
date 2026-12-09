@@ -5,6 +5,8 @@ import {
   decryptHeaders,
   describeMcpError,
   encryptHeaders,
+  hostIpSchema,
+  ignoreTlsErrorsSchema,
   maskHeaders,
   MCP_TRANSPORTS,
   mcpHeaderSchema,
@@ -26,19 +28,21 @@ const serverSchema = z.object({
   url: mcpUrlSchema,
   transport: z.enum(MCP_TRANSPORTS).default("auto"),
   headers: z.array(mcpHeaderSchema).max(20).default([]),
+  hostIp: hostIpSchema,
+  ignoreTlsErrors: ignoreTlsErrorsSchema,
   enabled: z.boolean().default(true),
   /** null = alle Tools */
   enabledTools: z.array(z.string()).nullable().default(null),
 });
 
-type StoredServer = { id: string; url: string; transport: McpTransportMode; headers: McpHeader[] };
+type StoredServer = { id: string; url: string; transport: McpTransportMode; headers: McpHeader[]; hostIp: string; ignoreTlsErrors: boolean };
 
 export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   const { sql } = deps;
   const secrets = deps.settings.secrets;
 
   const selectServers = (where = sql``) => sql<{ headers: McpHeader[] }[]>`
-    select s.id, s.slug, s.name, s.description, s.url, s.transport, s.headers, s.enabled, s.enabled_tools, s.tools, s.server_info,
+    select s.id, s.slug, s.name, s.description, s.url, s.transport, s.headers, s.host_ip, s.ignore_tls_errors, s.enabled, s.enabled_tools, s.tools, s.server_info,
            s.last_checked_at, s.last_error, s.created_at, s.updated_at,
            coalesce((select array_agg(x.agent_id) from agent_mcp_servers x where x.server_id = s.id), '{}') as agent_ids
     from mcp_servers s ${where} order by s.name`;
@@ -49,7 +53,7 @@ export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     return view(row);
   };
   const stored = async (id: string): Promise<StoredServer> => {
-    const [row] = await sql<StoredServer[]>`select id, url, transport, headers from mcp_servers where id = ${id}`;
+    const [row] = await sql<StoredServer[]>`select id, url, transport, headers, host_ip, ignore_tls_errors from mcp_servers where id = ${id}`;
     if (!row) throw new HTTPException(404, { message: "MCP-Server nicht gefunden" });
     return { ...row, headers: decryptHeaders(secrets, row.headers) };
   };
@@ -72,11 +76,11 @@ export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
 
   /** Verbindung testen, ohne zu speichern. Mit `id` werden maskierte Header-Werte aus dem gespeicherten Server übernommen. */
   api.post("/mcp-servers/test", async (c) => {
-    const b = await body(c, z.object({ id: z.uuid().optional(), url: mcpUrlSchema, transport: z.enum(MCP_TRANSPORTS).default("auto"), headers: z.array(mcpHeaderSchema).max(20).default([]) }));
+    const b = await body(c, z.object({ id: z.uuid().optional(), url: mcpUrlSchema, transport: z.enum(MCP_TRANSPORTS).default("auto"), headers: z.array(mcpHeaderSchema).max(20).default([]), hostIp: hostIpSchema, ignoreTlsErrors: ignoreTlsErrorsSchema }));
     const previous = b.id ? (await stored(b.id)).headers : [];
     const started = Date.now();
     try {
-      const probe = await probeMcpServer({ url: b.url, transport: b.transport, headers: mergeHeaders(b.headers, previous) });
+      const probe = await probeMcpServer({ url: b.url, transport: b.transport, headers: mergeHeaders(b.headers, previous), hostIp: b.hostIp, ignoreTlsErrors: b.ignoreTlsErrors });
       return c.json({ ok: true, ms: Date.now() - started, ...probe });
     } catch (err) {
       return c.json({ ok: false, ms: Date.now() - started, error: describeMcpError(err) });
@@ -87,8 +91,8 @@ export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const b = await body(c, serverSchema);
     const headers = encryptHeaders(secrets, mergeHeaders(b.headers, []));
     const [row] = await sql<{ id: string }[]>`
-      insert into mcp_servers (slug, name, description, url, transport, headers, enabled, enabled_tools)
-      values (${b.slug}, ${b.name}, ${b.description}, ${b.url}, ${b.transport}, ${sql.json(headers)}, ${b.enabled}, ${b.enabledTools})
+      insert into mcp_servers (slug, name, description, url, transport, headers, host_ip, ignore_tls_errors, enabled, enabled_tools)
+      values (${b.slug}, ${b.name}, ${b.description}, ${b.url}, ${b.transport}, ${sql.json(headers)}, ${b.hostIp}, ${b.ignoreTlsErrors}, ${b.enabled}, ${b.enabledTools})
       returning id`;
     await refresh(row!.id);
     return c.json(await one(row!.id), 201);
@@ -103,12 +107,14 @@ export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     if (b.description !== undefined) fields.description = b.description;
     if (b.url !== undefined) fields.url = b.url;
     if (b.transport !== undefined) fields.transport = b.transport;
+    if (b.hostIp !== undefined) fields.host_ip = b.hostIp;
+    if (b.ignoreTlsErrors !== undefined) fields.ignore_tls_errors = b.ignoreTlsErrors;
     if (b.enabled !== undefined) fields.enabled = b.enabled;
     if (b.enabledTools !== undefined) fields.enabled_tools = b.enabledTools;
     if (b.headers !== undefined) fields.headers = sql.json(encryptHeaders(secrets, mergeHeaders(b.headers, current.headers)));
     if (Object.keys(fields).length) await sql`update mcp_servers set ${sql(fields)}, updated_at = now() where id = ${id}`;
     // Verbindungsdaten geändert → Tool-Liste neu abrufen
-    if (b.url !== undefined || b.transport !== undefined || b.headers !== undefined) await refresh(id);
+    if (b.url !== undefined || b.transport !== undefined || b.headers !== undefined || b.hostIp !== undefined || b.ignoreTlsErrors !== undefined) await refresh(id);
     return c.json(await one(id));
   });
 

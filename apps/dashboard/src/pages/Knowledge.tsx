@@ -30,6 +30,8 @@ import {
   SelectField,
   SLUG_RE,
   formatRelative,
+  ConnectionOptions,
+  hostIpError,
   slugify,
   tryToast,
 } from "../ui.tsx";
@@ -569,6 +571,7 @@ function WikiDialog({ source, spaces, onClose }: { source?: Source; spaces: Spac
   const [apiKey, setApiKey] = useState(source?.config.apiKey ?? "");
   const [pathPrefix, setPathPrefix] = useState(source?.config.pathPrefix ?? "");
   const [locale, setLocale] = useState(source?.config.locale ?? "");
+  const [net, setNet] = useState({ hostIp: source?.config.hostIp ?? "", ignoreTlsErrors: source?.config.ignoreTlsErrors ?? false });
   const [busy, setBusy] = useState(false);
   const urlError = baseUrl && !/^https?:\/\/\S+$/.test(baseUrl) ? "Vollständige Adresse mit http:// oder https://" : undefined;
 
@@ -579,6 +582,8 @@ function WikiDialog({ source, spaces, onClose }: { source?: Source; spaces: Spac
       apiKey,
       ...(pathPrefix.trim() ? { pathPrefix: pathPrefix.trim().replace(/^\/+/, "") } : {}),
       ...(locale.trim() ? { locale: locale.trim() } : {}),
+      hostIp: net.hostIp.trim(),
+      ignoreTlsErrors: net.ignoreTlsErrors,
     };
     const ok = await tryToast(
       () => (source ? api.patch(`/sources/${source.id}`, { name: name.trim(), config }) : api.post("/sources", { spaceId, type: "wikijs", name: name.trim(), config })),
@@ -601,7 +606,7 @@ function WikiDialog({ source, spaces, onClose }: { source?: Source; spaces: Spac
           <Button variant="tertiary" onPress={onClose}>
             Abbrechen
           </Button>
-          <Button variant="primary" onPress={save} isPending={busy} isDisabled={!name.trim() || !spaceId || !baseUrl || !!urlError || !apiKey}>
+          <Button variant="primary" onPress={save} isPending={busy} isDisabled={!name.trim() || !spaceId || !baseUrl || !!urlError || !apiKey || !!hostIpError(net.hostIp)}>
             {source ? "Speichern" : "Anbinden"}
           </Button>
         </>
@@ -617,6 +622,7 @@ function WikiDialog({ source, spaces, onClose }: { source?: Source; spaces: Spac
         description="Die Wiki-Seiten landen in diesem Bereich und erben dessen Freigaben."
       />
       <Field label="Wiki.js-Adresse" value={baseUrl} onChange={setBaseUrl} placeholder="https://wiki.firma.de" error={urlError} isRequired />
+      <ConnectionOptions value={net} onChange={(patch) => setNet((n) => ({ ...n, ...patch }))} url={baseUrl} />
       <SecretField label="API-Schlüssel" mask={SECRET_MASK} value={apiKey} onChange={setApiKey} description="Wiki.js › Administration › API-Zugang. Leserechte genügen." />
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="Nur Pfad (optional)" value={pathPrefix} onChange={setPathPrefix} placeholder="z. B. it/" description="Nur Seiten unterhalb dieses Pfads übernehmen." />

@@ -9,6 +9,8 @@ import {
   chatSettingsSchema,
   describeLlmError,
   getAgentBySlug,
+  hostIpSchema,
+  ignoreTlsErrorsSchema,
   keepSecret,
   knowledgeSettingsSchema,
   listModels,
@@ -50,6 +52,8 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
   const connSchema = z.object({
     baseUrl: z.url("Bitte eine vollständige URL angeben, z. B. http://vllm:8000/v1"),
     apiKey: z.string().default(""),
+    hostIp: hostIpSchema,
+    ignoreTlsErrors: ignoreTlsErrorsSchema,
     chatModel: z.string().trim().optional(),
     embeddingModel: z.string().trim().optional(),
   });
@@ -57,7 +61,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   api.post("/settings/llm/test", async (c) => {
     const b = await body(c, connSchema);
-    const conn = { baseUrl: b.baseUrl, apiKey: resolveKey(b.apiKey) };
+    const conn = { baseUrl: b.baseUrl, apiKey: resolveKey(b.apiKey), hostIp: b.hostIp, ignoreTlsErrors: b.ignoreTlsErrors };
     const result: Record<string, unknown> = { models: [] as string[] };
     try {
       result.models = await listModels(conn);
@@ -89,7 +93,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
       chatModel: z.string().trim().min(1, "Bitte ein Chat-Modell wählen"),
       embeddingModel: z.string().trim().min(1, "Bitte ein Embedding-Modell wählen"),
     }));
-    const conn = { baseUrl: b.baseUrl, apiKey: resolveKey(b.apiKey) };
+    const conn = { baseUrl: b.baseUrl, apiKey: resolveKey(b.apiKey), hostIp: b.hostIp, ignoreTlsErrors: b.ignoreTlsErrors };
     let dimensions: number;
     try {
       dimensions = await probeEmbedding(conn, b.embeddingModel);

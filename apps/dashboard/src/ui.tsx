@@ -125,6 +125,66 @@ export function Field({ label, value, onChange, description, placeholder, type =
   );
 }
 
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const IPV6_RE = /^[0-9a-f:.]+$/i;
+/** Grobe Prüfung im Browser; genau prüft der Server. */
+export const hostIpError = (ip: string): string | undefined => {
+  const v = ip.trim();
+  if (!v || IPV4_RE.test(v) || (v.includes(":") && IPV6_RE.test(v))) return undefined;
+  return "Bitte eine IPv4- oder IPv6-Adresse angeben, z. B. 10.0.5.20";
+};
+
+/** Hostname einer URL für die Anzeige, falls sie gültig ist. */
+const hostOf = (url: string): string | undefined => {
+  try {
+    return new URL(url.trim()).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export type ConnectionOptionsValue = { hostIp: string; ignoreTlsErrors: boolean };
+
+/**
+ * Ausklappbare Verbindungsoptionen für Dienste im internen Netz: feste IP-Adresse („interner DNS“) und
+ * „SSL-Fehler ignorieren“. Ist schon etwas gesetzt, startet der Bereich aufgeklappt.
+ */
+export function ConnectionOptions({ value, onChange, url }: { value: ConnectionOptionsValue; onChange: (patch: Partial<ConnectionOptionsValue>) => void; url: string }) {
+  const host = hostOf(url);
+  const ip = value.hostIp.trim();
+  const [open, setOpen] = useState(() => !!ip || value.ignoreTlsErrors);
+  const summary = [ip && `IP ${ip}`, value.ignoreTlsErrors && "SSL-Fehler ignoriert"].filter(Boolean).join(" · ");
+  return (
+    <details className="rounded-xl border border-border bg-surface-secondary px-4 py-3 text-sm" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium text-foreground">
+        Erweiterte Verbindungsoptionen (optional){summary ? <span className="font-normal text-muted">: {summary}</span> : null}
+      </summary>
+      <div className="mt-3 flex flex-col gap-4">
+        <Field
+          label="Interne IP-Adresse"
+          value={value.hostIp}
+          onChange={(hostIp) => onChange({ hostIp })}
+          placeholder="z. B. 10.0.5.20"
+          error={hostIpError(value.hostIp)}
+          description={
+            <>
+              Nur nötig, wenn Zorma den Namen{host ? <> <code>{host}</code></> : " aus der Adresse"} nicht auflösen kann, etwa bei internen DNS-Namen. Zorma verbindet sich dann direkt
+              mit dieser IP. Der Name bleibt für HTTPS-Zertifikat und Host-Header erhalten.
+            </>
+          }
+        />
+        <SwitchField
+          label="SSL-Fehler ignorieren"
+          description="Für selbstsignierte oder abgelaufene Zertifikate. Die Verbindung bleibt verschlüsselt, ist aber nicht mehr gegen Mithörer im Netz geschützt. Nur im vertrauenswürdigen internen Netz nutzen."
+          isSelected={value.ignoreTlsErrors}
+          onChange={(ignoreTlsErrors) => onChange({ ignoreTlsErrors })}
+        />
+        {value.ignoreTlsErrors && <Hint tone="warning">Das Zertifikat dieses Dienstes wird nicht geprüft.</Hint>}
+      </div>
+    </details>
+  );
+}
+
 /** Geheimnis-Feld: Der Platzhalter aus der API wird beim ersten Tippen geleert. */
 export function SecretField(props: Omit<FieldProps, "type"> & { mask: string }) {
   const { mask, value, onChange, ...rest } = props;

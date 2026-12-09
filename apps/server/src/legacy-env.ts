@@ -14,6 +14,8 @@ export async function importLegacyEnv(sql: Sql, store: SettingsStore, env = proc
     chatModel: env.LLM_DEFAULT_MODEL ?? "",
     embeddingModel: env.EMBEDDING_MODEL ?? "",
     embeddingBatchSize: n(env.EMBEDDING_BATCH_SIZE, 32),
+    hostIp: "",
+    ignoreTlsErrors: false,
   } satisfies Settings["llm"]);
   await store.save("knowledge", {
     textSearchConfig: env.TEXT_SEARCH_CONFIG || "german",

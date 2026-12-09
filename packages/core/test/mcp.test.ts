@@ -82,6 +82,13 @@ test("probeMcpServer liest Serverinfo und Tools", async () => {
   assert.deepEqual((create.inputSchema as { required?: string[] }).required, ["title"]);
 });
 
+test("probeMcpServer erreicht einen internen Namen über die feste IP", async () => {
+  const internal = url.replace("127.0.0.1", "tickets.intern.invalid");
+  const probe = await probeMcpServer({ url: internal, transport: "auto", headers: auth(), hostIp: "127.0.0.1" });
+  assert.equal(probe.serverInfo.name, "test-tickets");
+  assert.equal(probe.tools.length, 2);
+});
+
 test("probeMcpServer ohne Token liefert verständlichen 401-Fehler", async () => {
   await assert.rejects(probeMcpServer({ url, transport: "auto", headers: [] }), (err) => {
     assert.match(describeMcpError(err), /401/);

@@ -8,7 +8,9 @@ export type TeamsConfig = { clientId: string; clientSecret: string; tenantId: st
  * (per Reverse Proxy öffentlich über HTTPS erreichbar machen).
  */
 export async function startTeams(config: TeamsConfig, ctx: AdapterContext): Promise<RunningAdapter> {
-  if (!config.clientId || !config.clientSecret || !config.tenantId) throw new Error("App-ID, Client-Secret und Tenant-ID werden benötigt");
+  if (!config.clientId || !config.clientSecret || !config.tenantId) {
+    throw new Error("Microsoft 365 ist nicht eingerichtet – bitte unter Einstellungen › Microsoft 365 App-ID, Secret und Tenant-ID eintragen");
+  }
   const app = new App({
     clientId: config.clientId,
     clientSecret: config.clientSecret,

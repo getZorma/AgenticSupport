@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@heroui/react";
@@ -20,12 +20,34 @@ function AuthCard({ title, description, children }: { title: string; description
   );
 }
 
-export function LoginPage() {
+/** Microsoft-Logo (vier Quadrate), wie von Microsoft für „Mit Microsoft anmelden“ vorgegeben. */
+function MicrosoftLogo() {
+  return (
+    <svg viewBox="0 0 21 21" className="size-4" aria-hidden>
+      <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+      <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+      <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+      <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
+    </svg>
+  );
+}
+
+export function LoginPage({ m365Login }: { m365Login: boolean }) {
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<unknown>();
+  const [error, setError] = useState<unknown>(() => {
+    const message = params.get("loginError");
+    return message ? new Error(message) : undefined;
+  });
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(!m365Login);
+
+  // Fehlermeldung aus der Adresse entfernen, damit sie nach einem Neuladen nicht wieder erscheint
+  useEffect(() => {
+    if (params.has("loginError")) setParams({}, { replace: true });
+  }, [params, setParams]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -43,14 +65,34 @@ export function LoginPage() {
 
   return (
     <AuthCard title="Anmelden" description="Melde dich mit deinem Admin-Konto an.">
-      <form className="flex flex-col gap-4" onSubmit={submit}>
-        <Field label="E-Mail" type="email" value={email} onChange={setEmail} isRequired autoFocus autoComplete="username" />
-        <Field label="Passwort" type="password" value={password} onChange={setPassword} isRequired autoComplete="current-password" />
-        {error !== undefined && <ErrorBox error={error} />}
-        <Button type="submit" variant="primary" isPending={busy} fullWidth>
-          Anmelden
-        </Button>
-      </form>
+      <div className="flex flex-col gap-4">
+        {m365Login && (
+          <Button variant={showPassword ? "secondary" : "primary"} fullWidth onPress={() => window.location.assign("/api/v1/auth/m365/start")}>
+            <MicrosoftLogo /> Mit Microsoft anmelden
+          </Button>
+        )}
+        {m365Login && !showPassword && error !== undefined && <ErrorBox error={error} />}
+        {m365Login && !showPassword && (
+          <button type="button" className="text-sm text-muted hover:text-foreground" onClick={() => setShowPassword(true)}>
+            Stattdessen mit Passwort anmelden
+          </button>
+        )}
+        {showPassword && (
+          <form className="flex flex-col gap-4" onSubmit={submit}>
+            {m365Login && (
+              <div className="flex items-center gap-3 text-xs text-muted">
+                <span className="h-px flex-1 bg-border" /> oder mit Passwort <span className="h-px flex-1 bg-border" />
+              </div>
+            )}
+            <Field label="E-Mail" type="email" value={email} onChange={setEmail} isRequired autoFocus autoComplete="username" />
+            <Field label="Passwort" type="password" value={password} onChange={setPassword} isRequired autoComplete="current-password" />
+            {error !== undefined && <ErrorBox error={error} />}
+            <Button type="submit" variant="primary" isPending={busy} fullWidth>
+              Anmelden
+            </Button>
+          </form>
+        )}
+      </div>
     </AuthCard>
   );
 }

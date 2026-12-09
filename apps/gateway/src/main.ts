@@ -23,8 +23,20 @@ const CHANNELS: ChannelName[] = ["telegram", "discord", "teams"];
 const starters: Record<ChannelName, (s: Settings, ctx: AdapterContext) => Promise<RunningAdapter>> = {
   telegram: (s, ctx) => startTelegram(s.channels.telegram, ctx),
   discord: (s, ctx) => startDiscord(s.channels.discord, ctx),
-  teams: (s, ctx) => startTeams({ ...s.channels.teams, port: TEAMS_PORT }, ctx),
+  teams: (s, ctx) => startTeams(teamsConfig(s), ctx),
 };
+
+/** Teams nutzt die zentrale Microsoft-365-App aus den Einstellungen. */
+const teamsConfig = (s: Settings) => ({
+  ...s.channels.teams,
+  tenantId: s.m365.tenantId,
+  clientId: s.m365.clientId,
+  clientSecret: s.m365.clientSecret,
+  port: TEAMS_PORT,
+});
+
+/** Alles, was einen Neustart des Kanals auslöst. */
+const channelConfig = (channel: ChannelName, s: Settings) => (channel === "teams" ? teamsConfig(s) : s.channels[channel]);
 
 type Slot = { key: string; generation: number; running?: RunningAdapter; retry?: NodeJS.Timeout; attempt: number; queue: Promise<void> };
 const slots = Object.fromEntries(CHANNELS.map((c) => [c, { key: "", generation: 0, attempt: 0, queue: Promise.resolve() }])) as Record<ChannelName, Slot>;
@@ -45,7 +57,7 @@ function reconcile(channel: ChannelName): Promise<void> {
   const slot = slots[channel];
   slot.queue = slot.queue.then(async () => {
     const cfg = settings.get().channels[channel];
-    const key = JSON.stringify(cfg);
+    const key = JSON.stringify(channelConfig(channel, settings.get()));
     if (key === slot.key) return;
     slot.key = key;
     const generation = ++slot.generation;

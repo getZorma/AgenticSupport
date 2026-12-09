@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip } from "@heroui/react";
 import { Send } from "lucide-react";
 import { api, type Agent, type AssistSettings, type ChatSettings, type KnowledgeSettings, type MailSettings, type MailStatus, type Settings } from "../api.ts";
+import { M365Section } from "./M365.tsx";
 import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, SwitchField, TextAreaField, withToast } from "../ui.tsx";
 
 const LANGUAGES = [
@@ -77,7 +78,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten, Prompt-Assistent und E-Mail-Versand." />
+      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten, Prompt-Assistent, E-Mail-Versand und Microsoft 365." />
 
       <Section title="Wissen & Suche">
         {reindex && (
@@ -153,6 +154,8 @@ export function SettingsPage() {
       <AssistSection key={JSON.stringify(q.data.assist)} assist={q.data.assist} chatModel={q.data.llm.chatModel} />
 
       <MailSection key={JSON.stringify(q.data.mail)} mail={q.data.mail} agents={agents.data ?? []} />
+
+      <M365Section />
     </>
   );
 }

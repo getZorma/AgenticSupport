@@ -5,13 +5,16 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
   createLinkCode,
+  describeLlmError,
   effectiveSpaceIds,
+  generateInstructions,
   getAgentBySlug,
   nextCronRun,
   hashPassword,
   keepSecret,
   maskSecret,
   optionalEmailSchema,
+  promptAssistInputSchema,
   QUEUES,
   runAgent,
   searchKnowledge,
@@ -363,6 +366,30 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     }
     await sql`delete from agents where id = ${c.req.param("id")}`;
     return c.body(null, 204);
+  });
+
+  /** Prompt-Assistent: Anweisungen eines Agenten erstellen oder überarbeiten (speichert nichts). */
+  api.post("/agents/instructions", async (c) => {
+    const b = await body(c, promptAssistInputSchema);
+    if (b.mode === "improve" && !b.current.trim()) throw new HTTPException(400, { message: "Es gibt noch keine Anweisungen zum Überarbeiten" });
+    const spaces = b.agent.spaceIds.length
+      ? await sql<{ name: string; description: string }[]>`select name, description from knowledge_spaces where id = any(${b.agent.spaceIds}::uuid[]) order by name`
+      : [];
+    const servers = b.agent.mcpServerIds.length
+      ? await sql<{ name: string; enabledTools: string[] | null; tools: { name: string; title?: string; description?: string }[] }[]>`
+          select name, enabled_tools, tools from mcp_servers where id = any(${b.agent.mcpServerIds}::uuid[]) and enabled order by name`
+      : [];
+    const tools = servers.flatMap((s) =>
+      s.tools
+        .filter((t) => s.enabledTools === null || s.enabledTools.includes(t.name))
+        .slice(0, 40)
+        .map((t) => ({ server: s.name, name: t.title || t.name, description: t.description ?? "" })),
+    );
+    try {
+      return c.json(await generateInstructions(deps.llm, store.get(), b, { spaces, tools }));
+    } catch (err) {
+      throw new HTTPException(502, { message: `Der Prompt-Assistent konnte keine Anweisungen erstellen: ${describeLlmError(err)}` });
+    }
   });
 
   // ---- Unterhaltungen & Kanalbindungen ----------------------------------------------------

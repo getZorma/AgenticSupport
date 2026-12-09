@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
-import { Bot, Mail, MessageCircle, Pencil, Plus, Send, Trash2 } from "lucide-react";
-import { api, errorMessage, type Agent, type AgentInput, type Group, type McpServer, type PlaygroundReply, type Settings, type Space, type User } from "../api.ts";
+import { Bot, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
+import { api, errorMessage, type Agent, type AgentInput, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
   ConfirmButton,
@@ -343,11 +343,12 @@ function AgentDialog({
         </Tabs.Panel>
 
         <Tabs.Panel id="verhalten" className="flex flex-col gap-4 pt-4">
+          <PromptAssistant form={form} onApply={(instructions) => set({ instructions })} />
           <TextAreaField
             label="Anweisungen"
             value={form.instructions}
             onChange={(instructions) => set({ instructions })}
-            rows={6}
+            rows={8}
             placeholder={"z. B. Du hilfst bei IT-Fragen. Bei Störungen verweise auf das Ticketsystem unter https://…"}
             description="Was soll der Agent tun, was nicht? Ganz normal formulieren."
           />
@@ -429,6 +430,151 @@ function AgentDialog({
         </Tabs.Panel>
       </Tabs>
     </Dialog>
+  );
+}
+
+/** Erstellt oder überarbeitet die Anweisungen mit dem Modell aus Einstellungen › Prompt-Assistent. */
+function PromptAssistant({ form, onApply }: { form: AgentInput; onApply: (instructions: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [request, setRequest] = useState("");
+  const [busy, setBusy] = useState<"create" | "improve">();
+  const [error, setError] = useState<string>();
+  const [result, setResult] = useState<PromptAssistResult>();
+  const [previous, setPrevious] = useState<string>();
+  const hasInstructions = !!form.instructions.trim();
+
+  const run = async (mode: "create" | "improve") => {
+    setBusy(mode);
+    setError(undefined);
+    setResult(undefined);
+    try {
+      setResult(
+        await api.post<PromptAssistResult>("/agents/instructions", {
+          mode,
+          request: request.trim(),
+          current: form.instructions,
+          agent: {
+            name: form.name.trim(),
+            description: form.description,
+            persona: form.persona,
+            addressForm: form.addressForm,
+            retrievalMode: form.retrievalMode,
+            remindersEnabled: form.remindersEnabled,
+            email: form.email?.trim() && EMAIL_RE.test(form.email.trim()) ? form.email.trim().toLowerCase() : null,
+            spaceIds: form.spaceIds,
+            mcpServerIds: form.mcpServerIds,
+          },
+        }),
+      );
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const apply = () => {
+    if (!result) return;
+    setPrevious(form.instructions);
+    onApply(result.instructions);
+    setResult(undefined);
+  };
+
+  if (!open) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary px-4 py-3">
+        <p className="text-sm text-muted">Keine Idee, wie du es formulieren sollst? Der Prompt-Assistent schreibt die Anweisungen für dich.</p>
+        <div className="flex gap-1">
+          {previous !== undefined && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                onApply(previous);
+                setPrevious(undefined);
+              }}
+            >
+              <Undo2 className="size-4" /> Rückgängig
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" onPress={() => setOpen(true)}>
+            <Sparkles className="size-4" /> Prompt-Assistent
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-accent/30 bg-accent/5 p-4">
+      <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <Sparkles className="size-4 text-accent" /> Prompt-Assistent
+      </div>
+      <TextAreaField
+        label={hasInstructions ? "Was soll anders werden? (optional)" : "Was soll der Agent tun?"}
+        value={request}
+        onChange={setRequest}
+        rows={3}
+        placeholder={
+          hasInstructions
+            ? "z. B. Bei Hardware-Defekten immer zuerst nach der Inventarnummer fragen."
+            : "z. B. Hilft bei IT-Fragen rund um Laptop, VPN und Drucker. Bei Störungen aufs Ticketsystem verweisen, keine Passwörter zurücksetzen."
+        }
+        description="Name, Beschreibung, Persönlichkeit, Anrede, Wissensbereiche und Tools des Agenten fließen automatisch mit ein."
+      />
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button size="sm" variant="tertiary" onPress={() => setOpen(false)} isDisabled={!!busy}>
+          Schließen
+        </Button>
+        {hasInstructions && (
+          <Button size="sm" variant="secondary" onPress={() => void run("improve")} isPending={busy === "improve"} isDisabled={!!busy}>
+            Bestehende verbessern
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant={hasInstructions ? "secondary" : "primary"}
+          onPress={() => void run("create")}
+          isPending={busy === "create"}
+          isDisabled={!!busy || (!request.trim() && !form.name.trim() && !form.description.trim())}
+        >
+          {hasInstructions ? "Neu schreiben" : "Anweisungen erstellen"}
+        </Button>
+      </div>
+      {error && <ErrorBox error={error} />}
+      {result && (
+        <div className="flex flex-col gap-2">
+          <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-surface p-3 text-sm text-foreground">{result.instructions}</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted">
+              Vorschlag von {result.model}. Platzhalter in [eckigen Klammern] bitte ersetzen.
+            </span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="tertiary" onPress={() => setResult(undefined)}>
+                Verwerfen
+              </Button>
+              <Button size="sm" variant="primary" onPress={apply}>
+                Übernehmen
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {previous !== undefined && !result && (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              onApply(previous);
+              setPrevious(undefined);
+            }}
+          >
+            <Undo2 className="size-4" /> Vorherige Anweisungen wiederherstellen
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 

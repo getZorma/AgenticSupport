@@ -113,11 +113,13 @@ export type MailSettings = {
   maxPerAgentPerDay: number;
   footer: string; // {name} = Agentenname, leer = keine Fußzeile
 };
+export type AssistSettings = { model: string }; // leer = Standard-Chat-Modell
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
   chat: ChatSettings;
   mail: MailSettings;
+  assist: AssistSettings;
   index: { model: string; dimensions: number; textSearch: string } | null;
 };
 export type LlmTestResult = {
@@ -208,6 +210,7 @@ export type Agent = {
   mcpServerIds: string[];
 };
 export type AgentInput = Omit<Agent, "id">;
+export type PromptAssistResult = { instructions: string; model: string };
 
 export type Reminder = {
   id: string;

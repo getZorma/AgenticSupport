@@ -45,6 +45,7 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
   knowledge: { textSearchConfig: "german"|"english"|"simple"|...; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string },
   chat: { defaultAgent: string /*Agent-Slug*/; historyMessages: number; humanTyping: boolean; timezone: string /*IANA, Standard "Europe/Berlin"*/ },
   mail: MailSettings,
+  assist: { model: string },  // Modell des Prompt-Assistenten, leer = Standard-Chat-Modell
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
 }
 MailSettings = {
@@ -62,6 +63,7 @@ MailSettings = {
 | `PUT /settings/llm` | wie `settings.llm` | `{ settings: Settings, reindex: boolean }` – prüft das Embedding-Modell, erkennt die Dimension selbst; `reindex: true` = alle Dokumente werden neu indexiert. 400 mit Fehlertext, wenn der Endpunkt nicht erreichbar ist. |
 | `PUT /settings/knowledge` | wie `settings.knowledge` | `{ settings, reindex }` (Sprachwechsel baut die Volltextsuche neu auf) |
 | `PUT /settings/chat` | wie `settings.chat` | `{ settings }` |
+| `PUT /settings/assist` | `{ model: string }` | `{ settings }` |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 
 ## Kanäle
@@ -111,6 +113,7 @@ MailSettings = {
 ## Agenten
 
 - `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, email: string | null, spaceIds: string[], mcpServerIds: string[] }`
+- `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
 **E-Mail-Adresse (`email`):** optional, eindeutig, wird klein geschrieben gespeichert. Bei POST und PATCH bedeuten `""` und `null` „keine Adresse“ (der Agent verschickt dann keine Mails). Ungültige Adresse → 400 `Ungültige E-Mail-Adresse`. Ist die Adresse schon vergeben → 409 `{ "error": "Diese E-Mail-Adresse hat schon ein anderer Agent" }`.

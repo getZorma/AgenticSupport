@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip } from "@heroui/react";
 import { Send } from "lucide-react";
-import { api, type Agent, type ChatSettings, type KnowledgeSettings, type MailSettings, type MailStatus, type Settings } from "../api.ts";
+import { api, type Agent, type AssistSettings, type ChatSettings, type KnowledgeSettings, type MailSettings, type MailStatus, type Settings } from "../api.ts";
 import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, SwitchField, TextAreaField, withToast } from "../ui.tsx";
 
 const LANGUAGES = [
@@ -77,7 +77,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten und E-Mail-Versand." />
+      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten, Prompt-Assistent und E-Mail-Versand." />
 
       <Section title="Wissen & Suche">
         {reindex && (
@@ -150,8 +150,48 @@ export function SettingsPage() {
         </div>
       </Section>
 
+      <AssistSection key={JSON.stringify(q.data.assist)} assist={q.data.assist} chatModel={q.data.llm.chatModel} />
+
       <MailSection key={JSON.stringify(q.data.mail)} mail={q.data.mail} agents={agents.data ?? []} />
     </>
+  );
+}
+
+function AssistSection({ assist, chatModel }: { assist: AssistSettings; chatModel: string }) {
+  const qc = useQueryClient();
+  const models = useQuery({ queryKey: ["models"], queryFn: () => api.get<{ models: string[]; error?: string }>("/models"), retry: false, staleTime: 60_000 });
+  const [a, setA] = useState(assist);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    const res = await withToast(() => api.put<{ settings: Settings }>("/settings/assist", { model: a.model.trim() }), "Prompt-Assistent gespeichert");
+    setBusy(false);
+    if (res) qc.setQueryData(["settings"], res.settings);
+  };
+
+  return (
+    <Section
+      title="Prompt-Assistent"
+      description="Hilft beim Schreiben der Anweisungen von Agenten (Agenten › Bearbeiten › Verhalten). Ein starkes Modell lohnt sich hier – es läuft nur, wenn jemand auf „Erstellen“ oder „Verbessern“ klickt."
+    >
+      <div className="grid gap-4 md:grid-cols-2">
+        <ComboField
+          label="Modell"
+          value={a.model}
+          onChange={(model) => setA({ ...a, model })}
+          options={models.data?.models ?? []}
+          placeholder={chatModel ? `Standard: ${chatModel}` : "Standard-Chat-Modell"}
+          description="Leer lassen für das Standard-Chat-Modell."
+        />
+      </div>
+      {models.data?.error && <p className="mt-2 text-sm text-muted">Modellliste nicht abrufbar – Namen frei eingeben.</p>}
+      <div className="mt-6 flex justify-end">
+        <Button variant="primary" onPress={save} isPending={busy}>
+          Speichern
+        </Button>
+      </div>
+    </Section>
   );
 }
 

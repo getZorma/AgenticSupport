@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# zorma-agents
+# AgentHelper by Zorma
 
 KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über **Microsoft Teams, Discord und Telegram**. Jede Kundeninstanz läuft **on-premise** als Docker-Compose-Stack und nutzt den **OpenAI-kompatiblen KI-Endpunkt des Kunden**.
 

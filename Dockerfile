@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Ein Image für alle Zorma-Dienste; der Dienst wird über das Kommando gewählt.
+# Ein Image für alle AgentHelper-Dienste; der Dienst wird über das Kommando gewählt.
 # Node 26 führt TypeScript nativ aus (Type-Stripping) – nur das Dashboard wird gebaut.
 
 FROM node:26-bookworm-slim AS base

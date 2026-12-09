@@ -22,7 +22,7 @@ export async function createLinkCode(sql: Sql, userId: string, ttlMinutes = 7 * 
   return { code, expiresAt };
 }
 
-/** Löst einen Einmal-Code ein und verknüpft das Plattform-Konto mit dem Zorma-Nutzer. */
+/** Löst einen Einmal-Code ein und verknüpft das Plattform-Konto mit dem AgentHelper-Nutzer. */
 export async function redeemLinkCode(
   sql: Sql,
   args: { code: string; channel: Channel; externalId: string; displayName?: string },

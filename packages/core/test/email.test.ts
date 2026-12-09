@@ -389,7 +389,7 @@ test("createSmtpMailer liefert per SMTP aus", async () => {
     assert.match(mailSession.data, /^Cc: chef@firma\.de$/m);
     assert.match(mailSession.data, /^Reply-To: ich@firma\.de$/m);
     assert.match(mailSession.data, /^Auto-Submitted: auto-generated$/m);
-    assert.match(mailSession.data, /^X-Mailer: Zorma$/m);
+    assert.match(mailSession.data, /^X-Mailer: AgentHelper by Zorma$/m);
     assert.match(mailSession.data, /^Subject: =\?UTF-8\?/m);
     assert.match(mailSession.data, /Content-Type: text\/plain/);
     assert.doesNotMatch(mailSession.data, /^Bcc:/mi);

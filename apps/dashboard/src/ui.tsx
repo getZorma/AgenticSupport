@@ -168,7 +168,7 @@ export function ConnectionOptions({ value, onChange, url }: { value: ConnectionO
           error={hostIpError(value.hostIp)}
           description={
             <>
-              Nur nötig, wenn Zorma den Namen{host ? <> <code>{host}</code></> : " aus der Adresse"} nicht auflösen kann, etwa bei internen DNS-Namen. Zorma verbindet sich dann direkt
+              Nur nötig, wenn AgentHelper den Namen{host ? <> <code>{host}</code></> : " aus der Adresse"} nicht auflösen kann, etwa bei internen DNS-Namen. AgentHelper verbindet sich dann direkt
               mit dieser IP. Der Name bleibt für HTTPS-Zertifikat und Host-Header erhalten.
             </>
           }

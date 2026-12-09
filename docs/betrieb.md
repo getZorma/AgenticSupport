@@ -111,16 +111,16 @@ Außerdem im Dashboard:
 
 Gut zu wissen:
 - Angeboten werden nur Tools aus der zuletzt abgerufenen Liste. Neue Tools eines Servers erscheinen erst nach *Tools aktualisieren*.
-- Zorma verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
+- AgentHelper verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
 - Unterstützt werden entfernte Server per Streamable HTTP und HTTP+SSE. Lokale stdio-Server und OAuth-Anmeldung werden derzeit nicht unterstützt. Lokale Server lassen sich über einen Proxy (z. B. `mcp-proxy`) als HTTP-Server betreiben.
 - **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
 - Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 
 ### Interne Adressen (MCP-Server, Wiki.js, KI-Endpunkt)
 
-Die Zorma-Container lösen Namen über den DNS-Server des Docker-Hosts auf. Einträge in `/etc/hosts` des Hosts gelten in den Containern **nicht**. Für Dienste im internen Netz haben MCP-Server, Wiki.js-Anbindungen und der KI-Endpunkt deshalb den ausklappbaren Bereich **Erweiterte Verbindungsoptionen**:
+Die AgentHelper-Container lösen Namen über den DNS-Server des Docker-Hosts auf. Einträge in `/etc/hosts` des Hosts gelten in den Containern **nicht**. Für Dienste im internen Netz haben MCP-Server, Wiki.js-Anbindungen und der KI-Endpunkt deshalb den ausklappbaren Bereich **Erweiterte Verbindungsoptionen**:
 
-- **Interne IP-Adresse:** Zorma verbindet sich für den Namen aus der Adresse direkt mit dieser IP (IPv4 oder IPv6). Die Adresse bleibt unverändert, Zertifikat und Host-Header passen also weiter zum Namen.
+- **Interne IP-Adresse:** AgentHelper verbindet sich für den Namen aus der Adresse direkt mit dieser IP (IPv4 oder IPv6). Die Adresse bleibt unverändert, Zertifikat und Host-Header passen also weiter zum Namen.
 - **SSL-Fehler ignorieren:** Das Zertifikat wird nicht geprüft, z. B. bei selbstsignierten oder abgelaufenen Zertifikaten. Die Verbindung bleibt verschlüsselt, ist aber nicht mehr gegen Mithörer abgesichert. Nur im vertrauenswürdigen internen Netz nutzen.
 
 Gut zu wissen:
@@ -144,7 +144,7 @@ So funktioniert es:
 - Ist ein Kanal kurz nicht verbunden, versucht das Gateway die Zustellung etwa eine Stunde lang erneut.
 - Darf die Person den Agenten nicht mehr nutzen oder wird er deaktiviert, stoppt die Erinnerung automatisch.
 - Pro Agent abschaltbar unter *Agenten › Verhalten*. Unter **Erinnerungen** im Dashboard sieht man alle Erinnerungen und kann sie pausieren, sofort auslösen oder löschen. Jede Auslösung erscheint im *Protokoll*.
-- **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich Zorma den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
+- **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich AgentHelper den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
 
 ### E-Mail-Versand der Agenten
 
@@ -196,13 +196,13 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - **Fußzeile:** An jede Mail wird ein Hinweis angehängt, dass ein KI-Assistent sie verschickt hat (`{name}` steht für den Agentennamen). Sie lässt sich ändern, sollte aber nicht entfernt werden (Transparenz nach EU-KI-Verordnung, Art. 50).
 - **Erinnerungen und geplante Aufgaben:** Hier fragt niemand zurück. Der Agent verschickt nur, wenn der Text der Erinnerung ausdrücklich eine Mail verlangt, und nur an die dort genannten Empfänger oder an die Adresse der Person. Limits und Domain-Liste gelten auch hier.
 - **Antwortadresse:** Ist die Domain-Liste gesetzt, muss auch eine `reply_to`-Adresse dazu passen.
-- **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *übergeben* (an den Mail-Dienst), *Fehler* (Übergabe fehlgeschlagen) und *blockiert* (von Zorma abgelehnt, z. B. wegen Limit oder Domain).
+- **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *übergeben* (an den Mail-Dienst), *Fehler* (Übergabe fehlgeschlagen) und *blockiert* (von AgentHelper abgelehnt, z. B. wegen Limit oder Domain).
 
 „Übergeben“ heißt: Postfix hat die Mail angenommen, nicht, dass sie beim Empfänger angekommen ist. Bei Zustellproblemen (Server des Empfängers nicht erreichbar, abgelehnt) versucht Postfix es bis zu zwei Tage lang erneut. Den Verlauf zeigt `./setup.sh logs mail`.
 
 **Hinweise zum Betrieb:**
 - **Port 25 niemals veröffentlichen**, auch nicht per `docker-compose.override.yml`. Der Dienst ist ein reiner Postausgang und gehört nicht ins Internet.
-- **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer liest Zorma nicht. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
+- **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer liest AgentHelper nicht. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
 - Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
 - Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
 

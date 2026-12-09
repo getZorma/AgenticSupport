@@ -42,7 +42,7 @@ function pickTool(tools: Tool[], text: string): { name: string; arguments: strin
   // „Schick eine Mail an test@example.com …“ → Mail an die erste Adresse im Text (sonst test@example.com)
   if (tools.some(isEmailTool)) {
     const to = text.match(/[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+/)?.[0] ?? "test@example.com";
-    return { name: "email_send", arguments: JSON.stringify({ to: [to], subject: "Test von Zorma", body: text }) };
+    return { name: "email_send", arguments: JSON.stringify({ to: [to], subject: "Test von AgentHelper", body: text }) };
   }
   const tool =
     tools.find((t) => t.function.name === "search_knowledge") ??

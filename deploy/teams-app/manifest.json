@@ -9,10 +9,10 @@
     "privacyUrl": "https://{{DOMAIN}}/datenschutz",
     "termsOfUseUrl": "https://{{DOMAIN}}/nutzungsbedingungen"
   },
-  "name": { "short": "Zorma", "full": "Zorma – KI-Agenten" },
+  "name": { "short": "AgentHelper", "full": "AgentHelper by Zorma – KI-Agenten" },
   "description": {
     "short": "KI-Agenten mit Zugriff auf das Unternehmenswissen",
-    "full": "Zorma beantwortet Fragen auf Basis der zentralen Wissensdatenbank. Befehle: /agents, /ask <agent> <frage>, /agent <name>, /link <code>."
+    "full": "AgentHelper beantwortet Fragen auf Basis der zentralen Wissensdatenbank. Befehle: /agents, /ask <agent> <frage>, /agent <name>, /link <code>."
   },
   "icons": { "color": "color.png", "outline": "outline.png" },
   "accentColor": "#2563EB",

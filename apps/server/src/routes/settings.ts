@@ -225,7 +225,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     ]);
     return c.body(new Uint8Array(zip), 200, {
       "content-type": "application/zip",
-      "content-disposition": 'attachment; filename="zorma-teams-app.zip"',
+      "content-disposition": 'attachment; filename="agenthelper-teams-app.zip"',
     });
   });
 

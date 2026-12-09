@@ -132,7 +132,7 @@ await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
     throw err;
   }
 });
-console.log("Zorma-Gateway gestartet");
+console.log("AgentHelper-Gateway gestartet");
 
 const shutdown = async () => {
   await boss.stop({ graceful: true, timeout: 15_000 });

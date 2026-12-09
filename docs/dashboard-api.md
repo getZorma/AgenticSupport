@@ -180,7 +180,7 @@ MailStatus = { smtp: string /* Host:Port aus SMTP_URL, z. B. "mail:25" */, hostn
 EmailLog = {
   id: string; createdAt: string;
   direction: "outbound" | "inbound";
-  status: "queued" | "failed" | "blocked";   // queued = an Postfix übergeben, failed = Übergabe fehlgeschlagen, blocked = von Zorma abgelehnt (Limit, Domain)
+  status: "queued" | "failed" | "blocked";   // queued = an Postfix übergeben, failed = Übergabe fehlgeschlagen, blocked = von AgentHelper abgelehnt (Limit, Domain)
   error: string | null;
   agentId: string | null; agentName: string | null;
   userId: string | null; userName: string | null;   // wer den Versand ausgelöst hat; null z. B. bei Test-Mail ohne Nutzerbezug

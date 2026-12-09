@@ -1,4 +1,4 @@
-# Zorma – kompletter Stack für den On-Premise-Betrieb.
+# AgentHelper by Zorma – kompletter Stack für den On-Premise-Betrieb.
 # Wird von setup.sh geschrieben und bei jedem Update ersetzt – NICHT bearbeiten.
 # Eigene Anpassungen (z. B. Reverse Proxy, Ressourcenlimits) in docker-compose.override.yml.
 # Eingerichtet wird alles im Dashboard; die .env enthält nur automatisch erzeugte Startwerte.

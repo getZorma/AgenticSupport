@@ -82,7 +82,7 @@ export function createSmtpMailer(url: string): Mailer {
         subject: mail.subject,
         text: mail.text,
         envelope: { from: mail.from.address, to: [...mail.to, ...mail.cc] },
-        headers: { "Auto-Submitted": "auto-generated", "X-Mailer": "Zorma" },
+        headers: { "Auto-Submitted": "auto-generated", "X-Mailer": "AgentHelper by Zorma" },
       });
       return { messageId: info.messageId };
     },

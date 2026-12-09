@@ -91,7 +91,7 @@ Dazu kommen die Agent-SDKs der Modellanbieter selbst. Diese werden zunehmend als
 - **Gedächtnis und Selbstverbesserung** (Hermes-Skills, Rakazo-Memory) sowie **Routinen und Trigger** (Cron, Webhook, E-Mail) gehören inzwischen zum Grundumfang.
 - **Konsolidierung:** AutoGen ist archiviert und in das Microsoft Agent Framework übergegangen, Flowise ist archiviert. Bei der Wahl eines Unterbaus sind Governance und Wartung wichtig.
 
-## Einordnung für zorma-agents
+## Einordnung für AgentHelper
 
 | Wenn das Ziel ist … | naheliegende Basis bzw. Vorbild |
 |---|---|
@@ -99,4 +99,4 @@ Dazu kommen die Agent-SDKs der Modellanbieter selbst. Diese werden zunehmend als
 | Agenten in Geschäftsprozesse einbetten | n8n (Lizenz beachten) oder Activepieces (MIT-Kern) |
 | eigene Agent-Logik programmieren | TS: Mastra oder OpenAI Agents JS. Python: LangGraph oder Pydantic AI |
 
-Offene Punkte zur Vertiefung: Zielgruppe und Einsatzfall von zorma-agents, Sprache bzw. Stack, Lizenzanforderungen (eigenes SaaS?) und Sandbox-Bedarf.
+Offene Punkte zur Vertiefung: Zielgruppe und Einsatzfall von AgentHelper, Sprache bzw. Stack, Lizenzanforderungen (eigenes SaaS?) und Sandbox-Bedarf.

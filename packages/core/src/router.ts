@@ -15,7 +15,7 @@ export type ParsedCommand =
   | { kind: "message"; text: string; slug?: string };
 
 /**
- * Erkennt Befehle. Telegram hängt in Gruppen den Botnamen an (/link@ZormaBot), das wird entfernt.
+ * Erkennt Befehle. Telegram hängt in Gruppen den Botnamen an (/link@AgentHelperBot), das wird entfernt.
  * "@slug Frage" wählt einen Agenten explizit aus.
  */
 export function parseCommand(raw: string): ParsedCommand {

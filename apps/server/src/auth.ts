@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Next } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
-import { sha256, type Sql } from "@zorma/core";
+import { m365Configured, sha256, type SettingsStore, type Sql } from "@zorma/core";
 
 export const SESSION_COOKIE = "zorma_session";
 const SESSION_DAYS = 14;
@@ -16,9 +16,17 @@ export async function setupRequired(sql: Sql): Promise<boolean> {
   return !row;
 }
 
-export async function createSession(c: Context, sql: Sql, userId: string): Promise<void> {
+export type LoginMethod = "password" | "m365";
+
+/** Ist die Anmeldung mit Microsoft gerade erlaubt (eingeschaltet und vollständig eingerichtet)? */
+export const m365LoginActive = (store: SettingsStore): boolean => {
+  const m = store.get().m365;
+  return m.loginEnabled && m365Configured(m);
+};
+
+export async function createSession(c: Context, sql: Sql, userId: string, method: LoginMethod = "password"): Promise<void> {
   const token = randomBytes(32).toString("base64url");
-  await sql`insert into sessions (token_hash, user_id, expires_at) values (${sha256(token)}, ${userId}, now() + ${`${SESSION_DAYS} days`}::interval)`;
+  await sql`insert into sessions (token_hash, user_id, expires_at, method) values (${sha256(token)}, ${userId}, now() + ${`${SESSION_DAYS} days`}::interval, ${method})`;
   await sql`update users set last_login_at = now() where id = ${userId}`;
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
@@ -35,13 +43,19 @@ export async function destroySession(c: Context, sql: Sql): Promise<void> {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
 }
 
-export async function sessionUser(c: Context, sql: Sql): Promise<Me | null> {
+/**
+ * Angemeldeter Admin laut Sitzungs-Cookie. Passwort-Sitzungen verlangen ein gesetztes Passwort,
+ * Microsoft-Sitzungen eine eingeschaltete Microsoft-Anmeldung.
+ */
+export async function sessionUser(c: Context, sql: Sql, store: SettingsStore): Promise<Me | null> {
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return null;
-  const [row] = await sql<(Me & { lastSeenAt: Date })[]>`
-    select u.id, u.display_name, u.email, s.last_seen_at from sessions s join users u on u.id = s.user_id
-    where s.token_hash = ${sha256(token)} and s.expires_at > now() and u.role = 'admin' and u.password_hash is not null`;
+  const [row] = await sql<(Me & { lastSeenAt: Date; method: LoginMethod })[]>`
+    select u.id, u.display_name, u.email, s.last_seen_at, s.method from sessions s join users u on u.id = s.user_id
+    where s.token_hash = ${sha256(token)} and s.expires_at > now() and u.role = 'admin'
+      and (u.password_hash is not null or s.method = 'm365')`;
   if (!row) return null;
+  if (row.method === "m365" && !m365LoginActive(store)) return null;
   // Gleitendes Ablaufdatum, höchstens einmal pro Stunde schreiben
   if (Date.now() - row.lastSeenAt.getTime() > 3600_000) {
     await sql`update sessions set last_seen_at = now(), expires_at = now() + ${`${SESSION_DAYS} days`}::interval where token_hash = ${sha256(token)}`;
@@ -49,7 +63,7 @@ export async function sessionUser(c: Context, sql: Sql): Promise<Me | null> {
   return { id: row.id, displayName: row.displayName, email: row.email };
 }
 
-const isHttps = (c: Context) => c.req.header("x-forwarded-proto") === "https" || new URL(c.req.url).protocol === "https:";
+export const isHttps = (c: Context) => c.req.header("x-forwarded-proto") === "https" || new URL(c.req.url).protocol === "https:";
 
 function bearerMatches(c: Context, token: string | undefined): boolean {
   if (!token) return false;
@@ -69,13 +83,13 @@ export function bearer(token: string) {
  * Admin-API: Dashboard-Sitzung (Cookie) oder – für Skripte – Bearer-Token.
  * CSRF-Schutz bei Cookie-Anmeldung: SameSite=Strict, Origin-Prüfung und nur JSON/Multipart für schreibende Requests.
  */
-export function requireAdmin(sql: Sql, adminToken: string | undefined) {
+export function requireAdmin(sql: Sql, store: SettingsStore, adminToken: string | undefined) {
   return async (c: Context<AuthVars>, next: Next) => {
     if (bearerMatches(c, adminToken)) {
       c.set("me", null);
       return next();
     }
-    const me = await sessionUser(c, sql);
+    const me = await sessionUser(c, sql, store);
     if (!me) throw new HTTPException(401, { message: "Bitte anmelden" });
     if (!["GET", "HEAD"].includes(c.req.method)) {
       const type = c.req.header("content-type") ?? "";

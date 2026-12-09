@@ -1,4 +1,4 @@
-# zorma-agents – Architekturkonzept (Entwurf v0.2)
+# AgentHelper by Zorma – Architekturkonzept (Entwurf v0.2)
 
 Stand: 07.12.2026. Baut auf [recherche-agent-frameworks.md](./recherche-agent-frameworks.md) auf.
 
@@ -9,7 +9,7 @@ Stand: 07.12.2026. Baut auf [recherche-agent-frameworks.md](./recherche-agent-fr
 | Betriebsmodell | SaaS-Produkt, aber **eine eigene Instanz pro Kunde** | Keine Mandantentrennung in der Datenbank nötig. Eine Instanz entspricht einer Organisation |
 | Hosting | **On-Premise beim Kunden** | Alles läuft offline-fähig im Kundennetz. Keine Abhängigkeit von Cloud-Diensten des Herstellers |
 | KI | Der Kunde stellt eine **OpenAI-kompatible API** mit mehreren Modellen bereit (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI) | Nur `/v1/chat/completions` und `/v1/embeddings` werden genutzt. Modelle sind pro Agent wählbar |
-| Teams | Der Kunde registriert die App selbst (Entra-App plus Azure-Bot-Ressource) | Zorma liefert eine Anleitung und ein App-Manifest-Template |
+| Teams | Der Kunde registriert die App selbst (Entra-App plus Azure-Bot-Ressource) | AgentHelper liefert eine Anleitung und ein App-Manifest-Template |
 | Wissensquellen | Upload und **Wiki.js** (weitere folgen) | Indexierung in Postgres mit **pgvector** |
 | Auslieferung | **Fertiger Docker-Compose-Stack mit Bind Mounts** | Alle Daten liegen unter `./data/…` auf dem Host. Backup bedeutet: Verzeichnis sichern plus `pg_dump` |
 
@@ -25,7 +25,7 @@ Teams ist damit der einzige Kanal, der eine Freigabe in der Firewall des Kunden 
 
 ## 1. Zielbild
 
-Anders als Rakazo, OpenClaw oder Hermes (ein Bot mit eigenem Gedächtnis pro Person) setzt zorma-agents auf einen **zentralen Kern**:
+Anders als Rakazo, OpenClaw oder Hermes (ein Bot mit eigenem Gedächtnis pro Person) setzt AgentHelper auf einen **zentralen Kern**:
 
 - **Eine zentrale Wissensdatenbank** für die ganze Organisation, mit Zugriffsrechten.
 - **Agenten als Konfigurationen** im Kern, also Rolle, Modell, Tools und Wissensbereiche. Sie besitzen keine eigenen Datensilos.
@@ -41,7 +41,7 @@ Anders als Rakazo, OpenClaw oder Hermes (ein Bot mit eigenem Gedächtnis pro Per
       └────────────┴─────┬──────┴────────────┘
                          ▼
  ┌─────────────────────────────────────────────────────────────┐
- │                        ZORMA CORE                           │
+ │                     AGENTHELPER CORE                        │
  │  Identity & Rechte │ Router │ Agent-Registry │ Agent-Runtime │
  │  Wissensdatenbank (RAG) │ Gedächtnis │ Tools/MCP │ Routinen  │
  │  Model-Gateway │ Audit & Observability │ Admin-API          │
@@ -54,7 +54,7 @@ Anders als Rakazo, OpenClaw oder Hermes (ein Bot mit eigenem Gedächtnis pro Per
 
 ### 2.1 Identity & Rechte
 - Der Kern verwaltet Organisationen, Nutzer, Teams bzw. Gruppen und Rollen (Admin, Wissensredakteur, Nutzer).
-- **Identity-Linking:** Eine Person hat genau einen Zorma-User. Daran hängen ihre Kanal-Identitäten: die Entra-ID bzw. AAD-Object-ID aus Teams, die Discord-User-ID und die Telegram-User-ID. Die Verknüpfung erfolgt über einen Einmal-Code oder Login-Link (`/link`) oder automatisch per SSO bei Teams.
+- **Identity-Linking:** Eine Person hat genau einen AgentHelper-User. Daran hängen ihre Kanal-Identitäten: die Entra-ID bzw. AAD-Object-ID aus Teams, die Discord-User-ID und die Telegram-User-ID. Die Verknüpfung erfolgt über einen Einmal-Code oder Login-Link (`/link`) oder automatisch per SSO bei Teams.
 - Unbekannte Kanal-Nutzer bekommen entweder nur globale, öffentliche Agenten oder werden abgewiesen. Das ist pro Kanal konfigurierbar.
 
 ### 2.2 Wissensdatenbank (zentral)
@@ -149,7 +149,7 @@ Ausgehend unterstützen die Adapter Text bzw. Markdown, Streaming oder Zwischens
 | **Discord** | `discord.js` | Gateway-WebSocket (dauerhaft laufender Prozess) | Slash-Commands, Threads pro Anfrage, Buttons. *Message-Content-Intent* nötig, wenn ohne Erwähnung gelesen werden soll |
 | **Telegram** | `grammY` | Long Polling (Standard), Webhook optional | Gruppen haben Privacy-Mode (der Bot sieht nur Commands und Erwähnungen), Inline-Keyboards für Bestätigungen |
 
-Pro Kanal gilt **ein Bot pro Plattform, der viele Agenten bedient**, unterschieden per Erwähnung, Command oder Kanalbindung. Optional bekommen besonders wichtige globale Agenten einen eigenen Bot-Account, z. B. einen eigenen Telegram-Bot „Zorma IT“.
+Pro Kanal gilt **ein Bot pro Plattform, der viele Agenten bedient**, unterschieden per Erwähnung, Command oder Kanalbindung. Optional bekommen besonders wichtige globale Agenten einen eigenen Bot-Account, z. B. einen eigenen Telegram-Bot „AgentHelper IT“.
 
 ### Menschliches Gesprächsgefühl (kanalübergreifend)
 
@@ -201,7 +201,7 @@ Bei **Wiki.js** wird per GraphQL-API (API-Key) synchronisiert. Neue und geänder
 | `gateway` | Telegram, Discord und Teams in einem Prozess. Welche Kanäle laufen, wird im Dashboard festgelegt | – |
 | `mail` | Postfix für ausgehende E-Mails der Agenten (eigenes Image aus `deploy/mail`, Tag `<Version>-mail`) | `./data/mail` |
 
-**E-Mail-Versand.** Ein Agent kann eine eigene Absenderadresse (`agents.email`, eindeutig) bekommen. Dann erhält er das eingebaute Tool `email_send`, das wie die Erinnerungs-Tools in der Tool-Schleife der Runtime behandelt wird. Server und Worker übergeben die Mail per SMTP (`SMTP_URL`, Standard `smtp://mail:25`) an den Dienst `mail`. Postfix stellt direkt an die Mailserver der Empfänger zu, optional über einen Relayhost. Er nimmt nur Verbindungen aus dem Docker-Netz an und veröffentlicht keinen Port. Seine Konfiguration entsteht beim Start vollständig aus Umgebungsvariablen, denn der Installer liefert keine weiteren Dateien mit. Jeder Versuch wird in `emails` protokolliert, auch von Zorma blockierte. Gegen Missbrauch (Prompt-Injection, Datenabfluss) gibt es Limits pro Agent, eine optionale Allowlist für Empfänger-Domains, höchstens 5 Mails pro Anfrage und eine KI-Fußzeile.
+**E-Mail-Versand.** Ein Agent kann eine eigene Absenderadresse (`agents.email`, eindeutig) bekommen. Dann erhält er das eingebaute Tool `email_send`, das wie die Erinnerungs-Tools in der Tool-Schleife der Runtime behandelt wird. Server und Worker übergeben die Mail per SMTP (`SMTP_URL`, Standard `smtp://mail:25`) an den Dienst `mail`. Postfix stellt direkt an die Mailserver der Empfänger zu, optional über einen Relayhost. Er nimmt nur Verbindungen aus dem Docker-Netz an und veröffentlicht keinen Port. Seine Konfiguration entsteht beim Start vollständig aus Umgebungsvariablen, denn der Installer liefert keine weiteren Dateien mit. Jeder Versuch wird in `emails` protokolliert, auch von AgentHelper blockierte. Gegen Missbrauch (Prompt-Injection, Datenabfluss) gibt es Limits pro Agent, eine optionale Allowlist für Empfänger-Domains, höchstens 5 Mails pro Anfrage und eine KI-Fußzeile.
 
 - **Zustellbarkeit:** SPF mit der öffentlichen IP des Servers, PTR auf den Mail-Hostnamen und ein passender A-Record. Envelope-From und Header-From sind dieselbe Adresse, damit besteht DMARC über SPF. Sperrt der Hoster ausgehenden Port 25, bleibt der Relayhost.
 - **Ausblick eingehende Mails:** `agents.email` ordnet eine Mail genau einem Agenten zu. Die Tabelle `emails` kennt `direction` und `message_id`, `in_reply_to` und Threads kommen später per Migration. Postfix würde dann für eigene Domains annehmen und an einen neuen Kanal `email` im Gateway weiterreichen. Das Tool-Schema `email_*` ist dafür vorbereitet (`email_reply`, `email_list`).
@@ -235,7 +235,7 @@ deploy/
 
 ## 6. Abgrenzung zu bestehenden Lösungen
 
-| | Rakazo / OpenClaw / Hermes | n8n | **zorma-agents** |
+| | Rakazo / OpenClaw / Hermes | n8n | **AgentHelper** |
 |---|---|---|---|
 | Wissen | pro Bot bzw. Person | pro Workflow | **zentral, mit Rechten** |
 | Agenten | ein Bot = eigene Welt | Knoten im Workflow | **Konfigurationen auf gemeinsamem Kern** |

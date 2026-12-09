@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Zorma – Installation, Update und Backup einer Kundeninstanz
+#  AgentHelper by Zorma – Installation, Update und Backup einer Kundeninstanz
 #
 #  Diese eine Datei genügt. Sie in einen leeren Ordner legen (z. B. /opt/zorma) und ausführen:
 #
@@ -69,7 +69,7 @@ if [[ $EMBEDDED == 1 ]]; then
   cd "$script_dir"
 else
   cd "$script_dir/.."
-  [[ -f Dockerfile && -f docker-compose.yml ]] || die "Kein Zorma-Quellcode gefunden. Für Kunden-Installationen den Release-Installer verwenden."
+  [[ -f Dockerfile && -f docker-compose.yml ]] || die "Kein AgentHelper-Quellcode gefunden. Für Kunden-Installationen den Release-Installer verwenden."
 fi
 dir=$(pwd)
 
@@ -158,7 +158,7 @@ write_env() {
   umask 077
   cat > .env << EOF
 # =====================================================================
-# Zorma – Startwerte dieser Instanz. Von setup.sh erzeugt, NICHT bearbeiten.
+# AgentHelper by Zorma – Startwerte dieser Instanz. Von setup.sh erzeugt, NICHT bearbeiten.
 # KI-Endpunkt, Kanäle und alle Einstellungen werden im Dashboard gepflegt.
 # Diese Datei gehört ins Backup: ohne SECRET_KEY sind gespeicherte
 # API-Keys und Bot-Tokens nicht mehr lesbar.
@@ -326,7 +326,7 @@ backup() {
 
 restore() {
   [[ -n $restore_from && -f $restore_from/zorma.dump ]] || die "Backup-Ordner mit zorma.dump angeben: ./setup.sh restore backups/<zeitstempel>"
-  service_running postgres || die "Zorma läuft nicht. Erst ./setup.sh ausführen, dann das Backup zurückspielen."
+  service_running postgres || die "AgentHelper läuft nicht. Erst ./setup.sh ausführen, dann das Backup zurückspielen."
   read -r -p "Aktuelle Daten werden durch das Backup ersetzt. Fortfahren? [j/N] " answer
   [[ $answer == [jJyY]* ]] || die "Abgebrochen."
   say "Sicherung des aktuellen Stands …"
@@ -398,7 +398,7 @@ install() {
   url=$(dashboard_url)
   code=$(compose logs server 2> /dev/null | grep -oE 'Einrichtungs-Code: [A-Z0-9]+' | tail -1 | awk '{print $2}' || true)
   echo
-  if [[ $first == 1 ]]; then echo "  Zorma ${ZORMA_VERSION} ist installiert."; else echo "  Zorma ${ZORMA_VERSION} läuft."; fi
+  if [[ $first == 1 ]]; then echo "  AgentHelper ${ZORMA_VERSION} ist installiert."; else echo "  AgentHelper ${ZORMA_VERSION} läuft."; fi
   if [[ -n $code ]]; then
     echo "  Ersteinrichtung im Browser öffnen:"
     echo
@@ -443,10 +443,10 @@ self_update() {
   trap 'rm -f "$tmp"' EXIT
   say "Suche nach einer neuen Version …"
   curl -fsSL "$ZORMA_RELEASE_URL/setup.sh" -o "$tmp" || die "Download fehlgeschlagen: $ZORMA_RELEASE_URL/setup.sh"
-  bash -n "$tmp" && grep -q '^EMBEDDED=1' "$tmp" || die "Die heruntergeladene Datei ist kein gültiger Zorma-Installer."
+  bash -n "$tmp" && grep -q '^EMBEDDED=1' "$tmp" || die "Die heruntergeladene Datei ist kein gültiger AgentHelper-Installer."
   latest=$(grep -m1 -E '^ZORMA_VERSION=' "$tmp" | cut -d'"' -f2)
   if [[ $latest == "$ZORMA_VERSION" ]]; then
-    say "Zorma $ZORMA_VERSION ist bereits die neueste Version."
+    say "AgentHelper $ZORMA_VERSION ist bereits die neueste Version."
     install
     return
   fi
@@ -459,7 +459,7 @@ self_update() {
 case $cmd in
   install) install ;;
   update) check_docker; self_update ;;
-  backup) check_docker; service_running postgres || die "Zorma läuft nicht."; backup ;;
+  backup) check_docker; service_running postgres || die "AgentHelper läuft nicht."; backup ;;
   restore) check_docker; restore ;;
   status) check_docker; compose ps; echo; echo "Dashboard: $(dashboard_url)" ;;
   logs) check_docker; compose logs -f --tail 100 ${logs_service:+"$logs_service"} ;;

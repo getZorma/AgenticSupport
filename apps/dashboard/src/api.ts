@@ -57,7 +57,7 @@ export const errorMessage = (err: unknown) => (err instanceof Error ? err.messag
 // ---- Typen -------------------------------------------------------------------
 
 export type Me = { id: string; displayName: string; email: string };
-export type AuthState = { setupRequired: boolean; user: Me | null };
+export type AuthState = { setupRequired: boolean; user: Me | null; m365Login: boolean };
 
 export type ChannelName = "telegram" | "discord" | "teams";
 export type ChannelState = "off" | "starting" | "running" | "error";
@@ -131,11 +131,42 @@ export type LlmTestResult = {
 
 export type TelegramConfig = { enabled: boolean; botToken: string };
 export type DiscordConfig = { enabled: boolean; botToken: string };
-export type TeamsConfig = { enabled: boolean; clientId: string; clientSecret: string; tenantId: string; socketMode: boolean; publicUrl: string };
+// Zugangsdaten kommen aus Einstellungen › Microsoft 365
+export type TeamsConfig = { enabled: boolean; socketMode: boolean; publicUrl: string };
 export type Channels = {
   telegram: TelegramConfig & { status: ChannelStatus };
   discord: DiscordConfig & { status: ChannelStatus };
-  teams: TeamsConfig & { status: ChannelStatus };
+  teams: TeamsConfig & { status: ChannelStatus; m365: { configured: boolean; clientId: string } };
+};
+
+export type M365Input = {
+  tenantId: string;
+  clientId: string;
+  clientSecret: string; // maskiert
+  loginEnabled: boolean;
+  dashboardUrl: string; // leer = Adresse der Anfrage
+};
+export type M365Settings = M365Input & {
+  redirectUri: string;
+  configured: boolean;
+  loginActive: boolean;
+  teamsEnabled: boolean;
+  linkedAdmins: number;
+};
+export type M365Check = { ok: boolean; error?: string };
+export type M365TestResult = {
+  credentials: M365Check & { appName?: string };
+  applicationPermissions: string[];
+  botFramework: M365Check;
+};
+export type M365LoginTest = {
+  ok: boolean;
+  error?: string;
+  name?: string | null;
+  emails?: string[];
+  delegatedPermissions?: string[];
+  graphMe?: M365Check & { userPrincipalName?: string; mail?: string | null };
+  matchedAccount?: { displayName: string; email: string | null } | null;
 };
 
 export type Conversation = {
@@ -154,6 +185,7 @@ export type User = {
   email: string | null;
   role: "admin" | "user";
   hasPassword: boolean;
+  m365Linked: boolean;
   defaultAgentId: string | null;
   identities: { channel: string; externalId: string }[];
   groups: { id: string; name: string }[];

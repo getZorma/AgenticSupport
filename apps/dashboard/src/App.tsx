@@ -41,7 +41,7 @@ export function App() {
       </Centered>
     );
   if (auth.data.setupRequired) return <SetupPage />;
-  if (!auth.data.user) return <LoginPage />;
+  if (!auth.data.user) return <LoginPage m365Login={auth.data.m365Login} />;
   return <Shell user={auth.data.user.displayName} />;
 }
 
@@ -75,10 +75,10 @@ function Shell({ user }: { user: string }) {
     <div className="flex min-h-full">
       <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-border bg-surface px-3 py-5">
         <div className="mb-6 flex items-center gap-2 px-3">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-accent text-sm font-bold text-accent-foreground">Z</div>
+          <div className="flex size-8 items-center justify-center rounded-lg bg-accent text-sm font-bold text-accent-foreground">A</div>
           <div className="leading-tight">
-            <div className="font-semibold text-foreground">Zorma</div>
-            <div className="text-xs text-muted">Verwaltung</div>
+            <div className="font-semibold text-foreground">AgentHelper</div>
+            <div className="text-xs text-muted">by Zorma · Verwaltung</div>
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-0.5">

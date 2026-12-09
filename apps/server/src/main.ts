@@ -34,7 +34,7 @@ const app = createApp({
 });
 
 const server = serve({ fetch: app.fetch, port: env.PORT, hostname: "0.0.0.0" }, (info) =>
-  console.log(`Zorma-Server lauscht auf Port ${info.port}${existsSync(dashboardDir) ? " (mit Dashboard)" : ""}`),
+  console.log(`AgentHelper-Server lauscht auf Port ${info.port}${existsSync(dashboardDir) ? " (mit Dashboard)" : ""}`),
 );
 
 const shutdown = async () => {

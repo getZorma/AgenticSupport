@@ -49,7 +49,7 @@ export type McpProbeResult = {
   tools: McpToolInfo[];
 };
 
-const CLIENT_INFO = { name: "zorma-agents", version: "0.1.0" };
+const CLIENT_INFO = { name: "agenthelper", version: "0.1.0" };
 const CONNECT_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 60_000;
 /** Längere Tool-Ergebnisse werden gekürzt, damit sie das Kontextfenster nicht sprengen. */
@@ -171,9 +171,9 @@ export function describeMcpError(err: unknown): string {
   if (err instanceof McpError) return `MCP-Fehler: ${err.message}`;
   const cause = (err as { cause?: { code?: string } })?.cause;
   if (cause?.code === "ECONNREFUSED" || cause?.code === "ENOTFOUND" || cause?.code === "EAI_AGAIN") {
-    return "Der Server ist nicht erreichbar. Stimmt die URL, und kann der Zorma-Server sie erreichen?";
+    return "Der Server ist nicht erreichbar. Stimmt die URL, und kann der AgentHelper-Server sie erreichen?";
   }
-  if (err instanceof Error && /fetch failed/i.test(err.message)) return "Der Server ist nicht erreichbar. Stimmt die URL, und kann der Zorma-Server sie erreichen?";
+  if (err instanceof Error && /fetch failed/i.test(err.message)) return "Der Server ist nicht erreichbar. Stimmt die URL, und kann der AgentHelper-Server sie erreichen?";
   return err instanceof Error ? err.message : String(err);
 }
 

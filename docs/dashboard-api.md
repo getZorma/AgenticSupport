@@ -13,10 +13,12 @@ Schreibende Requests mit Cookie brauchen `content-type: application/json` (bzw. 
 
 | Methode & Pfad | Body | Antwort |
 |---|---|---|
-| `GET /auth/state` | – | `{ setupRequired: boolean, user: Me \| null }` |
+| `GET /auth/state` | – | `{ setupRequired: boolean, user: Me \| null, m365Login: boolean }` (`m365Login`: Anmeldung mit Microsoft eingeschaltet und eingerichtet) |
 | `POST /auth/setup` | `{ setupCode, displayName, email, password }` (Passwort ≥ 10 Zeichen) | `Me` + Cookie. Nur solange `setupRequired`. |
 | `POST /auth/login` | `{ email, password }` | `Me` + Cookie, sonst 401 |
 | `POST /auth/logout` | – | 204 |
+| `GET /auth/m365/start` | Query `mode=test` (nur mit Session) | 302 zu Microsoft. Setzt das kurzlebige Cookie `zorma_m365_flow` (state, nonce, PKCE-Verifier; verschlüsselt, SameSite=Lax). |
+| `GET /auth/m365/callback` | Rücksprung von Microsoft (`code`, `state`) | HTML-Weiterleitung: Login → `/` mit Session-Cookie, Fehler → `/?loginError=…`, Test → `/einstellungen?m365test=<id>` bzw. `?m365test=error&message=…` |
 
 `Me = { id, displayName, email }`
 
@@ -65,6 +67,16 @@ MailSettings = {
 | `PUT /settings/chat` | wie `settings.chat` | `{ settings }` |
 | `PUT /settings/assist` | `{ model: string }` | `{ settings }` |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
+| `GET /settings/m365` | – | `M365` (siehe unten) |
+| `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |
+| `POST /settings/m365/test` | `{ tenantId, clientId, clientSecret }` (Secret darf Maske sein) | `{ credentials: { ok, error?, appName? }, applicationPermissions: string[], botFramework: { ok, error? } }` |
+| `GET /settings/m365/login-test/:id` | – | Ergebnis einer Test-Anmeldung, einmal abrufbar: `{ ok, error?, name?, emails?, delegatedPermissions?, graphMe?: { ok, error?, userPrincipalName?, mail? }, matchedAccount?: { displayName, email } \| null }` |
+
+```ts
+M365 = { tenantId: string; clientId: string; clientSecret: string /*maskiert*/; loginEnabled: boolean;
+         dashboardUrl: string /* leer = Adresse der Anfrage */; redirectUri: string; configured: boolean;
+         loginActive: boolean; teamsEnabled: boolean; linkedAdmins: number }
+```
 
 ## Kanäle
 
@@ -73,12 +85,14 @@ MailSettings = {
 {
   telegram: { enabled: boolean; botToken: string /*maskiert*/; status: ChannelStatus },
   discord:  { enabled: boolean; botToken: string; status: ChannelStatus },
-  teams:    { enabled: boolean; clientId: string; clientSecret: string; tenantId: string; socketMode: boolean;
-              publicUrl: string /* z. B. https://bot.firma.de – für Anzeige des Messaging-Endpunkts */; status: ChannelStatus }
+  teams:    { enabled: boolean; socketMode: boolean;
+              publicUrl: string /* z. B. https://bot.firma.de – für Anzeige des Messaging-Endpunkts */; status: ChannelStatus;
+              m365: { configured: boolean; clientId: string } /* Zugangsdaten aus /settings/m365 */ }
 }
 ```
 - `PUT /channels/:channel` (telegram|discord|teams) – Body wie oben ohne `status` → aktualisierte `/channels`-Antwort. Der Gateway-Dienst verbindet sich innerhalb weniger Sekunden neu; Status über `GET /channels` pollen.
-- `GET /channels/teams/app-package` → ZIP-Download (`manifest.json`, Icons), fertig ausgefüllt mit clientId.
+- `PUT /channels/teams` mit `enabled: true` ergibt 400, solange Microsoft 365 nicht eingerichtet ist.
+- `GET /channels/teams/app-package` → ZIP-Download (`manifest.json`, Icons), fertig ausgefüllt mit der clientId aus Microsoft 365.
 
 ## Unterhaltungen & Kanalbindungen
 
@@ -88,12 +102,13 @@ MailSettings = {
 
 ## Nutzer & Gruppen
 
-- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, defaultAgentId, identities: {channel, externalId}[], groups: {id, name}[], createdAt }[]`
+- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId}[], groups: {id, name}[], createdAt }[]`
 - `POST /users` `{ displayName, email?, role? }` → User
 - `PATCH /users/:id` `{ displayName?, email?, role?, password? /* setzt Dashboard-Passwort */ }` → User
 - `DELETE /users/:id` → 204 (eigener Account: 400)
 - `POST /users/:id/link-codes` → `{ code, expiresAt }` (8 Zeichen, 7 Tage gültig; der Nutzer schickt ihn dem Bot)
 - `DELETE /users/:id/identities/:channel` → 204 (Verknüpfung lösen)
+- `DELETE /users/:id/m365` → 204 (Microsoft-Verknüpfung lösen und Microsoft-Sitzungen beenden; wird bei der nächsten Anmeldung über die E-Mail neu gesetzt)
 - `GET /groups` → `{ id, slug, name, members: number }[]`
 - `POST /groups` `{ slug, name }`, `PATCH /groups/:id` `{ name }`, `DELETE /groups/:id`
 - `GET /groups/:id/members` → `{ id, displayName, email }[]`
@@ -180,7 +195,7 @@ MailStatus = { smtp: string /* Host:Port aus SMTP_URL, z. B. "mail:25" */, hostn
 EmailLog = {
   id: string; createdAt: string;
   direction: "outbound" | "inbound";
-  status: "queued" | "failed" | "blocked";   // queued = an Postfix übergeben, failed = Übergabe fehlgeschlagen, blocked = von Zorma abgelehnt (Limit, Domain)
+  status: "queued" | "failed" | "blocked";   // queued = an Postfix übergeben, failed = Übergabe fehlgeschlagen, blocked = von AgentHelper abgelehnt (Limit, Domain)
   error: string | null;
   agentId: string | null; agentName: string | null;
   userId: string | null; userName: string | null;   // wer den Versand ausgelöst hat; null z. B. bei Test-Mail ohne Nutzerbezug

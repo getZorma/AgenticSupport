@@ -33,7 +33,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
 
   // ---- Nutzer -------------------------------------------------------------------------
   const userSelect = (where = sql``) => sql`
-    select u.id, u.display_name, u.email, u.role, (u.password_hash is not null) as has_password, u.default_agent_id, u.created_at, u.last_login_at,
+    select u.id, u.display_name, u.email, u.role, (u.password_hash is not null) as has_password, (u.entra_oid is not null) as m365_linked, u.default_agent_id, u.created_at, u.last_login_at,
            coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name))
                      from channel_identities ci where ci.user_id = u.id), '[]') as identities,
            coalesce((select json_agg(json_build_object('id', g.id, 'name', g.name) order by g.name)
@@ -64,6 +64,11 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     if (b.email !== undefined) fields.email = b.email;
     if (b.role !== undefined) fields.role = b.role;
     if (b.password) fields.password_hash = await hashPassword(b.password);
+    if (b.email !== undefined) {
+      // Neue Adresse → Microsoft-Verknüpfung lösen; sie wird bei der nächsten Anmeldung über die neue Adresse neu gesetzt
+      const changed = await sql`update users set entra_oid = null where id = ${id} and entra_oid is not null and email is distinct from ${b.email} returning id`;
+      if (changed.length) await sql`delete from sessions where user_id = ${id} and method = 'm365'`;
+    }
     if (Object.keys(fields).length) await sql`update users set ${sql(fields)} where id = ${id}`;
     if (b.role === "user") await sql`delete from sessions where user_id = ${id}`;
     const [row] = await userSelect(sql`where u.id = ${id}`);

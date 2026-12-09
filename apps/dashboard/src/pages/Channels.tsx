@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Table } from "@heroui/react";
 import { Download, Link2, Link2Off } from "lucide-react";
@@ -196,22 +197,16 @@ function DiscordCard({ data, onSaved }: { data: Channels["discord"]; onSaved: ()
   );
 }
 
-const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function TeamsCard({ data, onSaved }: { data: Channels["teams"]; onSaved: () => void }) {
-  const { status, ...initial } = data;
-  const [form, setForm] = useState<TeamsConfig>(initial);
+  const { status, m365, ...initial } = data;
+  const [form, setForm] = useState<TeamsConfig>({ enabled: initial.enabled, socketMode: initial.socketMode, publicUrl: initial.publicUrl });
   const { save, saving } = useChannelSave<TeamsConfig>("teams", onSaved);
   const set = (patch: Partial<TeamsConfig>) => setForm({ ...form, ...patch });
   const publicUrl = form.publicUrl.trim().replace(/\/+$/, "");
   const endpoint = publicUrl ? `${publicUrl}/api/messages` : "";
-  const errors = {
-    clientId: form.clientId && !GUID_RE.test(form.clientId.trim()) ? "Erwartet wird eine GUID (xxxxxxxx-xxxx-…)" : undefined,
-    tenantId: form.tenantId && !GUID_RE.test(form.tenantId.trim()) ? "Erwartet wird eine GUID" : undefined,
-    publicUrl: publicUrl && !/^https:\/\/\S+$/.test(publicUrl) ? "Teams verlangt eine https://-Adresse" : undefined,
-  };
-  const incomplete = form.enabled && (!form.clientId || !form.clientSecret || !form.tenantId || (!form.socketMode && !publicUrl));
-  const invalid = Object.values(errors).some(Boolean) || incomplete;
+  const urlError = publicUrl && !/^https:\/\/\S+$/.test(publicUrl) ? "Teams verlangt eine https://-Adresse" : undefined;
+  const incomplete = form.enabled && (!m365.configured || (!form.socketMode && !publicUrl));
+  const invalid = !!urlError || incomplete;
 
   return (
     <ChannelCard
@@ -222,30 +217,40 @@ function TeamsCard({ data, onSaved }: { data: Channels["teams"]; onSaved: () => 
       steps={
         <>
           <li>
-            <strong>Entra ID › App-Registrierungen:</strong> neue App (Single Tenant) anlegen, ein Client-Secret erzeugen. Anwendungs-ID, Secret und Verzeichnis-ID (Tenant) hier eintragen.
+            Unter <Link className="text-accent" to="/einstellungen">Einstellungen › Microsoft 365</Link> die App-Registrierung aus Entra ID eintragen und „Verbindung testen“.
           </li>
           <li>
-            <strong>Azure-Portal › Azure Bot</strong> anlegen (Typ „Single Tenant“, App-ID aus Schritt 1). Als Messaging-Endpunkt die Adresse unten eintragen und unter „Kanäle“ Microsoft Teams aktivieren.
+            <strong>Azure-Portal › Azure Bot</strong> anlegen (Typ „Single Tenant“, dieselbe App-ID). Als Messaging-Endpunkt die Adresse unten eintragen und unter „Kanäle“ Microsoft Teams aktivieren.
           </li>
-          <li>Eure IT leitet die öffentliche Adresse per Reverse Proxy (HTTPS) an den Zorma-Server, Port 3978, weiter.</li>
+          <li>Eure IT leitet die öffentliche Adresse per Reverse Proxy (HTTPS) an den AgentHelper-Server, Port 3978, weiter.</li>
           <li>Speichern, dann das App-Paket herunterladen und im Teams Admin Center unter „Apps verwalten › Hochladen“ freigeben.</li>
         </>
       }
       footer={
         <>
-          <Button variant="secondary" isDisabled={!data.clientId} onPress={() => window.open("/api/v1/channels/teams/app-package", "_blank")}>
+          <Button variant="secondary" isDisabled={!m365.clientId} onPress={() => window.open("/api/v1/channels/teams/app-package", "_blank")}>
             <Download className="size-4" /> App-Paket herunterladen
           </Button>
-          <Button variant="primary" isPending={saving} isDisabled={invalid} onPress={() => save({ ...form, clientId: form.clientId.trim(), tenantId: form.tenantId.trim(), publicUrl })}>
+          <Button variant="primary" isPending={saving} isDisabled={invalid} onPress={() => save({ ...form, publicUrl })}>
             Speichern
           </Button>
         </>
       }
     >
-      <div className="grid gap-4 md:grid-cols-3">
-        <Field label="Anwendungs-ID (Client-ID)" value={form.clientId} onChange={(clientId) => set({ clientId })} error={errors.clientId} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
-        <SecretField label="Client-Secret" mask={SECRET_MASK} value={form.clientSecret} onChange={(clientSecret) => set({ clientSecret })} />
-        <Field label="Verzeichnis-ID (Tenant-ID)" value={form.tenantId} onChange={(tenantId) => set({ tenantId })} error={errors.tenantId} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-4 py-3 text-sm">
+        <div className="min-w-0">
+          <div className="font-medium text-foreground">App-Registrierung (Microsoft 365)</div>
+          {m365.configured ? (
+            <div className="truncate text-muted">
+              Anwendungs-ID <code>{m365.clientId}</code>
+            </div>
+          ) : (
+            <div className="text-muted">Noch nicht eingerichtet.</div>
+          )}
+        </div>
+        <Link className="text-accent" to="/einstellungen">
+          {m365.configured ? "In den Einstellungen ändern" : "Jetzt einrichten"}
+        </Link>
       </div>
       <div className="grid gap-4 md:grid-cols-2">
         <Field
@@ -253,8 +258,8 @@ function TeamsCard({ data, onSaved }: { data: Channels["teams"]; onSaved: () => 
           value={form.publicUrl}
           onChange={(v) => set({ publicUrl: v })}
           placeholder="https://bot.firma.de"
-          error={errors.publicUrl}
-          description="Unter dieser HTTPS-Adresse ist Zorma aus dem Internet erreichbar."
+          error={urlError}
+          description="Unter dieser HTTPS-Adresse ist der Bot aus dem Internet erreichbar."
           isDisabled={form.socketMode}
         />
         <div className="flex flex-col gap-1">
@@ -275,7 +280,11 @@ function TeamsCard({ data, onSaved }: { data: Channels["teams"]; onSaved: () => 
         isSelected={form.socketMode}
         onChange={(socketMode) => set({ socketMode })}
       />
-      {incomplete && <Hint tone="warning">Zum Aktivieren bitte Anwendungs-ID, Secret, Tenant-ID und die öffentliche Adresse eintragen.</Hint>}
+      {incomplete && (
+        <Hint tone="warning">
+          {!m365.configured ? "Zum Aktivieren zuerst unter Einstellungen › Microsoft 365 die App-Registrierung eintragen." : "Zum Aktivieren bitte die öffentliche Adresse eintragen."}
+        </Hint>
+      )}
     </ChannelCard>
   );
 }

@@ -67,7 +67,7 @@ export function LlmPage() {
     <>
       <PageHeader
         title="KI-Modelle"
-        description="Zorma nutzt den KI-Endpunkt eures Unternehmens. Er muss OpenAI-kompatibel sein (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI) und ein Chat- sowie ein Embedding-Modell anbieten."
+        description="AgentHelper nutzt den KI-Endpunkt eures Unternehmens. Er muss OpenAI-kompatibel sein (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI) und ein Chat- sowie ein Embedding-Modell anbieten."
       />
 
       {reindexInfo && (
@@ -148,7 +148,7 @@ export function LlmPage() {
             Speichern
           </Button>
         </div>
-        <p className="mt-2 text-right text-xs text-muted">Beim Speichern prüft Zorma das Embedding-Modell und erkennt die Dimension automatisch.</p>
+        <p className="mt-2 text-right text-xs text-muted">Beim Speichern prüft AgentHelper das Embedding-Modell und erkennt die Dimension automatisch.</p>
       </Section>
     </>
   );

@@ -61,7 +61,8 @@ export function UsersPage() {
 function UsersTab() {
   const qc = useQueryClient();
   const users = useUsers();
-  const me = qc.getQueryData<AuthState>(["auth"])?.user;
+  const authState = qc.getQueryData<AuthState>(["auth"]);
+  const me = authState?.user;
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<User>();
   const [linkCode, setLinkCode] = useState<{ user: User; code: string; expiresAt: string }>();
@@ -124,9 +125,16 @@ function UsersTab() {
                     <Table.Cell className="text-sm">{u.groups.length ? u.groups.map((g) => g.name).join(", ") : <span className="text-muted">–</span>}</Table.Cell>
                     <Table.Cell>
                       {u.role === "admin" ? (
-                        <Chip size="sm" variant="soft" color="accent">
-                          Admin
-                        </Chip>
+                        <div className="flex flex-wrap gap-1">
+                          <Chip size="sm" variant="soft" color="accent">
+                            Admin
+                          </Chip>
+                          {u.m365Linked && (
+                            <Chip size="sm" variant="soft">
+                              Microsoft
+                            </Chip>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-sm text-muted">Nutzer</span>
                       )}
@@ -171,7 +179,7 @@ function UsersTab() {
           }}
         />
       )}
-      {editing && <EditUserDialog user={editing} isMe={editing.id === me?.id} onClose={() => setEditing(undefined)} />}
+      {editing && <EditUserDialog user={editing} isMe={editing.id === me?.id} m365Login={!!authState?.m365Login} onClose={() => setEditing(undefined)} />}
       {linkCode && (
         <Dialog
           isOpen
@@ -236,7 +244,7 @@ function CreateUserDialog({ onClose }: { onClose: (user?: User) => void }) {
   );
 }
 
-function EditUserDialog({ user, isMe, onClose }: { user: User; isMe: boolean; onClose: () => void }) {
+function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: boolean; m365Login: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const [displayName, setDisplayName] = useState(user.displayName);
   const [email, setEmail] = useState(user.email ?? "");
@@ -244,7 +252,7 @@ function EditUserDialog({ user, isMe, onClose }: { user: User; isMe: boolean; on
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const emailError = email && !/^\S+@\S+\.\S+$/.test(email) ? "Ungültige E-Mail-Adresse" : admin && !email ? "Admins brauchen eine E-Mail zum Anmelden" : undefined;
-  const pwError = password && password.length < 10 ? "Mindestens 10 Zeichen" : admin && !user.hasPassword && !password ? "Für die Anmeldung im Dashboard ein Passwort vergeben" : undefined;
+  const pwError = password && password.length < 10 ? "Mindestens 10 Zeichen" : admin && !user.hasPassword && !password && !m365Login ? "Für die Anmeldung im Dashboard ein Passwort vergeben" : undefined;
 
   const save = async () => {
     setBusy(true);
@@ -296,8 +304,30 @@ function EditUserDialog({ user, isMe, onClose }: { user: User; isMe: boolean; on
           onChange={setPassword}
           error={pwError}
           autoComplete="new-password"
-          description={user.hasPassword ? "Leer lassen, um das bisherige Passwort zu behalten." : undefined}
+          description={
+            user.hasPassword
+              ? "Leer lassen, um das bisherige Passwort zu behalten."
+              : m365Login
+                ? "Optional – die Anmeldung mit Microsoft funktioniert auch ohne Passwort."
+                : undefined
+          }
         />
+      )}
+      {admin && user.m365Linked && (
+        <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm">
+          <span>Microsoft-Konto verknüpft</span>
+          <ConfirmButton
+            title="Microsoft-Verknüpfung lösen?"
+            body={`${user.displayName} wird abgemeldet. Bei der nächsten Anmeldung mit Microsoft wird das Konto wieder über die E-Mail-Adresse zugeordnet.`}
+            confirmLabel="Lösen"
+            onConfirm={async () => {
+              await api.del(`/users/${user.id}/m365`);
+              await qc.invalidateQueries({ queryKey: ["users"] });
+            }}
+          >
+            <Unlink className="size-4" /> Lösen
+          </ConfirmButton>
+        </div>
       )}
       <div>
         <div className="mb-2 text-sm font-medium">Verknüpfte Chats</div>

@@ -6,12 +6,13 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { z } from "zod";
 import type { InboundMessage } from "@zorma/channel-sdk";
 import { hashPassword, verifyPassword, type Env, type RuntimeDeps } from "@zorma/core";
-import { bearer, createSession, destroySession, RateLimiter, requireAdmin, sessionUser, setupRequired, type AuthVars } from "./auth.ts";
+import { bearer, createSession, destroySession, m365LoginActive, RateLimiter, requireAdmin, sessionUser, setupRequired, type AuthVars } from "./auth.ts";
 import { handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
 import { registerMailRoutes } from "./routes/mail.ts";
+import { registerM365AuthRoutes, registerM365SettingsRoutes } from "./routes/m365.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
 
@@ -88,7 +89,10 @@ export function createApp(deps: AppDeps): Hono {
     }
   };
 
-  api.get("/auth/state", async (c) => c.json({ setupRequired: await setupRequired(sql), user: await sessionUser(c, sql) }));
+  api.get("/auth/state", async (c) =>
+    c.json({ setupRequired: await setupRequired(sql), user: await sessionUser(c, sql, deps.settings), m365Login: m365LoginActive(deps.settings) }),
+  );
+  registerM365AuthRoutes(api, deps);
 
   api.post("/auth/setup", async (c) => {
     const key = `setup:${clientKey(c)}`;
@@ -136,8 +140,9 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   // ---- Alles Weitere nur für Admins --------------------------------------------------
-  api.use("*", async (c, next) => (c.req.path.includes("/auth/") ? next() : requireAdmin(sql, env.ADMIN_API_TOKEN)(c, next)));
+  api.use("*", async (c, next) => (c.req.path.includes("/auth/") ? next() : requireAdmin(sql, deps.settings, env.ADMIN_API_TOKEN)(c, next)));
   registerSettingsRoutes(api, deps);
+  registerM365SettingsRoutes(api, deps);
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
   registerMailRoutes(api, deps);

@@ -1,5 +1,5 @@
 /**
- * Gemeinsames Nachrichtenformat zwischen Kanal-Adaptern und dem Zorma-Server.
+ * Gemeinsames Nachrichtenformat zwischen Kanal-Adaptern und dem AgentHelper-Server.
  * Adapter sind bewusst "dumm": Sie übersetzen nur Plattform-Events in dieses Format
  * und geben die Antwort des Servers wieder aus.
  */
@@ -44,7 +44,7 @@ export type ZormaClientOptions = {
   timeoutMs?: number;
 };
 
-/** HTTP-Client, mit dem Adapter Nachrichten an den Zorma-Server übergeben. */
+/** HTTP-Client, mit dem Adapter Nachrichten an den AgentHelper-Server übergeben. */
 export class ZormaClient {
   readonly #opts: Required<ZormaClientOptions>;
 
@@ -63,7 +63,7 @@ export class ZormaClient {
       signal: AbortSignal.timeout(this.#opts.timeoutMs),
     });
     if (!res.ok) {
-      throw new Error(`Zorma-Server antwortete mit ${res.status}: ${await res.text()}`);
+      throw new Error(`AgentHelper-Server antwortete mit ${res.status}: ${await res.text()}`);
     }
     return (await res.json()) as OutboundReply;
   }
@@ -123,7 +123,7 @@ export type ProactiveMessage = {
   reply: OutboundReply;
 };
 
-/** Ein laufender Kanal-Adapter. `account` ist der angezeigte Bot-Name, z. B. "@ZormaBot". */
+/** Ein laufender Kanal-Adapter. `account` ist der angezeigte Bot-Name, z. B. "@AgentHelperBot". */
 export type RunningAdapter = {
   account: string | null;
   detail?: string;

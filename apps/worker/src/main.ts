@@ -115,7 +115,7 @@ const pending = await sql<{ id: string }[]>`
 for (const d of pending) await sendJob(boss, QUEUES.ingestDocument, { documentId: d.id });
 await boss.send(QUEUES.syncAllSources, {});
 
-console.log("Zorma-Worker gestartet");
+console.log("AgentHelper-Worker gestartet");
 
 const shutdown = async () => {
   await boss.stop({ graceful: true, timeout: 30_000 });

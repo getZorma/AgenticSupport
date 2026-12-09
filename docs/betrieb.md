@@ -89,7 +89,29 @@ Außerdem im Dashboard:
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
-- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen.
+- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
+
+### Microsoft 365 (Teams und Anmeldung)
+
+Unter *Einstellungen › Microsoft 365* wird **eine** App-Registrierung aus Entra ID hinterlegt: Tenant-ID, Client-ID und Client-Secret. Diese App nutzen zwei Funktionen, die sich **unabhängig voneinander** ein- und ausschalten lassen:
+
+- **Teams-Kanal:** Schalter unter *Kanäle › Microsoft Teams* (siehe §5).
+- **Anmeldung mit Microsoft:** Schalter direkt in der Sektion. Admins melden sich dann mit ihrem Microsoft-Konto am Dashboard an (OpenID Connect, Authorization Code Flow mit PKCE).
+
+Einrichtung in Entra ID:
+1. *App-Registrierungen › Neue Registrierung*, Kontotyp „Nur Konten in diesem Organisationsverzeichnis“ (Single Tenant).
+2. *Authentifizierung › Plattform hinzufügen › Web*: die **Redirect-URI** eintragen, die das Dashboard anzeigt (`https://<dashboard>/api/v1/auth/m365/callback`). Nur für die Anmeldung nötig. Läuft das Dashboard hinter einem Proxy unter einer anderen Adresse, im Feld *Adresse des Dashboards* die öffentliche Adresse eintragen.
+3. *Zertifikate & Geheimnisse*: geheimen Clientschlüssel erzeugen und den **Wert** (nicht die Secret-ID) eintragen. Das Ablaufdatum notieren.
+4. *API-Berechtigungen*: Microsoft Graph, delegiert: `openid`, `profile`, `email`, `User.Read`. Danach *Administratorzustimmung erteilen*.
+
+Prüfen:
+- **Verbindung testen** holt Tokens per Client Credentials. Damit sind Tenant, App-ID und Secret geprüft, auch das Bot-Framework-Token für Teams. Angezeigt werden außerdem alle erteilten **Anwendungsberechtigungen**. Typische Fehler wie ein falsches oder abgelaufenes Secret werden im Klartext erklärt.
+- **Anmeldung testen** führt eine echte Anmeldung mit dem eigenen Microsoft-Konto durch, ohne eine Sitzung anzulegen. Das Ergebnis zeigt die erteilten **delegierten Berechtigungen** und das Ergebnis von Graph `/me`. Außerdem steht dort, mit welchem Admin-Konto die Anmeldung zugeordnet würde.
+
+Zuordnung und Sicherheit:
+- Anmelden dürfen sich nur Konten aus dem eingetragenen Tenant, und nur, wenn es ein **Admin-Konto mit derselben E-Mail-Adresse** gibt (`email`, `preferred_username` oder `upn` aus dem ID-Token). Bei der ersten Anmeldung wird die Entra-Objekt-ID fest gespeichert. Danach zählt nur noch sie. Neue Admins werden **nicht** automatisch angelegt.
+- Die **Passwort-Anmeldung bleibt** als Notzugang bestehen, z. B. wenn das Secret abläuft.
+- Abschalten der Anmeldung, ein Wechsel von App oder Tenant und eine geänderte E-Mail-Adresse beenden die Microsoft-Sitzungen der Betroffenen sofort. Unter *Nutzer* lässt sich die Verknüpfung auch von Hand lösen.
 
 **Sichtbarkeit von Agenten:**
 - *Global:* alle Nutzer
@@ -111,16 +133,16 @@ Außerdem im Dashboard:
 
 Gut zu wissen:
 - Angeboten werden nur Tools aus der zuletzt abgerufenen Liste. Neue Tools eines Servers erscheinen erst nach *Tools aktualisieren*.
-- Zorma verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
+- AgentHelper verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
 - Unterstützt werden entfernte Server per Streamable HTTP und HTTP+SSE. Lokale stdio-Server und OAuth-Anmeldung werden derzeit nicht unterstützt. Lokale Server lassen sich über einen Proxy (z. B. `mcp-proxy`) als HTTP-Server betreiben.
 - **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
 - Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 
 ### Interne Adressen (MCP-Server, Wiki.js, KI-Endpunkt)
 
-Die Zorma-Container lösen Namen über den DNS-Server des Docker-Hosts auf. Einträge in `/etc/hosts` des Hosts gelten in den Containern **nicht**. Für Dienste im internen Netz haben MCP-Server, Wiki.js-Anbindungen und der KI-Endpunkt deshalb den ausklappbaren Bereich **Erweiterte Verbindungsoptionen**:
+Die AgentHelper-Container lösen Namen über den DNS-Server des Docker-Hosts auf. Einträge in `/etc/hosts` des Hosts gelten in den Containern **nicht**. Für Dienste im internen Netz haben MCP-Server, Wiki.js-Anbindungen und der KI-Endpunkt deshalb den ausklappbaren Bereich **Erweiterte Verbindungsoptionen**:
 
-- **Interne IP-Adresse:** Zorma verbindet sich für den Namen aus der Adresse direkt mit dieser IP (IPv4 oder IPv6). Die Adresse bleibt unverändert, Zertifikat und Host-Header passen also weiter zum Namen.
+- **Interne IP-Adresse:** AgentHelper verbindet sich für den Namen aus der Adresse direkt mit dieser IP (IPv4 oder IPv6). Die Adresse bleibt unverändert, Zertifikat und Host-Header passen also weiter zum Namen.
 - **SSL-Fehler ignorieren:** Das Zertifikat wird nicht geprüft, z. B. bei selbstsignierten oder abgelaufenen Zertifikaten. Die Verbindung bleibt verschlüsselt, ist aber nicht mehr gegen Mithörer abgesichert. Nur im vertrauenswürdigen internen Netz nutzen.
 
 Gut zu wissen:
@@ -144,7 +166,7 @@ So funktioniert es:
 - Ist ein Kanal kurz nicht verbunden, versucht das Gateway die Zustellung etwa eine Stunde lang erneut.
 - Darf die Person den Agenten nicht mehr nutzen oder wird er deaktiviert, stoppt die Erinnerung automatisch.
 - Pro Agent abschaltbar unter *Agenten › Verhalten*. Unter **Erinnerungen** im Dashboard sieht man alle Erinnerungen und kann sie pausieren, sofort auslösen oder löschen. Jede Auslösung erscheint im *Protokoll*.
-- **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich Zorma den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
+- **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich AgentHelper den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
 
 ### E-Mail-Versand der Agenten
 
@@ -196,13 +218,13 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - **Fußzeile:** An jede Mail wird ein Hinweis angehängt, dass ein KI-Assistent sie verschickt hat (`{name}` steht für den Agentennamen). Sie lässt sich ändern, sollte aber nicht entfernt werden (Transparenz nach EU-KI-Verordnung, Art. 50).
 - **Erinnerungen und geplante Aufgaben:** Hier fragt niemand zurück. Der Agent verschickt nur, wenn der Text der Erinnerung ausdrücklich eine Mail verlangt, und nur an die dort genannten Empfänger oder an die Adresse der Person. Limits und Domain-Liste gelten auch hier.
 - **Antwortadresse:** Ist die Domain-Liste gesetzt, muss auch eine `reply_to`-Adresse dazu passen.
-- **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *übergeben* (an den Mail-Dienst), *Fehler* (Übergabe fehlgeschlagen) und *blockiert* (von Zorma abgelehnt, z. B. wegen Limit oder Domain).
+- **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *übergeben* (an den Mail-Dienst), *Fehler* (Übergabe fehlgeschlagen) und *blockiert* (von AgentHelper abgelehnt, z. B. wegen Limit oder Domain).
 
 „Übergeben“ heißt: Postfix hat die Mail angenommen, nicht, dass sie beim Empfänger angekommen ist. Bei Zustellproblemen (Server des Empfängers nicht erreichbar, abgelehnt) versucht Postfix es bis zu zwei Tage lang erneut. Den Verlauf zeigt `./setup.sh logs mail`.
 
 **Hinweise zum Betrieb:**
 - **Port 25 niemals veröffentlichen**, auch nicht per `docker-compose.override.yml`. Der Dienst ist ein reiner Postausgang und gehört nicht ins Internet.
-- **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer liest Zorma nicht. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
+- **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer liest AgentHelper nicht. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
 - Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
 - Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
 
@@ -263,8 +285,8 @@ Alle drei Kanäle laufen im Dienst `gateway`. Aktiviert und konfiguriert werden 
 4. Es ist **nur eine ausgehende Verbindung** nötig. Der Bot antwortet in Direktnachrichten, bei @Erwähnung und auf Antworten auf seine Nachrichten.
 
 ### Microsoft Teams
-1. **Entra ID › App-Registrierungen:** neue App (Single Tenant) anlegen und ein Client-Secret erzeugen. App-ID, Secret und Tenant-ID im Dashboard eintragen.
-2. **Azure-Portal › Azure Bot** anlegen: Typ „Single Tenant“ mit der App-ID aus Schritt 1. Als Messaging-Endpunkt die Adresse eintragen, die das Dashboard anzeigt (`https://<öffentlicher-host>/api/messages`). Unter *Kanäle* **Microsoft Teams** aktivieren.
+1. **App-Registrierung:** unter *Einstellungen › Microsoft 365* eintragen und *Verbindung testen* (siehe §3). Dieselbe App kann auch für die Anmeldung am Dashboard dienen. Wer von einer älteren Version kommt: Die bisherigen Teams-Zugangsdaten werden beim Update automatisch dorthin übernommen.
+2. **Azure-Portal › Azure Bot** anlegen: Typ „Single Tenant“ mit derselben App-ID. Als Messaging-Endpunkt die Adresse eintragen, die das Dashboard anzeigt (`https://<öffentlicher-host>/api/messages`). Unter *Kanäle* **Microsoft Teams** aktivieren.
 3. **Reverse Proxy:** `https://<öffentlicher-host>/api/messages` auf Port 3978 des Servers weiterleiten (`TEAMS_BIND` in der `.env`, Standard `127.0.0.1:3978`).
 4. **App-Paket:** Im Dashboard *App-Paket herunterladen*. Das ZIP ist fertig ausgefüllt. Es wird im Teams Admin Center hochgeladen und freigegeben. Die Icons sind noch Platzhalter.
 5. Die Nutzerkennung ist die Entra-Object-ID. Verknüpft wird per Code wie bei den anderen Kanälen. Automatisches SSO ist für Phase 2 geplant.

@@ -17,6 +17,7 @@ import {
   llmConfigured,
   llmSettingsSchema,
   mailSettingsSchema,
+  m365Configured,
   probeChat,
   probeEmbedding,
   QUEUES,
@@ -184,7 +185,12 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     return {
       telegram: { ...store.masked("telegram"), status: of("telegram") },
       discord: { ...store.masked("discord"), status: of("discord") },
-      teams: { ...store.masked("teams"), status: of("teams") },
+      teams: {
+        ...store.masked("teams"),
+        status: of("teams"),
+        // Zugangsdaten kommen aus Einstellungen › Microsoft 365
+        m365: { configured: m365Configured(store.get().m365), clientId: store.get().m365.clientId },
+      },
     };
   };
 
@@ -198,6 +204,9 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
       if (!/^https:\/\//.test(input.publicUrl)) throw new HTTPException(400, { message: "Die öffentliche Adresse muss mit https:// beginnen" });
       input.publicUrl = input.publicUrl.replace(/\/+$/, "").replace(/\/api\/messages$/, "");
     }
+    if (channel === "teams" && input.enabled === true && !m365Configured(store.get().m365)) {
+      throw new HTTPException(400, { message: "Zuerst unter Einstellungen › Microsoft 365 die App-Registrierung eintragen" });
+    }
     await store.save(channel as ChannelName, input);
     const s = store.get().channels;
     // Status sofort auf „startet“ setzen; das Gateway meldet sich in wenigen Sekunden
@@ -209,8 +218,8 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
   });
 
   api.get("/channels/teams/app-package", async (c) => {
-    const teams = store.get().channels.teams;
-    if (!teams.clientId) throw new HTTPException(400, { message: "Zuerst die Client-ID (App-ID) eintragen" });
+    const teams = { ...store.get().channels.teams, clientId: store.get().m365.clientId };
+    if (!teams.clientId) throw new HTTPException(400, { message: "Zuerst unter Einstellungen › Microsoft 365 die Client-ID (App-ID) eintragen" });
     const dir = fileURLToPath(new URL("../../../../deploy/teams-app/", import.meta.url));
     const domain = teams.publicUrl ? new URL(teams.publicUrl).host : "example.com";
     const manifest = (await readFile(`${dir}manifest.json`, "utf8"))
@@ -225,7 +234,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     ]);
     return c.body(new Uint8Array(zip), 200, {
       "content-type": "application/zip",
-      "content-disposition": 'attachment; filename="zorma-teams-app.zip"',
+      "content-disposition": 'attachment; filename="agenthelper-teams-app.zip"',
     });
   });
 

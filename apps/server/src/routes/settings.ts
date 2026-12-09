@@ -5,6 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
   applySearchIndex,
+  assistSettingsSchema,
   chatSettingsSchema,
   describeLlmError,
   getAgentBySlug,
@@ -40,7 +41,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   const view = () => {
     const s = store.get();
-    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, index: s.index };
+    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, index: s.index };
   };
 
   api.get("/settings", (c) => c.json(view()));
@@ -137,6 +138,12 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
   api.put("/settings/mail", async (c) => {
     const b = await body(c, mailSettingsSchema);
     await store.save("mail", b);
+    return c.json({ settings: view() });
+  });
+
+  api.put("/settings/assist", async (c) => {
+    const b = await body(c, assistSettingsSchema);
+    await store.save("assist", b);
     return c.json({ settings: view() });
   });
 

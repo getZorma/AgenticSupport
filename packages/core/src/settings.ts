@@ -57,6 +57,11 @@ export const mailSettingsSchema = z.object({
   footer: z.string().max(1000).default("--\nDiese E-Mail hat {name} verschickt, ein KI-Assistent."),
 });
 
+export const assistSettingsSchema = z.object({
+  /** Modell für den Prompt-Assistenten (Anweisungen von Agenten erstellen/verbessern). Leer = Standard-Chat-Modell. */
+  model: z.string().trim().default(""),
+});
+
 /** Zustand des aufgebauten Suchindex (vom System verwaltet, nicht direkt editierbar). */
 export type IndexState = { model: string; dimensions: number; textSearch: string };
 
@@ -67,12 +72,14 @@ export type TelegramSettings = z.infer<typeof telegramSettingsSchema>;
 export type DiscordSettings = z.infer<typeof discordSettingsSchema>;
 export type TeamsSettings = z.infer<typeof teamsSettingsSchema>;
 export type MailSettings = z.infer<typeof mailSettingsSchema>;
+export type AssistSettings = z.infer<typeof assistSettingsSchema>;
 
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
   chat: ChatSettings;
   mail: MailSettings;
+  assist: AssistSettings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
   index: IndexState | null;
 };
@@ -83,6 +90,7 @@ const SECTIONS = {
   knowledge: { key: "knowledge", schema: knowledgeSettingsSchema, secrets: [] },
   chat: { key: "chat", schema: chatSettingsSchema, secrets: [] },
   mail: { key: "mail", schema: mailSettingsSchema, secrets: [] },
+  assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
   teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: ["clientSecret"] },
@@ -188,6 +196,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     knowledge: load("knowledge"),
     chat: load("chat"),
     mail: load("mail"),
+    assist: load("assist"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },
     index: index?.dimensions ? index : null,
   };

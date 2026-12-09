@@ -62,7 +62,10 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const usedTool = messages.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
   const tools = usableTools(body.tools ?? [], lastUser);
-  if (tools.length && !usedTool) {
+  if (messages[0]?.content?.startsWith("Du schreibst Anweisungen")) {
+    // Prompt-Assistent: feste Beispiel-Anweisungen
+    message = { role: "assistant", content: "Du hilfst bei Fragen rund um [Themengebiet].\n\n- Bei Störungen verweist du auf [Link zum Ticketsystem].\n- Passwörter setzt du nie selbst zurück." };
+  } else if (tools.length && !usedTool) {
     message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
   } else if (usedTool && !messages.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben

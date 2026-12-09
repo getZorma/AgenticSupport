@@ -15,6 +15,7 @@ export * from "./mcp.ts";
 export * from "./reminders.ts";
 export * from "./email.ts";
 export * from "./scheduled.ts";
+export * from "./prompt-assist.ts";
 export * from "./knowledge/chunk.ts";
 export * from "./knowledge/parse.ts";
 export * from "./knowledge/indexer.ts";

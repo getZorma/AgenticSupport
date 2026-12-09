@@ -106,10 +106,18 @@ export type Overview = {
 export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; embeddingModel: string; embeddingBatchSize: number };
 export type KnowledgeSettings = { textSearchConfig: string; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string };
 export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean; timezone: string };
+export type MailSettings = {
+  allowedRecipientDomains: string[]; // leer = alle Domains erlaubt
+  maxRecipients: number;
+  maxPerAgentPerHour: number;
+  maxPerAgentPerDay: number;
+  footer: string; // {name} = Agentenname, leer = keine Fußzeile
+};
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
   chat: ChatSettings;
+  mail: MailSettings;
   index: { model: string; dimensions: number; textSearch: string } | null;
 };
 export type LlmTestResult = {
@@ -195,6 +203,7 @@ export type Agent = {
   addressForm: "du" | "sie";
   persona: string;
   remindersEnabled: boolean;
+  email: string | null;
   spaceIds: string[];
   mcpServerIds: string[];
 };
@@ -220,9 +229,31 @@ export type Reminder = {
   conversationTitle: string | null;
 };
 
+export type MailStatus = { smtp: string; hostname: string | null; reachable: boolean; error: string | null };
+export type EmailLog = {
+  id: string;
+  createdAt: string;
+  direction: "outbound" | "inbound";
+  status: "queued" | "failed" | "blocked";
+  error: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  userId: string | null;
+  userName: string | null;
+  reminderId: string | null;
+  fromAddress: string;
+  toAddresses: string[];
+  ccAddresses: string[];
+  replyTo: string | null;
+  subject: string;
+  bodyText: string;
+  messageId: string | null;
+};
+
 export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };
 export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[]; tools: ToolCallLog[] };
 
+// server: Kurzname des MCP-Servers oder „email“ für das eingebaute Tool email_send
 export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number };
 
 export type McpTransport = "auto" | "streamable-http" | "sse";

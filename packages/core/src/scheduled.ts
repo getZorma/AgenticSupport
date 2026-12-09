@@ -32,6 +32,7 @@ type ReminderTarget = {
   cron: string | null;
   timezone: string;
   displayName: string;
+  userEmail: string | null;
   channel: Channel;
   externalId: string;
   conversationType: "direct" | "group";
@@ -58,7 +59,7 @@ export function reminderInstruction(r: { text: string; cron: string | null; disp
 export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Promise<DeliverJob | undefined> {
   const { sql } = deps;
   const [r] = await sql<ReminderTarget[]>`
-    select r.id, r.user_id, r.agent_id, r.conversation_id, r.text, r.cron, r.timezone, u.display_name,
+    select r.id, r.user_id, r.agent_id, r.conversation_id, r.text, r.cron, r.timezone, u.display_name, u.email as user_email,
            c.channel, c.external_id, c.type as conversation_type, c.delivery
     from reminders r join users u on u.id = r.user_id join conversations c on c.id = r.conversation_id
     where r.id = ${job.reminderId} and r.active`;
@@ -87,7 +88,7 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
   let runError: string | null = null;
   let run: Awaited<ReturnType<typeof runAgent>> | undefined;
   try {
-    // Ohne Erinnerungs-Tools: eine Erinnerung legt keine neuen Erinnerungen an
+    // Ohne Erinnerungs-Tools: eine Erinnerung legt keine neuen Erinnerungen an (E-Mails darf sie verschicken)
     run = await runAgent(deps, {
       agent,
       userName: r.displayName,
@@ -95,6 +96,7 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
       history,
       spaceIds,
       timeZone: r.timezone,
+      email: { userId: r.userId, conversationId: r.conversationId, userEmail: r.userEmail, reminderId: r.id },
     });
     reply = { text: run.text, messages: run.messages, sources: run.sources, agent: { slug: agent.slug, name: agent.name } };
   } catch (err) {

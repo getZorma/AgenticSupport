@@ -11,6 +11,7 @@ import {
   hashPassword,
   keepSecret,
   maskSecret,
+  optionalEmailSchema,
   QUEUES,
   runAgent,
   searchKnowledge,
@@ -278,6 +279,8 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     addressForm: z.enum(["du", "sie"]).default("du"),
     persona: z.string().default(""),
     remindersEnabled: z.boolean().default(true),
+    /** Absenderadresse für E-Mails; leer = Agent kann nicht mailen. */
+    email: optionalEmailSchema.default(null),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
   });
@@ -288,6 +291,12 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
       ownerUserId: b.visibility === "personal" ? b.ownerUserId! : null,
       ownerGroupId: b.visibility === "group" ? b.ownerGroupId! : null,
     };
+  };
+  /** Eine E-Mail-Adresse gehört höchstens einem Agenten (eingehende Mails sollen sich später zuordnen lassen). */
+  const checkEmailFree = async (email: string | null | undefined, agentId: string | null) => {
+    if (!email) return;
+    const [taken] = await sql<{ id: string }[]>`select id from agents where email = ${email} and (${agentId}::uuid is null or id <> ${agentId}::uuid) limit 1`;
+    if (taken) throw new HTTPException(409, { message: "Diese E-Mail-Adresse hat schon ein anderer Agent" });
   };
   const selectAgents = (where = sql``) => sql`
     select a.*,
@@ -300,11 +309,12 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.post("/agents", async (c) => {
     const b = await body(c, agentSchema);
     const owners = ownerCheck(b);
+    await checkEmailFree(b.email, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
@@ -320,6 +330,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
       select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
+    await checkEmailFree(fields.email, id);
     if (fields.visibility !== undefined || fields.ownerUserId !== undefined || fields.ownerGroupId !== undefined) {
       Object.assign(fields, ownerCheck({ ...current, ...fields }));
     }
@@ -410,10 +421,10 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.post("/playground", async (c) => {
     const b = await body(c, z.object({ userId: z.uuid(), agentSlug: slug, text: z.string().trim().min(1).max(20_000) }));
     const { agent, spaceIds } = await resolveForUser(b.userId, b.agentSlug);
-    const [user] = await sql<{ displayName: string }[]>`select display_name from users where id = ${b.userId}`;
+    const [user] = await sql<{ displayName: string; email: string | null }[]>`select display_name, email from users where id = ${b.userId}`;
     if (!user) throw new HTTPException(404, { message: "Nutzer nicht gefunden" });
     try {
-      const out = await runAgent(deps, { agent, userName: user.displayName, text: b.text, history: [], spaceIds });
+      const out = await runAgent(deps, { agent, userName: user.displayName, text: b.text, history: [], spaceIds, email: { userId: b.userId, conversationId: null, userEmail: user.email } });
       return c.json({ text: out.text, messages: out.messages, sources: out.sources, model: out.model, toolCalls: out.toolCalls, tools: out.tools });
     } catch (err) {
       throw new HTTPException(502, { message: `Der KI-Endpunkt hat nicht geantwortet: ${err instanceof Error ? err.message : String(err)}` });

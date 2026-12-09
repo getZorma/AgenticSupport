@@ -47,6 +47,16 @@ export const teamsSettingsSchema = z.object({
   publicUrl: z.string().trim().default(""),
 });
 
+export const mailSettingsSchema = z.object({
+  /** Leer = an alle Domains; sonst nur an diese Domains (inkl. Subdomains). */
+  allowedRecipientDomains: z.array(z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "Ungültige Domain")).max(200).default([]),
+  maxRecipients: z.number().int().min(1).max(50).default(10),
+  maxPerAgentPerHour: z.number().int().min(1).max(1000).default(20),
+  maxPerAgentPerDay: z.number().int().min(1).max(10_000).default(100),
+  /** An jede Mail angehängt; {name} = Name des Agenten. Leer = keine Fußzeile. */
+  footer: z.string().max(1000).default("--\nDiese E-Mail hat {name} verschickt, ein KI-Assistent."),
+});
+
 /** Zustand des aufgebauten Suchindex (vom System verwaltet, nicht direkt editierbar). */
 export type IndexState = { model: string; dimensions: number; textSearch: string };
 
@@ -56,11 +66,13 @@ export type ChatSettings = z.infer<typeof chatSettingsSchema>;
 export type TelegramSettings = z.infer<typeof telegramSettingsSchema>;
 export type DiscordSettings = z.infer<typeof discordSettingsSchema>;
 export type TeamsSettings = z.infer<typeof teamsSettingsSchema>;
+export type MailSettings = z.infer<typeof mailSettingsSchema>;
 
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
   chat: ChatSettings;
+  mail: MailSettings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
   index: IndexState | null;
 };
@@ -70,6 +82,7 @@ const SECTIONS = {
   llm: { key: "llm", schema: llmSettingsSchema, secrets: ["apiKey"] },
   knowledge: { key: "knowledge", schema: knowledgeSettingsSchema, secrets: [] },
   chat: { key: "chat", schema: chatSettingsSchema, secrets: [] },
+  mail: { key: "mail", schema: mailSettingsSchema, secrets: [] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
   teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: ["clientSecret"] },
@@ -174,6 +187,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     llm: load("llm"),
     knowledge: load("knowledge"),
     chat: load("chat"),
+    mail: load("mail"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },
     index: index?.dimensions ? index : null,
   };

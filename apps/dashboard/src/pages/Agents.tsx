@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
-import { Bot, MessageCircle, Pencil, Plus, Send, Trash2 } from "lucide-react";
+import { Bot, Mail, MessageCircle, Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { api, errorMessage, type Agent, type AgentInput, type Group, type McpServer, type PlaygroundReply, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
@@ -35,6 +35,8 @@ const RETRIEVAL = [
   { id: "off", label: "Kein Wissen", description: "Reiner Chat ohne Wissensdatenbank." },
 ];
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 const emptyAgent: AgentInput = {
   slug: "",
   name: "",
@@ -51,6 +53,7 @@ const emptyAgent: AgentInput = {
   addressForm: "du",
   persona: "",
   remindersEnabled: true,
+  email: null,
   spaceIds: [],
   mcpServerIds: [],
 };
@@ -128,6 +131,12 @@ export function AgentsPage() {
                   {a.mcpServerIds.length > 0 && (
                     <Chip size="sm" variant="soft">
                       {a.mcpServerIds.length} MCP-Server
+                    </Chip>
+                  )}
+                  {a.email && (
+                    <Chip size="sm" variant="soft">
+                      <Mail className="size-3" aria-hidden />
+                      {a.email}
                     </Chip>
                   )}
                 </div>
@@ -208,6 +217,7 @@ function AgentDialog({
             ? "Diesen Kurznamen gibt es schon"
             : undefined
       : undefined,
+    email: form.email?.trim() && !EMAIL_RE.test(form.email.trim()) ? "Bitte eine gültige E-Mail-Adresse angeben" : undefined,
     owner:
       form.visibility === "personal" && !form.ownerUserId
         ? "Bitte eine Person auswählen"
@@ -223,6 +233,7 @@ function AgentDialog({
       ...form,
       name: form.name.trim(),
       model: form.model?.trim() || null,
+      email: form.email?.trim().toLowerCase() || null,
       ownerUserId: form.visibility === "personal" ? form.ownerUserId : null,
       ownerGroupId: form.visibility === "group" ? form.ownerGroupId : null,
     };
@@ -319,6 +330,15 @@ function AgentDialog({
               <SelectField label="Gruppe" value={form.ownerGroupId} onChange={(ownerGroupId) => set({ ownerGroupId })} options={groups.map((g) => ({ id: g.id, label: g.name }))} description={errors.owner} />
             )}
           </div>
+          <Field
+            label="E-Mail-Adresse (optional)"
+            type="email"
+            value={form.email ?? ""}
+            onChange={(email) => set({ email })}
+            placeholder="z. B. it-support@firma.de"
+            error={errors.email}
+            description="Mit Adresse kann der Agent E-Mails verschicken. Die Domain braucht passende DNS-Einträge (SPF), siehe Einstellungen › E-Mail-Versand."
+          />
           <SwitchField label="Aktiv" description="Deaktivierte Agenten antworten niemandem." isSelected={form.enabled} onChange={(enabled) => set({ enabled })} />
         </Tabs.Panel>
 
@@ -382,6 +402,7 @@ function AgentDialog({
         </Tabs.Panel>
 
         <Tabs.Panel id="tools" className="flex flex-col gap-4 pt-4">
+          {form.email?.trim() && EMAIL_RE.test(form.email.trim()) && <Hint>Eingebautes Tool: E-Mails verschicken von {form.email.trim().toLowerCase()}</Hint>}
           {mcpServers.length === 0 ? (
             <Hint>
               Noch keine MCP-Server angebunden. Unter <strong>Tools (MCP)</strong> kannst du z. B. euer Ticketsystem oder CRM anbinden und es danach hier zuweisen.

@@ -18,6 +18,10 @@ const envSchema = z.object({
   /** Gebautes Dashboard (statische Dateien). */
   DASHBOARD_DIR: z.string().optional(),
   ZORMA_SERVER_URL: z.string().default("http://server:8080"),
+  /** Postfix-Dienst für ausgehende E-Mails der Agenten (Compose-Dienst `mail`). */
+  SMTP_URL: z.string().default("smtp://mail:25"),
+  /** Nur zur Anzeige im Dashboard; der Wert gehört zum Postfix-Dienst. */
+  MAIL_HOSTNAME: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

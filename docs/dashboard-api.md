@@ -44,7 +44,15 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
   llm: { baseUrl: string; apiKey: string /*maskiert*/; chatModel: string; embeddingModel: string; embeddingBatchSize: number },
   knowledge: { textSearchConfig: "german"|"english"|"simple"|...; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string },
   chat: { defaultAgent: string /*Agent-Slug*/; historyMessages: number; humanTyping: boolean; timezone: string /*IANA, Standard "Europe/Berlin"*/ },
+  mail: MailSettings,
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
+}
+MailSettings = {
+  allowedRecipientDomains: string[],  // leer = an alle Domains; sonst nur an diese Domains (inkl. Subdomains), Standard []
+  maxRecipients: number,              // Empfänger pro Mail (to + cc), 1–50, Standard 10
+  maxPerAgentPerHour: number,         // 1–1000, Standard 20
+  maxPerAgentPerDay: number,          // 1–10000, Standard 100
+  footer: string                      // wird an jede Mail angehängt, {name} = Agentenname, leer = keine Fußzeile, max. 1000 Zeichen
 }
 ```
 
@@ -54,6 +62,7 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
 | `PUT /settings/llm` | wie `settings.llm` | `{ settings: Settings, reindex: boolean }` – prüft das Embedding-Modell, erkennt die Dimension selbst; `reindex: true` = alle Dokumente werden neu indexiert. 400 mit Fehlertext, wenn der Endpunkt nicht erreichbar ist. |
 | `PUT /settings/knowledge` | wie `settings.knowledge` | `{ settings, reindex }` (Sprachwechsel baut die Volltextsuche neu auf) |
 | `PUT /settings/chat` | wie `settings.chat` | `{ settings }` |
+| `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 
 ## Kanäle
 
@@ -101,8 +110,10 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, spaceIds: string[], mcpServerIds: string[] }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, email: string | null, spaceIds: string[], mcpServerIds: string[] }`
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
+
+**E-Mail-Adresse (`email`):** optional, eindeutig, wird klein geschrieben gespeichert. Bei POST und PATCH bedeuten `""` und `null` „keine Adresse“ (der Agent verschickt dann keine Mails). Ungültige Adresse → 400 `Ungültige E-Mail-Adresse`. Ist die Adresse schon vergeben → 409 `{ "error": "Diese E-Mail-Adresse hat schon ein anderer Agent" }`.
 
 **PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
 
@@ -156,9 +167,35 @@ Reminder = {
 | `POST /reminders/:id/run` | – | 202; der Worker löst sie innerhalb einer Minute aus (wiederkehrende laufen danach normal weiter) |
 | `DELETE /reminders/:id` | – | 204 |
 
+## E-Mail
+
+Agenten mit Adresse (`Agent.email`) verschicken E-Mails über den Compose-Dienst `mail` (Postfix) mit dem eingebauten Tool `email_send`. Grenzen und Fußzeile stehen in `settings.mail`. Das Protokoll enthält jeden Versuch, auch abgelehnte. Vorerst nur ausgehend, `direction` ist für eingehende Mails vorbereitet.
+
+```ts
+MailStatus = { smtp: string /* Host:Port aus SMTP_URL, z. B. "mail:25" */, hostname: string | null /* MAIL_HOSTNAME */,
+               reachable: boolean, error: string | null }
+EmailLog = {
+  id: string; createdAt: string;
+  direction: "outbound" | "inbound";
+  status: "queued" | "failed" | "blocked";   // queued = an Postfix übergeben, failed = Übergabe fehlgeschlagen, blocked = von Zorma abgelehnt (Limit, Domain)
+  error: string | null;
+  agentId: string | null; agentName: string | null;
+  userId: string | null; userName: string | null;   // wer den Versand ausgelöst hat; null z. B. bei Test-Mail ohne Nutzerbezug
+  reminderId: string | null;                        // gesetzt, wenn eine Erinnerung/geplante Aufgabe die Mail verschickt hat
+  fromAddress: string; toAddresses: string[]; ccAddresses: string[]; replyTo: string | null;
+  subject: string; bodyText: string /* inkl. Fußzeile, genau wie versendet */; messageId: string | null;
+}
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /mail/status` | – | `MailStatus`. Prüft die Verbindung zum Mail-Dienst (EHLO, Timeout 5 s). Ist kein Mail-Dienst konfiguriert: `reachable: false, error: "Kein Mail-Dienst konfiguriert"`. |
+| `POST /mail/test` | `{ agentId: uuid, to: string }` | `{ ok: true, id, messageId }`. Betreff „Testnachricht von <Agentenname>“ mit kurzem Text und Fußzeile, zählt bei den Limits mit. Hat der Agent keine Adresse: 400 `Dieser Agent hat keine E-Mail-Adresse`. Ungültige Adresse, Limit oder nicht erlaubte Domain: 400. Übergabe an den Mail-Dienst fehlgeschlagen: 502. |
+| `GET /emails?agentId=<uuid>&limit=50` | – | `EmailLog[]`, neueste zuerst. `agentId` filtert (optional), `limit` 1–200 (Standard 50). |
+
 ## Test & Protokoll
 
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_* */, ok: boolean, ms }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send */, ok: boolean, ms }`

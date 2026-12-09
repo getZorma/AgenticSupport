@@ -6,6 +6,7 @@ import type { ChatMessage, ChatTool, Llm } from "./llm.ts";
 import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
 import { inlineCitations, splitIntoBubbles } from "./humanize.ts";
 import { loadAgentToolbox, type McpToolbox, type ToolCallLog } from "./mcp.ts";
+import { callEmailTool, EMAIL_TOOL, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 
 export type RunInput = {
@@ -19,6 +20,8 @@ export type RunInput = {
   timeZone?: string;
   /** Gesetzt, wenn der Agent in diesem Chat Erinnerungen anlegen darf. */
   reminders?: ReminderContext;
+  /** Herkunft des Laufs für das E-Mail-Protokoll. Fehlt sie, gilt „unbekannt“ (z. B. Test ohne Chat). */
+  email?: EmailContext;
 };
 
 export type RunOutput = {
@@ -39,6 +42,8 @@ export type RuntimeDeps = {
   sql: Sql;
   llm: Llm;
   settings: SettingsStore;
+  /** Versand für das Tool `email_send`; ohne Mailer bekommt kein Agent das Tool. */
+  mailer?: Mailer;
   /** Austauschbar für Tests; Standard: MCP-Server des Agenten aus der Datenbank. */
   loadToolbox?: (agent: Agent, reserved: string[]) => Promise<McpToolbox>;
 };
@@ -91,7 +96,7 @@ export function buildSystemPrompt(
   agent: Agent,
   userName: string,
   now = new Date(),
-  opts: { hasTools?: boolean; reminders?: boolean; timeZone?: string } = {},
+  opts: { hasTools?: boolean; reminders?: boolean; email?: { address: string; userEmail: string | null; scheduled?: boolean }; timeZone?: string } = {},
 ): string {
   const timeZone = opts.timeZone ?? "Europe/Berlin";
   const firstName = userName.split(/\s+/)[0] ?? userName;
@@ -129,6 +134,7 @@ export function buildSystemPrompt(
         "- Wenn ein Tool fehlschlägt, sag das ehrlich, statt ein Ergebnis zu erfinden.",
       ].join("\n"),
     opts.reminders && reminderPrompt(),
+    opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
     .filter(Boolean)
@@ -141,10 +147,12 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const searchTools = agent.retrievalMode === "tool" && canSearch ? [SEARCH_TOOL] : [];
   const reminders = agent.remindersEnabled && input.reminders ? input.reminders : undefined;
   const reminderTools = reminders ? [...REMINDER_TOOLS] : [];
-  const reserved = [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES];
+  const sender = agent.email && deps.mailer ? { id: agent.id, name: agent.name, email: agent.email } : undefined;
+  const email = sender ? { sender, origin: input.email ?? { userId: null, conversationId: null, userEmail: null } } : undefined;
+  const reserved = [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES];
   const toolbox = await (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })))(agent, reserved);
   try {
-    return await runLoop(deps, input, { canSearch, tools: [...searchTools, ...reminderTools, ...toolbox.definitions()], toolbox, reminders });
+    return await runLoop(deps, input, { canSearch, tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...toolbox.definitions()], toolbox, reminders, email });
   } finally {
     await toolbox.close();
   }
@@ -153,7 +161,7 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
 async function runLoop(
   deps: RuntimeDeps,
   input: RunInput,
-  ctx: { canSearch: boolean; tools: ChatTool[]; toolbox: McpToolbox; reminders: ReminderContext | undefined },
+  ctx: { canSearch: boolean; tools: ChatTool[]; toolbox: McpToolbox; reminders: ReminderContext | undefined; email: { sender: EmailSender; origin: EmailContext } | undefined },
 ): Promise<RunOutput> {
   const { agent } = input;
   const { toolbox } = ctx;
@@ -162,12 +170,13 @@ async function runLoop(
   const usage = { prompt: 0, completion: 0 };
   const log: ToolCallLog[] = [];
   let toolCalls = 0;
+  let emailsSent = 0;
 
   const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, reminders: !!ctx.reminders, timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId }, timeZone }),
     },
   ];
   for (const m of input.history) messages.push({ role: m.role, content: m.content });
@@ -226,6 +235,16 @@ async function runLoop(
         const started = Date.now();
         result = await callReminderTool(deps.sql, ctx.reminders, call.function.name, call.function.arguments);
         log.push({ name: call.function.name, server: "erinnerungen", ok: !result.startsWith("Fehler:"), ms: Date.now() - started });
+      } else if (ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name)) {
+        const started = Date.now();
+        if (emailsSent >= MAX_EMAILS_PER_RUN) {
+          result = `Fehler: Pro Anfrage höchstens ${MAX_EMAILS_PER_RUN} E-Mails.`;
+        } else {
+          emailsSent++;
+          const emailDeps: EmailDeps = { sql: deps.sql, settings: deps.settings, mailer: deps.mailer };
+          result = await callEmailTool(emailDeps, ctx.email.sender, ctx.email.origin, call.function.arguments);
+        }
+        log.push({ name: call.function.name, server: "email", ok: !result.startsWith("Fehler:"), ms: Date.now() - started });
       } else if (toolbox.has(call.function.name)) {
         result = await toolbox.call(call.function.name, call.function.arguments);
         const entry = toolbox.log.at(-1);

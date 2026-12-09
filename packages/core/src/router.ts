@@ -148,6 +148,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
       spaceIds,
       timeZone: settings.chat.timezone,
       reminders: { userId: user.id, agentId: agent.id, conversationId, timeZone: settings.chat.timezone },
+      email: { userId: user.id, conversationId, userEmail: user.email },
     });
     await sql.begin(async (tx) => {
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;

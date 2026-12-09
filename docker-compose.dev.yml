@@ -2,6 +2,7 @@
 #   ./scripts/setup.sh                      # einmalig: .env erzeugen, Image bauen, Stack starten
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter „KI-Modelle“ eintragen: URL http://fake-llm:11500/v1, Modelle fake-chat / fake-embed
+# Mails der Agenten landen in Mailpit: http://localhost:8025 (Postfix liefert dorthin aus, nichts verlässt den Rechner)
 # Unter „Tools (MCP)“ lässt sich der Demo-Server http://fake-mcp:11600/mcp anbinden (Header: Authorization = Bearer dev-token)
 x-build: &build
   build: .
@@ -10,6 +11,16 @@ services:
   server: *build
   worker: *build
   gateway: *build
+  mail:
+    build: deploy/mail
+    environment:
+      MAIL_HOSTNAME: mail.zorma.test
+      MAIL_RELAYHOST: "[mailpit]:1025"
+  mailpit:
+    image: axllent/mailpit:v1.34
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
   fake-llm:
     image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./scripts/setup.sh ausführen}
     command: ["tools/fake-llm.ts"]

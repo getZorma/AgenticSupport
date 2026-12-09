@@ -3,6 +3,7 @@ import {
   claimDueReminders,
   createBoss,
   createLlm,
+  createSmtpMailer,
   createSql,
   extractText,
   fireReminder,
@@ -26,7 +27,7 @@ const env = loadEnv();
 const sql = createSql(env);
 await migrate(sql);
 const settings = await SettingsStore.create(sql, env.SECRET_KEY, { watch: true });
-const deps = { sql, settings, llm: createLlm(settings) };
+const deps = { sql, settings, llm: createLlm(settings), mailer: createSmtpMailer(env.SMTP_URL) };
 const boss = await createBoss(env, { worker: true });
 
 /** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */

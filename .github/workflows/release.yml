@@ -1,4 +1,5 @@
-# Release: bei einem Tag wie v1.2.0 Image bauen und in die GitHub Container Registry pushen,
+# Release: bei einem Tag wie v1.2.0 das App-Image und das Postfix-Image für den E-Mail-Versand der Agenten
+# (deploy/mail, Tag <version>-mail) bauen und in die GitHub Container Registry pushen,
 # dann den Installer (setup.sh) und ein Offline-Paket der Images als Release-Assets veröffentlichen.
 # Kunden laden nur setup.sh herunter:
 #   curl -fsSLO https://github.com/getZorma/AgenticSupport/releases/latest/download/setup.sh && bash setup.sh
@@ -41,6 +42,17 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Postfix-Image: gleicher Paketname, Tag mit Suffix -mail (kein zweites GHCR-Paket nötig)
+      - uses: docker/build-push-action@v6
+        with:
+          context: deploy/mail
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}-mail
+            ${{ steps.meta.outputs.image }}:latest-mail
+          cache-from: type=gha,scope=mail
+          cache-to: type=gha,mode=max,scope=mail
+
       - name: Installer bauen
         run: |
           scripts/build-installer.sh \
@@ -53,8 +65,8 @@ jobs:
         run: |
           img="${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}"
           pg=$(grep -oE 'pgvector/pgvector:[^ ]+' docker-compose.yml)
-          docker pull "$img" && docker pull "$pg"
-          docker save "$img" "$pg" | gzip > "dist/zorma-images-${{ steps.meta.outputs.version }}.tar.gz"
+          docker pull "$img" && docker pull "${img}-mail" && docker pull "$pg"
+          docker save "$img" "${img}-mail" "$pg" | gzip > "dist/zorma-images-${{ steps.meta.outputs.version }}.tar.gz"
 
       - name: Release veröffentlichen
         env:

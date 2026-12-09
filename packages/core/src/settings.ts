@@ -3,6 +3,7 @@ import type { Sql } from "./db.ts";
 import { keepSecret, maskSecret, SecretBox } from "./secrets.ts";
 import { isValidTimeZone } from "./reminders.ts";
 import { hostIpSchema, ignoreTlsErrorsSchema } from "./net.ts";
+import { m365SettingsSchema, type M365Settings } from "./m365.ts";
 
 /**
  * Laufzeit-Einstellungen – gepflegt im Dashboard, gespeichert in der Tabelle `settings`.
@@ -42,11 +43,9 @@ export const chatSettingsSchema = z.object({
 
 export const telegramSettingsSchema = z.object({ enabled: z.boolean().default(false), botToken: z.string().default("") });
 export const discordSettingsSchema = z.object({ enabled: z.boolean().default(false), botToken: z.string().default("") });
+/** Zugangsdaten (App-ID, Secret, Tenant) kommen aus dem Abschnitt `m365`. */
 export const teamsSettingsSchema = z.object({
   enabled: z.boolean().default(false),
-  clientId: z.string().trim().default(""),
-  clientSecret: z.string().default(""),
-  tenantId: z.string().trim().default(""),
   socketMode: z.boolean().default(false),
   /** Öffentliche Adresse, unter der der Teams-Endpunkt erreichbar ist (nur zur Anzeige/Manifest). */
   publicUrl: z.string().trim().default(""),
@@ -85,6 +84,7 @@ export type Settings = {
   chat: ChatSettings;
   mail: MailSettings;
   assist: AssistSettings;
+  m365: M365Settings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
   index: IndexState | null;
 };
@@ -96,9 +96,10 @@ const SECTIONS = {
   chat: { key: "chat", schema: chatSettingsSchema, secrets: [] },
   mail: { key: "mail", schema: mailSettingsSchema, secrets: [] },
   assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
+  m365: { key: "m365", schema: m365SettingsSchema, secrets: ["clientSecret"] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
-  teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: ["clientSecret"] },
+  teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: [] },
 } as const;
 
 export type SettingsSection = keyof typeof SECTIONS;
@@ -202,6 +203,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     chat: load("chat"),
     mail: load("mail"),
     assist: load("assist"),
+    m365: load("m365"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },
     index: index?.dimensions ? index : null,
   };

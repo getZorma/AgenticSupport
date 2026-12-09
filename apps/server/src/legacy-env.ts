@@ -32,13 +32,8 @@ export async function importLegacyEnv(sql: Sql, store: SettingsStore, env = proc
   if (env.TELEGRAM_BOT_TOKEN) await store.save("telegram", { enabled: true, botToken: env.TELEGRAM_BOT_TOKEN });
   if (env.DISCORD_BOT_TOKEN) await store.save("discord", { enabled: true, botToken: env.DISCORD_BOT_TOKEN });
   if (env.CLIENT_ID) {
-    await store.save("teams", {
-      enabled: true,
-      clientId: env.CLIENT_ID,
-      clientSecret: env.CLIENT_SECRET ?? "",
-      tenantId: env.TENANT_ID ?? "",
-      socketMode: env.TEAMS_SOCKET_MODE === "true",
-    });
+    await store.save("m365", { clientId: env.CLIENT_ID, clientSecret: env.CLIENT_SECRET ?? "", tenantId: env.TENANT_ID ?? "" });
+    await store.save("teams", { enabled: true, socketMode: env.TEAMS_SOCKET_MODE === "true" });
   }
   // Alter Index-Zustand bleibt gültig; fehlt er, wird er aus der .env übernommen
   if (!store.get().index && env.EMBEDDING_MODEL && env.EMBEDDING_DIMENSIONS) {

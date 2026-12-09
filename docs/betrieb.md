@@ -89,7 +89,29 @@ Außerdem im Dashboard:
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
-- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen.
+- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
+
+### Microsoft 365 (Teams und Anmeldung)
+
+Unter *Einstellungen › Microsoft 365* wird **eine** App-Registrierung aus Entra ID hinterlegt: Tenant-ID, Client-ID und Client-Secret. Diese App nutzen zwei Funktionen, die sich **unabhängig voneinander** ein- und ausschalten lassen:
+
+- **Teams-Kanal:** Schalter unter *Kanäle › Microsoft Teams* (siehe §5).
+- **Anmeldung mit Microsoft:** Schalter direkt in der Sektion. Admins melden sich dann mit ihrem Microsoft-Konto am Dashboard an (OpenID Connect, Authorization Code Flow mit PKCE).
+
+Einrichtung in Entra ID:
+1. *App-Registrierungen › Neue Registrierung*, Kontotyp „Nur Konten in diesem Organisationsverzeichnis“ (Single Tenant).
+2. *Authentifizierung › Plattform hinzufügen › Web*: die **Redirect-URI** eintragen, die das Dashboard anzeigt (`https://<dashboard>/api/v1/auth/m365/callback`). Nur für die Anmeldung nötig. Läuft das Dashboard hinter einem Proxy unter einer anderen Adresse, im Feld *Adresse des Dashboards* die öffentliche Adresse eintragen.
+3. *Zertifikate & Geheimnisse*: geheimen Clientschlüssel erzeugen und den **Wert** (nicht die Secret-ID) eintragen. Das Ablaufdatum notieren.
+4. *API-Berechtigungen*: Microsoft Graph, delegiert: `openid`, `profile`, `email`, `User.Read`. Danach *Administratorzustimmung erteilen*.
+
+Prüfen:
+- **Verbindung testen** holt Tokens per Client Credentials. Damit sind Tenant, App-ID und Secret geprüft, auch das Bot-Framework-Token für Teams. Angezeigt werden außerdem alle erteilten **Anwendungsberechtigungen**. Typische Fehler wie ein falsches oder abgelaufenes Secret werden im Klartext erklärt.
+- **Anmeldung testen** führt eine echte Anmeldung mit dem eigenen Microsoft-Konto durch, ohne eine Sitzung anzulegen. Das Ergebnis zeigt die erteilten **delegierten Berechtigungen** und das Ergebnis von Graph `/me`. Außerdem steht dort, mit welchem Admin-Konto die Anmeldung zugeordnet würde.
+
+Zuordnung und Sicherheit:
+- Anmelden dürfen sich nur Konten aus dem eingetragenen Tenant, und nur, wenn es ein **Admin-Konto mit derselben E-Mail-Adresse** gibt (`email`, `preferred_username` oder `upn` aus dem ID-Token). Bei der ersten Anmeldung wird die Entra-Objekt-ID fest gespeichert. Danach zählt nur noch sie. Neue Admins werden **nicht** automatisch angelegt.
+- Die **Passwort-Anmeldung bleibt** als Notzugang bestehen, z. B. wenn das Secret abläuft.
+- Abschalten der Anmeldung, ein Wechsel von App oder Tenant und eine geänderte E-Mail-Adresse beenden die Microsoft-Sitzungen der Betroffenen sofort. Unter *Nutzer* lässt sich die Verknüpfung auch von Hand lösen.
 
 **Sichtbarkeit von Agenten:**
 - *Global:* alle Nutzer
@@ -263,8 +285,8 @@ Alle drei Kanäle laufen im Dienst `gateway`. Aktiviert und konfiguriert werden 
 4. Es ist **nur eine ausgehende Verbindung** nötig. Der Bot antwortet in Direktnachrichten, bei @Erwähnung und auf Antworten auf seine Nachrichten.
 
 ### Microsoft Teams
-1. **Entra ID › App-Registrierungen:** neue App (Single Tenant) anlegen und ein Client-Secret erzeugen. App-ID, Secret und Tenant-ID im Dashboard eintragen.
-2. **Azure-Portal › Azure Bot** anlegen: Typ „Single Tenant“ mit der App-ID aus Schritt 1. Als Messaging-Endpunkt die Adresse eintragen, die das Dashboard anzeigt (`https://<öffentlicher-host>/api/messages`). Unter *Kanäle* **Microsoft Teams** aktivieren.
+1. **App-Registrierung:** unter *Einstellungen › Microsoft 365* eintragen und *Verbindung testen* (siehe §3). Dieselbe App kann auch für die Anmeldung am Dashboard dienen. Wer von einer älteren Version kommt: Die bisherigen Teams-Zugangsdaten werden beim Update automatisch dorthin übernommen.
+2. **Azure-Portal › Azure Bot** anlegen: Typ „Single Tenant“ mit derselben App-ID. Als Messaging-Endpunkt die Adresse eintragen, die das Dashboard anzeigt (`https://<öffentlicher-host>/api/messages`). Unter *Kanäle* **Microsoft Teams** aktivieren.
 3. **Reverse Proxy:** `https://<öffentlicher-host>/api/messages` auf Port 3978 des Servers weiterleiten (`TEAMS_BIND` in der `.env`, Standard `127.0.0.1:3978`).
 4. **App-Paket:** Im Dashboard *App-Paket herunterladen*. Das ZIP ist fertig ausgefüllt. Es wird im Teams Admin Center hochgeladen und freigegeben. Die Icons sind noch Platzhalter.
 5. Die Nutzerkennung ist die Entra-Object-ID. Verknüpft wird per Code wie bei den anderen Kanälen. Automatisches SSO ist für Phase 2 geplant.

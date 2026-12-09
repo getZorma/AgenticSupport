@@ -41,7 +41,7 @@ export function App() {
       </Centered>
     );
   if (auth.data.setupRequired) return <SetupPage />;
-  if (!auth.data.user) return <LoginPage />;
+  if (!auth.data.user) return <LoginPage m365Login={auth.data.m365Login} />;
   return <Shell user={auth.data.user.displayName} />;
 }
 

@@ -6,6 +6,7 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Sql } from "./db.ts";
 import type { ChatTool } from "./llm.ts";
+import { fetchFor } from "./net.ts";
 import { keepSecret, maskSecret, type SecretBox } from "./secrets.ts";
 
 /**
@@ -32,7 +33,15 @@ export type McpToolInfo = {
   destructive?: boolean;
 };
 
-export type McpConnection = { url: string; transport: McpTransportMode; headers: McpHeader[] };
+export type McpConnection = {
+  url: string;
+  transport: McpTransportMode;
+  headers: McpHeader[];
+  /** Optionale feste IP für den Hostnamen der URL (interner DNS). */
+  hostIp?: string;
+  /** Zertifikat nicht prüfen (selbstsignierte Zertifikate). */
+  ignoreTlsErrors?: boolean;
+};
 
 export type McpProbeResult = {
   serverInfo: { name: string; version: string; title?: string };
@@ -85,9 +94,8 @@ function shouldFallBackToSse(err: unknown): boolean {
 
 async function connectWith(mode: Exclude<McpTransportMode, "auto">, conn: McpConnection): Promise<Client> {
   const url = new URL(conn.url);
-  const requestInit: RequestInit = { headers: headersInit(conn.headers) };
-  const transport: Transport =
-    mode === "sse" ? new SSEClientTransport(url, { requestInit }) : new StreamableHTTPClientTransport(url, { requestInit });
+  const opts = { requestInit: { headers: headersInit(conn.headers) } satisfies RequestInit, fetch: fetchFor(conn.url, conn) };
+  const transport: Transport = mode === "sse" ? new SSEClientTransport(url, opts) : new StreamableHTTPClientTransport(url, opts);
   const client = new Client(CLIENT_INFO, { capabilities: {} });
   try {
     await withTimeout(client.connect(transport, { timeout: CONNECT_TIMEOUT_MS }), CONNECT_TIMEOUT_MS, "Verbindungsaufbau");
@@ -325,6 +333,8 @@ type McpServerRow = {
   url: string;
   transport: McpTransportMode;
   headers: McpHeader[];
+  hostIp: string;
+  ignoreTlsErrors: boolean;
   enabledTools: string[] | null;
   tools: McpToolInfo[];
 };
@@ -335,7 +345,7 @@ export const filterEnabledTools = (tools: McpToolInfo[], enabled: string[] | nul
 /** Lädt die aktiven MCP-Server eines Agenten (ohne Verbindung aufzubauen). */
 export async function loadAgentToolbox(sql: Sql, secrets: SecretBox, agentId: string, opts: { reserved?: string[] } = {}): Promise<McpToolbox> {
   const rows = await sql<McpServerRow[]>`
-    select s.id, s.slug, s.name, s.url, s.transport, s.headers, s.enabled_tools, s.tools
+    select s.id, s.slug, s.name, s.url, s.transport, s.headers, s.host_ip, s.ignore_tls_errors, s.enabled_tools, s.tools
     from agent_mcp_servers x join mcp_servers s on s.id = x.server_id
     where x.agent_id = ${agentId} and s.enabled
     order by s.slug`;
@@ -344,7 +354,7 @@ export async function loadAgentToolbox(sql: Sql, secrets: SecretBox, agentId: st
     id: r.id,
     slug: r.slug,
     name: r.name,
-    connection: { url: r.url, transport: r.transport, headers: decryptHeaders(secrets, r.headers) },
+    connection: { url: r.url, transport: r.transport, headers: decryptHeaders(secrets, r.headers), hostIp: r.hostIp, ignoreTlsErrors: r.ignoreTlsErrors },
     tools: filterEnabledTools(r.tools, r.enabledTools),
   }));
   return new McpToolbox(servers, opts);

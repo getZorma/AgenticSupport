@@ -103,7 +103,7 @@ export type Overview = {
   recentRuns: Run[];
 };
 
-export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; embeddingModel: string; embeddingBatchSize: number };
+export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; embeddingModel: string; embeddingBatchSize: number; hostIp: string; ignoreTlsErrors: boolean };
 export type KnowledgeSettings = { textSearchConfig: string; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string };
 export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean; timezone: string };
 export type MailSettings = {
@@ -182,7 +182,7 @@ export type Source = {
   spaceId: string;
   type: "upload" | "wikijs";
   name: string;
-  config: { baseUrl?: string; apiKey?: string; pathPrefix?: string; locale?: string };
+  config: { baseUrl?: string; apiKey?: string; pathPrefix?: string; locale?: string; hostIp?: string; ignoreTlsErrors?: boolean };
   documents: number;
   lastSyncAt: string | null;
   lastError: string | null;
@@ -271,6 +271,8 @@ export type McpServer = {
   url: string;
   transport: McpTransport;
   headers: McpHeader[]; // Werte maskiert
+  hostIp: string; // leer = normale Namensauflösung
+  ignoreTlsErrors: boolean;
   enabled: boolean;
   enabledTools: string[] | null; // null = alle
   tools: McpTool[];
@@ -279,7 +281,7 @@ export type McpServer = {
   lastError: string | null;
   agentIds: string[];
 };
-export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "enabled" | "enabledTools">;
+export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "hostIp" | "ignoreTlsErrors" | "enabled" | "enabledTools">;
 export type McpTestResult =
   | { ok: true; ms: number; serverInfo: McpServerInfo; transport: Exclude<McpTransport, "auto">; tools: McpTool[] }
   | { ok: false; ms: number; error: string };

@@ -12,6 +12,7 @@ export * from "./router.ts";
 export * from "./humanize.ts";
 export * from "./jobs.ts";
 export * from "./mcp.ts";
+export * from "./net.ts";
 export * from "./reminders.ts";
 export * from "./email.ts";
 export * from "./scheduled.ts";

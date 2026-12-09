@@ -9,7 +9,9 @@ import {
   EmptyHint,
   ErrorBox,
   Field,
+  ConnectionOptions,
   Hint,
+  hostIpError,
   Loading,
   PageHeader,
   SecretField,
@@ -28,7 +30,7 @@ const TRANSPORTS = [
   { id: "sse", label: "HTTP+SSE (älter)", description: "Für ältere Server, meist unter …/sse." },
 ];
 
-const emptyServer: McpServerInput = { slug: "", name: "", description: "", url: "", transport: "auto", headers: [], enabled: true, enabledTools: null };
+const emptyServer: McpServerInput = { slug: "", name: "", description: "", url: "", transport: "auto", headers: [], hostIp: "", ignoreTlsErrors: false, enabled: true, enabledTools: null };
 
 export function ToolsPage() {
   const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => api.get<McpServer[]>("/mcp-servers") });
@@ -181,7 +183,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
   const qc = useQueryClient();
   const [form, setForm] = useState<McpServerInput>(() =>
     server
-      ? { slug: server.slug, name: server.name, description: server.description, url: server.url, transport: server.transport, headers: server.headers, enabled: server.enabled, enabledTools: server.enabledTools }
+      ? { slug: server.slug, name: server.name, description: server.description, url: server.url, transport: server.transport, headers: server.headers, hostIp: server.hostIp ?? "", ignoreTlsErrors: server.ignoreTlsErrors ?? false, enabled: server.enabled, enabledTools: server.enabledTools }
       : { ...emptyServer, headers: [{ name: "Authorization", value: "" }] },
   );
   const [slugTouched, setSlugTouched] = useState(!!server);
@@ -203,6 +205,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
             : undefined
       : undefined,
     url: !form.url ? "Bitte die Adresse angeben" : !/^https?:\/\/\S+$/.test(form.url.trim()) ? "Bitte eine vollständige URL mit http:// oder https:// angeben" : undefined,
+    hostIp: hostIpError(form.hostIp),
   };
   const invalid = Object.values(errors).some(Boolean);
   const cleanHeaders = () => form.headers.filter((h) => h.name.trim() && h.value).map((h) => ({ name: h.name.trim(), value: h.value }));
@@ -211,7 +214,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
     setTesting(true);
     setTest(undefined);
     try {
-      setTest(await api.post<McpTestResult>("/mcp-servers/test", { ...(server ? { id: server.id } : {}), url: form.url.trim(), transport: form.transport, headers: cleanHeaders() }));
+      setTest(await api.post<McpTestResult>("/mcp-servers/test", { ...(server ? { id: server.id } : {}), url: form.url.trim(), transport: form.transport, headers: cleanHeaders(), hostIp: form.hostIp.trim(), ignoreTlsErrors: form.ignoreTlsErrors }));
     } catch (err) {
       setTest({ ok: false, ms: 0, error: errorMessage(err) });
     } finally {
@@ -221,7 +224,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
 
   const save = async () => {
     setBusy(true);
-    const body = { ...form, name: form.name.trim(), url: form.url.trim(), headers: cleanHeaders() };
+    const body = { ...form, name: form.name.trim(), url: form.url.trim(), headers: cleanHeaders(), hostIp: form.hostIp.trim() };
     let saved: McpServer | undefined;
     const ok = await tryToast(async () => {
       if (server) {
@@ -294,6 +297,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
         />
         <SelectField label="Protokoll" value={form.transport} onChange={(v) => set({ transport: v as McpServerInput["transport"] })} options={TRANSPORTS} />
       </div>
+      <ConnectionOptions value={form} onChange={set} url={form.url} />
 
       <div className="flex flex-col gap-2">
         <div className="text-sm font-medium text-foreground">Anmeldung (HTTP-Header)</div>
@@ -317,7 +321,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="secondary" onPress={runTest} isPending={testing} isDisabled={!!errors.url}>
+        <Button variant="secondary" onPress={runTest} isPending={testing} isDisabled={!!errors.url || !!errors.hostIp}>
           <PlugZap className="size-4" /> Verbindung testen
         </Button>
         {test && (

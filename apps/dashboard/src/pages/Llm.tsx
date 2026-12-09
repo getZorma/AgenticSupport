@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
 import { CheckCircle2, PlugZap, XCircle } from "lucide-react";
 import { api, errorMessage, SECRET_MASK, type LlmSettings, type LlmTestResult, type Settings } from "../api.ts";
-import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, SecretField, Section, withToast } from "../ui.tsx";
+import { ComboField, ErrorBox, Field, ConnectionOptions, Hint, hostIpError, Loading, NumberInput, PageHeader, SecretField, Section, withToast } from "../ui.tsx";
 
 export function LlmPage() {
   const qc = useQueryClient();
@@ -23,6 +23,7 @@ export function LlmPage() {
   if (q.isError) return <ErrorBox error={q.error} />;
   const f = form!;
   const set = (patch: Partial<LlmSettings>) => setForm({ ...f, ...patch });
+  const ipError = hostIpError(f.hostIp ?? "");
   const urlError = f.baseUrl && !/^https?:\/\/\S+$/.test(f.baseUrl) ? "Bitte eine vollständige URL mit http:// oder https:// angeben" : undefined;
   const models = test?.models ?? [];
 
@@ -35,6 +36,8 @@ export function LlmPage() {
         await api.post<LlmTestResult>("/settings/llm/test", {
           baseUrl: f.baseUrl.trim(),
           apiKey: f.apiKey,
+          hostIp: (f.hostIp ?? "").trim(),
+          ignoreTlsErrors: f.ignoreTlsErrors ?? false,
           ...(f.chatModel ? { chatModel: f.chatModel } : {}),
           ...(f.embeddingModel ? { embeddingModel: f.embeddingModel } : {}),
         }),
@@ -48,7 +51,7 @@ export function LlmPage() {
 
   const save = async () => {
     setSaving(true);
-    const res = await withToast(() => api.put<{ settings: Settings; reindex: boolean }>("/settings/llm", { ...f, baseUrl: f.baseUrl.trim() }), "KI-Einstellungen gespeichert");
+    const res = await withToast(() => api.put<{ settings: Settings; reindex: boolean }>("/settings/llm", { ...f, baseUrl: f.baseUrl.trim(), hostIp: (f.hostIp ?? "").trim() }), "KI-Einstellungen gespeichert");
     setSaving(false);
     if (res) {
       qc.setQueryData(["settings"], res.settings);
@@ -58,7 +61,7 @@ export function LlmPage() {
     }
   };
 
-  const canSave = !!f.baseUrl && !urlError && !!f.chatModel && !!f.embeddingModel && f.embeddingBatchSize >= 1;
+  const canSave = !!f.baseUrl && !urlError && !ipError && !!f.chatModel && !!f.embeddingModel && f.embeddingBatchSize >= 1;
 
   return (
     <>
@@ -88,8 +91,11 @@ export function LlmPage() {
           />
           <SecretField label="API-Key" mask={SECRET_MASK} value={f.apiKey} onChange={(v) => set({ apiKey: v })} placeholder="leer lassen, wenn nicht nötig" />
         </div>
+        <div className="mt-4">
+          <ConnectionOptions value={{ hostIp: f.hostIp ?? "", ignoreTlsErrors: f.ignoreTlsErrors ?? false }} onChange={set} url={f.baseUrl} />
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button variant="secondary" onPress={runTest} isPending={testing} isDisabled={!f.baseUrl || !!urlError}>
+          <Button variant="secondary" onPress={runTest} isPending={testing} isDisabled={!f.baseUrl || !!urlError || !!ipError}>
             <PlugZap className="size-4" /> Verbindung testen
           </Button>
           {test && !test.modelsError && <span className="text-sm text-success">{test.models.length} Modelle gefunden</span>}

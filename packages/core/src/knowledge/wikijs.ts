@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Sql } from "../db.ts";
 import { htmlToText } from "./parse.ts";
+import { fetchFor, hostIpSchema, ignoreTlsErrorsSchema } from "../net.ts";
 import { indexDocumentText, markDocumentFailed, type IndexDeps } from "./indexer.ts";
 
 export const wikiJsConfigSchema = z.object({
@@ -10,6 +11,10 @@ export const wikiJsConfigSchema = z.object({
   pathPrefix: z.string().default(""),
   /** Nur diese Sprache, z. B. "de" */
   locale: z.string().optional(),
+  /** Optionale feste IP für den Hostnamen der Wiki.js-Adresse (interner DNS). */
+  hostIp: hostIpSchema,
+  /** Zertifikat des Wikis nicht prüfen (selbstsignierte Zertifikate). */
+  ignoreTlsErrors: ignoreTlsErrorsSchema,
 });
 export type WikiJsConfig = z.infer<typeof wikiJsConfigSchema>;
 
@@ -21,9 +26,9 @@ export class WikiJsClient {
   readonly #config: WikiJsConfig;
   readonly #fetch: typeof fetch;
 
-  constructor(config: WikiJsConfig, fetchImpl: typeof fetch = fetch) {
+  constructor(config: WikiJsConfig, fetchImpl?: typeof fetch) {
     this.#config = config;
-    this.#fetch = fetchImpl;
+    this.#fetch = fetchImpl ?? fetchFor(config.baseUrl, config);
   }
 
   async #query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {

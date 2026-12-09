@@ -116,6 +116,17 @@ Gut zu wissen:
 - **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
 - Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 
+### Interne Adressen (MCP-Server, Wiki.js, KI-Endpunkt)
+
+Die Zorma-Container lösen Namen über den DNS-Server des Docker-Hosts auf. Einträge in `/etc/hosts` des Hosts gelten in den Containern **nicht**. Für Dienste im internen Netz haben MCP-Server, Wiki.js-Anbindungen und der KI-Endpunkt deshalb den ausklappbaren Bereich **Erweiterte Verbindungsoptionen**:
+
+- **Interne IP-Adresse:** Zorma verbindet sich für den Namen aus der Adresse direkt mit dieser IP (IPv4 oder IPv6). Die Adresse bleibt unverändert, Zertifikat und Host-Header passen also weiter zum Namen.
+- **SSL-Fehler ignorieren:** Das Zertifikat wird nicht geprüft, z. B. bei selbstsignierten oder abgelaufenen Zertifikaten. Die Verbindung bleibt verschlüsselt, ist aber nicht mehr gegen Mithörer abgesichert. Nur im vertrauenswürdigen internen Netz nutzen.
+
+Gut zu wissen:
+- Die IP muss vom Docker-Host aus erreichbar sein. Überschneidet sich das interne Netz mit den Docker-Netzen (`172.17.0.0/16` usw.), den Adressbereich von Docker ändern (`default-address-pools` in `/etc/docker/daemon.json`).
+- Bei vielen internen Namen ist ein interner DNS-Server bequemer: in einer `docker-compose.override.yml` bei `server` und `worker` `dns:` auf den internen DNS-Server setzen.
+
 ### Erinnerungen und geplante Aufgaben
 
 Nutzer können Agenten im Chat bitten, sich später von selbst zu melden:

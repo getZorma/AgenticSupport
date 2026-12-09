@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Sql } from "./db.ts";
 import { keepSecret, maskSecret, SecretBox } from "./secrets.ts";
 import { isValidTimeZone } from "./reminders.ts";
+import { hostIpSchema, ignoreTlsErrorsSchema } from "./net.ts";
 
 /**
  * Laufzeit-Einstellungen – gepflegt im Dashboard, gespeichert in der Tabelle `settings`.
@@ -13,6 +14,10 @@ export const llmSettingsSchema = z.object({
   chatModel: z.string().trim().default(""),
   embeddingModel: z.string().trim().default(""),
   embeddingBatchSize: z.number().int().min(1).max(512).default(32),
+  /** Optionale feste IP für den Hostnamen der Endpunkt-URL (interner DNS). */
+  hostIp: hostIpSchema,
+  /** Zertifikat des Endpunkts nicht prüfen (selbstsignierte Zertifikate). */
+  ignoreTlsErrors: ignoreTlsErrorsSchema,
 });
 
 export const knowledgeSettingsSchema = z.object({

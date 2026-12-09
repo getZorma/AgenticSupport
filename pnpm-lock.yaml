@@ -315,13 +315,16 @@ importers:
         version: 10.6.4
       openai:
         specifier: ^7.71.0
-        version: 7.71.0(undici@6.29.2)(ws@8.23.1)(zod@4.6.7)
+        version: 7.71.0(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
       pg-boss:
         specifier: ^12.41.0
         version: 12.41.0(@opentelemetry/api@1.10.0)
       postgres:
         specifier: ^4.2.0
         version: 4.2.0
+      undici:
+        specifier: ^8.14.1
+        version: 8.14.1
       unpdf:
         specifier: ~2.2.3
         version: 2.2.3
@@ -2024,6 +2027,10 @@ packages:
     resolution: {integrity: sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==}
     engines: {node: '>=18.17'}
 
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
+
   universalify@0.2.0:
     resolution: {integrity: sha512-CJ1QgKmNg3CwvAv/kOFmtnEN05f0D/cn9QntgNOQlQF9dgvVTHj3t+8JPdjqawCHk7V/KA+fbUqzZ9XWhcqPUg==}
     engines: {node: '>= 4.0.0'}
@@ -3390,9 +3397,9 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@7.71.0(undici@6.29.2)(ws@8.23.1)(zod@4.6.7):
+  openai@7.71.0(undici@8.14.1)(ws@8.23.1)(zod@4.6.7):
     optionalDependencies:
-      undici: 6.29.2
+      undici: 8.14.1
       ws: 8.23.1
       zod: 4.6.7
 
@@ -3795,6 +3802,8 @@ snapshots:
   undici-types@8.9.0: {}
 
   undici@6.29.2: {}
+
+  undici@8.14.1: {}
 
   universalify@0.2.0: {}
 

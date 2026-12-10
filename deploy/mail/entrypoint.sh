@@ -133,6 +133,17 @@ prev=\$(ls -t "$MAILLOG".* 2> /dev/null | head -n 1)
 } | tail -c 2097152
 EOF
   chmod 755 "$WWW/cgi-bin/maillog"
+  # Dashboard-Knopf „Jetzt erneut zustellen“: POST /cgi-bin/flush?id=<Queue-ID> stellt eine verzögerte Mail sofort erneut zu
+  cat > "$WWW/cgi-bin/flush" << 'EOF'
+#!/bin/sh
+reply() { printf 'Status: %s\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n%s\n' "$1" "$2"; }
+[ "${REQUEST_METHOD:-}" = POST ] || { reply "405 Method Not Allowed" "Nur POST"; exit 0; }
+id=${QUERY_STRING#id=}
+case $id in "" | *[!0-9A-Za-z]*) reply "400 Bad Request" "Ungültige Queue-ID"; exit 0 ;; esac
+[ ${#id} -ge 6 ] && [ ${#id} -le 20 ] || { reply "400 Bad Request" "Ungültige Queue-ID"; exit 0; }
+if out=$(postqueue -i "$id" 2>&1); then reply "200 OK" "ok"; else reply "500 Internal Server Error" "$out"; fi
+EOF
+  chmod 755 "$WWW/cgi-bin/flush"
   printf '/cgi-bin:zorma:%s\n' "$MAIL_API_TOKEN" > /etc/httpd.conf
   chmod 644 /etc/httpd.conf
   busybox-extras httpd -p 8026 -h "$WWW" -c /etc/httpd.conf -u nobody &

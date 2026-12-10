@@ -2,10 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createDeliveryTracker,
+  DeliveryRetryError,
   describeDeliveryProblem,
   overallDeliveryState,
   parseMailLog,
   planDeliveryUpdates,
+  retryDelivery,
   type DeliveryRow,
   type TrackedMail,
 } from "../src/index.ts";
@@ -175,4 +177,67 @@ test("createDeliveryTracker: „off“ schaltet ab", async () => {
   tracker.start();
   assert.deepEqual(await tracker.sync(), { enabled: false, lastSyncAt: null, error: null });
   tracker.stop();
+});
+
+// ---- Erneut zustellen -----------------------------------------------------------------------
+
+test("createDeliveryTracker.retry: POST an die flush-Schnittstelle neben dem Log, mit Anmeldung", async () => {
+  const seen: { url: string; method: string | undefined; auth: string | null }[] = [];
+  const tracker = createDeliveryTracker({
+    sql: noSql,
+    url: "http://mail:8026/cgi-bin/maillog",
+    token: "geheim",
+    fetchImpl: (async (url: URL, init: RequestInit) => {
+      seen.push({ url: String(url), method: init.method, auth: new Headers(init.headers).get("authorization") });
+      return new Response("ok\n", { status: 200 });
+    }) as unknown as typeof fetch,
+  });
+  await tracker.retry("B025638B455");
+  assert.deepEqual(seen, [{ url: "http://mail:8026/cgi-bin/flush?id=B025638B455", method: "POST", auth: `Basic ${Buffer.from("zorma:geheim").toString("base64")}` }]);
+});
+
+test("createDeliveryTracker.retry: Fehler werden verständlich gemeldet", async () => {
+  const make = (fetchImpl: typeof fetch, url = "http://mail:8026/cgi-bin/maillog") => createDeliveryTracker({ sql: noSql, url, token: "t", fetchImpl });
+  const respond = (status: number, text = "") => make((async () => new Response(text, { status })) as unknown as typeof fetch);
+  await assert.rejects(respond(401).retry("ABC123"), /lehnt die Anmeldung ab/);
+  await assert.rejects(respond(404).retry("ABC123"), /älteren Version/);
+  await assert.rejects(respond(500, "postqueue: fatal").retry("ABC123"), /HTTP 500.*postqueue: fatal/);
+  const refused = make((async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  }) as unknown as typeof fetch);
+  await assert.rejects(refused.retry("ABC123"), /nicht erreichbar/);
+  await assert.rejects(make((async () => assert.fail("kein Abruf erwartet")) as unknown as typeof fetch, "off").retry("ABC123"), /abgeschaltet/);
+});
+
+/** Fake-Datenbank: Mail und gespeicherte Zustellergebnisse (vor und nach dem Abgleich mit dem Log). */
+function retrySql(mail: object | undefined, before: { recipient: string; status: string }[], after = before) {
+  let deliveries = 0;
+  return (async (strings: TemplateStringsArray) => {
+    const text = strings.join("?");
+    if (text.includes("from emails")) return mail ? [mail] : [];
+    if (text.includes("from email_deliveries")) return deliveries++ === 0 ? before : after;
+    throw new Error(`Unerwartete Abfrage: ${text}`);
+  }) as unknown as Sql;
+}
+const queued = { queueId: "B025638B455", status: "queued", direction: "outbound", toAddresses: ["anna@firma.de"], ccAddresses: [] };
+
+test("retryDelivery: verzögerte Mail wird erneut zugestellt, danach gilt der neue Status", async () => {
+  const calls: string[] = [];
+  const tracker = { retry: async (id: string) => void calls.push(`retry ${id}`), sync: async () => (calls.push("sync"), { enabled: true, lastSyncAt: null, error: null }) };
+  const sql = retrySql(queued, [{ recipient: "anna@firma.de", status: "deferred" }], [{ recipient: "anna@firma.de", status: "delivered" }]);
+  assert.equal(await retryDelivery(sql, tracker, "e1", 0), "delivered");
+  assert.deepEqual(calls, ["retry B025638B455", "sync"]);
+});
+
+test("retryDelivery: nur verzögerte Mails, unbekannte Mails und Fehler des Mail-Dienstes", async () => {
+  const tracker = { retry: async () => assert.fail("kein Aufruf erwartet"), sync: async () => assert.fail("kein Sync erwartet") };
+  const reject = (sql: Sql, status: number, pattern: RegExp, t: Pick<typeof tracker, "retry" | "sync"> = tracker) =>
+    assert.rejects(retryDelivery(sql, t as never, "e1", 0), (e) => e instanceof DeliveryRetryError && e.httpStatus === status && pattern.test(e.message));
+  await reject(retrySql(undefined, []), 404, /nicht gefunden/);
+  await reject(retrySql(queued, []), 409, /Nur verzögerte/); // noch keine Rückmeldung
+  await reject(retrySql(queued, [{ recipient: "anna@firma.de", status: "delivered" }]), 409, /Nur verzögerte/);
+  await reject(retrySql({ ...queued, status: "failed" }, []), 409, /Nur verzögerte/);
+  await reject(retrySql({ ...queued, queueId: null }, [{ recipient: "anna@firma.de", status: "deferred" }]), 409, /Nur verzögerte/);
+  const broken = { retry: async () => Promise.reject(new Error("Der Mail-Dienst ist nicht erreichbar.")), sync: tracker.sync };
+  await reject(retrySql(queued, [{ recipient: "anna@firma.de", status: "deferred" }]), 502, /nicht erreichbar/, broken);
 });

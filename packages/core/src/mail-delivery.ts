@@ -266,6 +266,8 @@ export type DeliveryTracker = {
   status(): DeliveryTrackerStatus;
   /** Ruft das Log einmal ab und wertet es aus. Fehler werden im Status festgehalten, nicht geworfen. */
   sync(): Promise<DeliveryTrackerStatus>;
+  /** Lässt den Mail-Dienst eine verzögerte Mail (Postfix-Queue-ID) sofort erneut zustellen. Wirft einen Fehlertext für die Anzeige. */
+  retry(queueId: string): Promise<void>;
   start(): void;
   stop(): void;
 };
@@ -327,9 +329,29 @@ export function createDeliveryTracker(opts: DeliveryTrackerOptions): DeliveryTra
   // Gleichzeitige Aufrufe teilen sich einen Durchlauf
   const sync = () => (running ??= run().finally(() => (running = undefined)));
 
+  async function retry(queueId: string): Promise<void> {
+    if (!enabled) throw new Error("Der Zustellstatus ist abgeschaltet (MAIL_LOG_URL=off), der Mail-Dienst wird nicht angesprochen.");
+    // Die Schnittstelle zum erneuten Zustellen liegt neben der Log-Schnittstelle (…/cgi-bin/maillog → …/cgi-bin/flush)
+    const url = new URL("flush", opts.url);
+    url.searchParams.set("id", queueId);
+    try {
+      const res = await doFetch(url, {
+        method: "POST",
+        headers: { authorization: `Basic ${Buffer.from(`zorma:${opts.token}`).toString("base64")}` },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (res.status === 401) throw new Error("Der Mail-Dienst lehnt die Anmeldung ab. Mail-Dienst neu starten (./setup.sh update).");
+      if (res.status === 404) throw new Error("Der Mail-Dienst kann noch keine Mails erneut zustellen. Er läuft in einer älteren Version (./setup.sh update).");
+      if (!res.ok) throw new Error(`Der Mail-Dienst konnte die Mail nicht erneut zustellen (HTTP ${res.status}): ${(await res.text()).trim().slice(0, 200)}`);
+    } catch (err) {
+      throw new Error(describeLogFetchError(err));
+    }
+  }
+
   return {
     status,
     sync,
+    retry,
     start() {
       if (!enabled || timer) return;
       timer = setInterval(() => void sync(), opts.intervalMs ?? 15_000);
@@ -341,4 +363,38 @@ export function createDeliveryTracker(opts: DeliveryTrackerOptions): DeliveryTra
       timer = undefined;
     },
   };
+}
+
+// ---- Erneut zustellen -------------------------------------------------------------------------
+
+/** Die Mail lässt sich nicht erneut zustellen (HTTP-Status für die API: 404 unbekannt, 409 nicht verzögert, 502 Mail-Dienst). */
+export class DeliveryRetryError extends Error {
+  readonly httpStatus: 404 | 409 | 502;
+  constructor(message: string, httpStatus: 404 | 409 | 502) {
+    super(message);
+    this.httpStatus = httpStatus;
+  }
+}
+
+/**
+ * Stellt eine verzögerte Mail sofort erneut zu, statt auf den nächsten automatischen Versuch von Postfix zu warten.
+ * Danach wartet es kurz, liest das Log neu und gibt den neuen Gesamtstatus zurück (meist „delivered“, „deferred“ oder „bounced“).
+ */
+export async function retryDelivery(sql: Sql, tracker: Pick<DeliveryTracker, "retry" | "sync">, emailId: string, settleMs = 3000): Promise<MailDeliveryState> {
+  const [mail] = await sql<{ queueId: string | null; status: string; direction: string; toAddresses: string[]; ccAddresses: string[] }[]>`
+    select queue_id, status, direction, to_addresses, cc_addresses from emails where id = ${emailId}`;
+  if (!mail || mail.direction !== "outbound") throw new DeliveryRetryError("E-Mail nicht gefunden", 404);
+  const rows = await sql<{ recipient: string; status: DeliveryStatus }[]>`select recipient, status from email_deliveries where email_id = ${emailId}`;
+  const state = mail.status === "queued" ? overallDeliveryState([...mail.toAddresses, ...mail.ccAddresses], rows) : null;
+  if (state !== "deferred" || !mail.queueId) throw new DeliveryRetryError("Nur verzögerte Mails lassen sich erneut zustellen.", 409);
+  try {
+    await tracker.retry(mail.queueId);
+  } catch (err) {
+    throw new DeliveryRetryError(err instanceof Error ? err.message : String(err), 502);
+  }
+  // Postfix stellt asynchron zu; kurz warten, damit das Ergebnis meist schon im Log steht
+  await new Promise((resolve) => setTimeout(resolve, settleMs));
+  await tracker.sync();
+  const after = await sql<{ recipient: string; status: DeliveryStatus }[]>`select recipient, status from email_deliveries where email_id = ${emailId}`;
+  return overallDeliveryState([...mail.toAddresses, ...mail.ccAddresses], after);
 }

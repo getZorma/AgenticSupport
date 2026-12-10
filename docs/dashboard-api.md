@@ -221,6 +221,7 @@ MailDelivery = {
 | `GET /mail/status` | – | `MailStatus`. Prüft die Verbindung zum Mail-Dienst (EHLO, Timeout 5 s). Ist kein Mail-Dienst konfiguriert: `reachable: false, error: "Kein Mail-Dienst konfiguriert"`. |
 | `POST /mail/test` | `{ agentId: uuid, to: string }` | `{ ok: true, id, messageId }`. Betreff „Testnachricht von <Agentenname>“ mit kurzem Text und Fußzeile, zählt bei den Limits mit. Hat der Agent keine Adresse: 400 `Dieser Agent hat keine E-Mail-Adresse`. Ungültige Adresse, Limit oder nicht erlaubte Domain: 400. Übergabe an den Mail-Dienst fehlgeschlagen: 502. |
 | `GET /emails?agentId=<uuid>&limit=50` | – | `EmailLog[]`, neueste zuerst. `agentId` filtert (optional), `limit` 1–200 (Standard 50). |
+| `POST /emails/:id/retry` | – | `{ ok: true, state: DeliveryState }`. Stellt eine **verzögerte** Mail sofort erneut zu (statt auf den nächsten Postfix-Versuch zu warten), wartet ca. 3 s, liest das Log neu und liefert den neuen Gesamtstatus. 404: Mail unbekannt. 409: Mail ist nicht verzögert (nur `delivery.state = "deferred"`). 502: Mail-Dienst nicht erreichbar bzw. zu alt (`./setup.sh update`). |
 
 ## Test & Protokoll
 

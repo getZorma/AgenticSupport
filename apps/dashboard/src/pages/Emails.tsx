@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Table } from "@heroui/react";
-import { Eye } from "lucide-react";
-import { api, type Agent, type DeliveryState, type EmailLog, type MailStatus } from "../api.ts";
+import { Eye, RotateCw } from "lucide-react";
+import { api, errorMessage, type Agent, type DeliveryState, type EmailLog, type MailStatus } from "../api.ts";
 import { Dialog, EmptyHint, ErrorBox, Hint, Loading, PageHeader, SelectField, StatusDot, formatDate, formatRelative } from "../ui.tsx";
 
 const STATUS = {
@@ -39,7 +39,7 @@ const recipients = (m: EmailLog) => [...m.toAddresses, ...m.ccAddresses.map((a) 
 export function EmailsPage() {
   const [agentId, setAgentId] = useState("all");
   const [filter, setFilter] = useState("all");
-  const [open, setOpen] = useState<EmailLog>();
+  const [openId, setOpenId] = useState<string>();
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => api.get<Agent[]>("/agents") });
   const q = useQuery({
     queryKey: ["emails", agentId],
@@ -50,6 +50,8 @@ export function EmailsPage() {
   const mailStatus = useQuery({ queryKey: ["mail-status"], queryFn: () => api.get<MailStatus>("/mail/status"), retry: false, staleTime: 60_000 });
   const trackingError = mailStatus.data?.delivery.enabled ? mailStatus.data.delivery.error : null;
   const rows = (q.data ?? []).filter((m) => filter === "all" || hasProblem(m));
+  // Aus den aktuellen Daten, damit der Dialog nach „Erneut zustellen“ den neuen Status zeigt
+  const open = q.data?.find((m) => m.id === openId);
 
   return (
     <>
@@ -98,7 +100,7 @@ export function EmailsPage() {
       ) : (
         <Table variant="secondary">
           <Table.ScrollContainer>
-            <Table.Content aria-label="E-Mails" onRowAction={(key) => setOpen(rows.find((m) => m.id === String(key)))}>
+            <Table.Content aria-label="E-Mails" onRowAction={(key) => setOpenId(String(key))}>
               <Table.Header>
                 <Table.Column isRowHeader>Zeit</Table.Column>
                 <Table.Column>Agent</Table.Column>
@@ -133,7 +135,7 @@ export function EmailsPage() {
                     </Table.Cell>
                     <Table.Cell>{triggeredBy(m)}</Table.Cell>
                     <Table.Cell>
-                      <Button size="sm" variant="ghost" isIconOnly aria-label={`„${m.subject}“ ansehen`} onPress={() => setOpen(m)}>
+                      <Button size="sm" variant="ghost" isIconOnly aria-label={`„${m.subject}“ ansehen`} onPress={() => setOpenId(m.id)}>
                         <Eye className="size-4" />
                       </Button>
                     </Table.Cell>
@@ -144,7 +146,7 @@ export function EmailsPage() {
           </Table.ScrollContainer>
         </Table>
       )}
-      {open && <EmailDialog mail={open} onClose={() => setOpen(undefined)} />}
+      {open && <EmailDialog mail={open} onClose={() => setOpenId(undefined)} />}
     </>
   );
 }
@@ -172,6 +174,7 @@ function EmailDialog({ mail, onClose }: { mail: EmailLog; onClose: () => void })
       </div>
       {mail.error && <p className={`text-sm ${mail.status === "failed" ? "text-danger" : "text-muted"}`}>{mail.error}</p>}
       {mail.status === "queued" && <DeliveryDetails mail={mail} />}
+      {mail.delivery?.state === "deferred" && <RetryDelivery mail={mail} />}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
@@ -223,6 +226,45 @@ function DeliveryDetails({ mail }: { mail: EmailLog }) {
           </p>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Verzögerte Mail sofort erneut zustellen lassen, statt auf den nächsten automatischen Versuch von Postfix zu warten. */
+function RetryDelivery({ mail }: { mail: EmailLog }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string }>();
+
+  async function retry() {
+    setBusy(true);
+    setResult(undefined);
+    try {
+      const { state } = await api.post<{ ok: true; state: DeliveryState }>(`/emails/${mail.id}/retry`);
+      await qc.invalidateQueries({ queryKey: ["emails"] });
+      setResult(
+        state === "delivered"
+          ? { ok: true, text: "Zugestellt." }
+          : state === "bounced"
+            ? { ok: false, text: "Der Empfänger-Server hat die Mail zurückgewiesen. Die Meldung steht oben." }
+            : { ok: false, text: "Der erneute Versuch läuft noch oder war wieder nicht erfolgreich. Die aktuelle Meldung steht oben." },
+      );
+    } catch (err) {
+      setResult({ ok: false, text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div>
+        <Button variant="secondary" size="sm" isPending={busy} onPress={retry}>
+          <RotateCw className="size-4" />
+          Jetzt erneut zustellen
+        </Button>
+      </div>
+      {result && <p className={`text-sm ${result.ok ? "text-success" : "text-muted"}`}>{result.text}</p>}
     </div>
   );
 }

@@ -3,12 +3,14 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
   describeDeliveryProblem,
+  DeliveryRetryError,
   describeSmtpError,
   emailAddressSchema,
   EmailInputError,
   EmailSendError,
   getAgentById,
   overallDeliveryState,
+  retryDelivery,
   sendAgentEmail,
   type DeliveryStatus,
   type EmailDeps,
@@ -112,6 +114,19 @@ export function registerMailRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
             : null,
       })),
     );
+  });
+
+  // ---- Verzögerte Mail sofort erneut zustellen ---------------------------------------------
+  api.post("/emails/:id/retry", async (c) => {
+    const id = z.uuid().safeParse(c.req.param("id"));
+    if (!id.success) throw new HTTPException(400, { message: "Ungültige ID" });
+    if (!deps.mailDelivery) throw new HTTPException(400, { message: "Kein Mail-Dienst konfiguriert" });
+    try {
+      return c.json({ ok: true, state: await retryDelivery(sql, deps.mailDelivery, id.data) });
+    } catch (err) {
+      if (err instanceof DeliveryRetryError) throw new HTTPException(err.httpStatus, { message: err.message });
+      throw err;
+    }
   });
 }
 

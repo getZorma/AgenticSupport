@@ -472,7 +472,7 @@ test("createSmtpMailer liefert per SMTP aus", async () => {
   const received: Received[] = [];
   const server = await startSmtpServer(received);
   try {
-    const mailer = createSmtpMailer(`smtp://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    const mailer = createSmtpMailer(`smtp://127.0.0.1:${(server.address() as AddressInfo).port}`, "0.8.4");
     await mailer.verify();
     const { messageId } = await mailer.send({
       from: { name: "IT-Support", address: "it@firma.de" },
@@ -493,7 +493,7 @@ test("createSmtpMailer liefert per SMTP aus", async () => {
     assert.match(mailSession.data, /^Cc: chef@firma\.de$/m);
     assert.match(mailSession.data, /^Reply-To: ich@firma\.de$/m);
     assert.match(mailSession.data, /^Auto-Submitted: auto-generated$/m);
-    assert.match(mailSession.data, /^X-Mailer: AgentHelper by Zorma$/m);
+    assert.match(mailSession.data, /^X-Mailer: AgentHelper by Zorma 0\.8\.4$/m);
     assert.match(mailSession.data, /^Subject: =\?UTF-8\?/m);
     assert.match(mailSession.data, /Content-Type: text\/plain/);
     assert.doesNotMatch(mailSession.data, /^Bcc:/mi);

@@ -42,6 +42,9 @@ COPY apps/adapter-telegram apps/adapter-telegram
 COPY --from=dashboard /app/apps/dashboard/dist apps/dashboard/dist
 COPY deploy/teams-app deploy/teams-app
 COPY tools tools
+# Ganz am Ende, damit eine neue Version nur diesen Layer ungültig macht
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
 USER node
 ENTRYPOINT ["node"]
 CMD ["apps/server/src/main.ts"]

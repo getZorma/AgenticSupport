@@ -10,6 +10,7 @@ import { createTransport } from "nodemailer";
 import { z } from "zod";
 import type { Sql } from "./db.ts";
 import type { ChatTool } from "./llm.ts";
+import { APP_VERSION } from "./version.ts";
 import { mailSettingsSchema, type MailSettings, type SettingsStore } from "./settings.ts";
 
 /** Höchstens so viele Mails pro Anfrage (Chat-Nachricht bzw. ausgelöste Erinnerung). */
@@ -87,10 +88,10 @@ export type Mailer = {
 
 /**
  * nodemailer-Transport auf `url` (smtp://host:port) – ohne Anmeldung und ohne TLS, denn die Strecke liegt im
- * internen Docker-Netz. Setzt `Auto-Submitted` und `X-Mailer`; der Envelope-Absender ist die Adresse des Agenten,
+ * internen Docker-Netz. Setzt `Auto-Submitted` und `X-Mailer` (mit Version); der Envelope-Absender ist die Adresse des Agenten,
  * damit SPF und Header-From zusammenpassen (DMARC-Alignment) und Bounces dort ankommen.
  */
-export function createSmtpMailer(url: string): Mailer {
+export function createSmtpMailer(url: string, version: string = APP_VERSION): Mailer {
   const u = new URL(url);
   const transport = createTransport({
     host: u.hostname,
@@ -112,7 +113,7 @@ export function createSmtpMailer(url: string): Mailer {
         subject: mail.subject,
         text: mail.text,
         envelope: { from: mail.from.address, to: [...mail.to, ...mail.cc] },
-        headers: { "Auto-Submitted": "auto-generated", "X-Mailer": "AgentHelper by Zorma" },
+        headers: { "Auto-Submitted": "auto-generated", "X-Mailer": `AgentHelper by Zorma ${version}` },
       });
       return { messageId: info.messageId };
     },

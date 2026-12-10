@@ -55,6 +55,7 @@ const emptyAgent: AgentInput = {
   persona: "",
   remindersEnabled: true,
   email: null,
+  emailSenderName: null,
   spaceIds: [],
   mcpServerIds: [],
 };
@@ -244,6 +245,7 @@ function AgentDialog({
       name: form.name.trim(),
       model: form.model?.trim() || null,
       email: fullEmail,
+      emailSenderName: form.emailSenderName?.trim() || null,
       ownerUserId: form.visibility === "personal" ? form.ownerUserId : null,
       ownerGroupId: form.visibility === "group" ? form.ownerGroupId : null,
     };
@@ -362,6 +364,15 @@ function AgentDialog({
               placeholder="z. B. it-support@firma.de"
               error={errors.email}
               description="Mit Adresse kann der Agent E-Mails verschicken. Die Domain braucht passende DNS-Einträge (SPF). Eine feste Absender-Domain stellst du unter Einstellungen › E-Mail-Versand ein."
+            />
+          )}
+          {fullEmail && (
+            <Field
+              label="Absendername (optional)"
+              value={form.emailSenderName ?? ""}
+              onChange={(v) => set({ emailSenderName: v })}
+              placeholder={form.name.trim() || "Name des Agenten"}
+              description={`So steht der Absender im Postfach des Empfängers: „${form.emailSenderName?.trim() || form.name.trim() || "Name des Agenten"}“ <${fullEmail}>. Leer = Name des Agenten.`}
             />
           )}
           <SwitchField label="Aktiv" description="Deaktivierte Agenten antworten niemandem." isSelected={form.enabled} onChange={(enabled) => set({ enabled })} />

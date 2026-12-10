@@ -182,7 +182,7 @@ So funktioniert es:
 **Einrichtung:**
 1. `setup.sh` fragt bei der Erstinstallation nach dem Hostnamen des Mail-Dienstes (Vorschlag: `hostname -f`). Alternativ übergibt man ihn mit `--mail-hostname mail.firma.de`. Er steht danach als `MAIL_HOSTNAME` in der `.env`.
 2. DNS-Einträge anlegen (siehe nächster Abschnitt).
-3. Bei einem Agenten die Adresse eintragen. Die Domain der Adresse braucht passende DNS-Einträge, sonst landen Mails im Spam oder werden abgelehnt.
+3. Bei einem Agenten die Adresse eintragen. Die Domain der Adresse braucht passende DNS-Einträge, sonst landen Mails im Spam oder werden abgelehnt. Optional lässt sich ein eigener **Absendername** setzen (z. B. „Helpdesk Firma“); ohne Eintrag steht der Name des Agenten als Absender in der Mail.
 4. Unter *Einstellungen › E-Mail-Versand* prüfen, ob der Mail-Dienst erreichbar ist, und eine **Test-Mail** schicken (Agent auswählen, Empfänger eintragen).
 
 **DNS-Einträge für die Zustellbarkeit:**

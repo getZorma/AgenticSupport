@@ -14,6 +14,7 @@ import {
   keepSecret,
   maskSecret,
   optionalEmailInputSchema,
+  optionalSenderNameSchema,
   resolveAgentEmail,
   EmailInputError,
   promptAssistInputSchema,
@@ -291,6 +292,8 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     remindersEnabled: z.boolean().default(true),
     /** Absenderadresse für E-Mails; leer = Agent kann nicht mailen. */
     email: optionalEmailInputSchema.default(null),
+    /** Anzeigename als Absender; leer = Name des Agenten. */
+    emailSenderName: optionalSenderNameSchema.default(null),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
   });
@@ -333,9 +336,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     await checkEmailFree(b.email, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email}, ${b.emailSenderName})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;

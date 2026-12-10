@@ -153,6 +153,9 @@ fi
 rm -f /var/spool/postfix/pid/*.pid
 # Der Bind Mount gehört auf dem Host dem Installations-Benutzer; Postfix verlangt root und kein Schreibrecht für andere
 chown root:root /var/spool/postfix && chmod 755 /var/spool/postfix
+# Erst die Rechte setzen, dann prüfen: Hat sich die UID von postfix zwischen zwei Image-Versionen geändert, gehört die
+# vorhandene Queue im Bind Mount noch der alten UID, und schon "postfix check" scheitert mit "Permission denied".
+postfix set-permissions > /dev/null 2>&1 || true # ohne vollständige Queue-Verzeichnisse darf das noch scheitern
 postfix check # legt fehlende Queue-Verzeichnisse an (Bind Mount ist beim ersten Start leer)
 postfix set-permissions > /dev/null
 log "Start: Hostname $hostname_fqdn, mynetworks $mynetworks, Relay $relay, Log-Schnittstelle $api"

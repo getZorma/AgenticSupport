@@ -22,6 +22,8 @@ const envSchema = z.object({
   SMTP_URL: z.string().default("smtp://mail:25"),
   /** Nur zur Anzeige im Dashboard; der Wert gehört zum Postfix-Dienst. */
   MAIL_HOSTNAME: z.string().optional(),
+  /** Log-Schnittstelle des Mail-Dienstes (Zustellstatus der Mails). „off“ schaltet den Zustellstatus ab. */
+  MAIL_LOG_URL: z.string().default("http://mail:8026/cgi-bin/maillog"),
 });
 
 export type Env = z.infer<typeof envSchema>;

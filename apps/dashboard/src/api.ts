@@ -264,7 +264,29 @@ export type Reminder = {
   conversationTitle: string | null;
 };
 
-export type MailStatus = { smtp: string; hostname: string | null; reachable: boolean; error: string | null };
+export type MailStatus = {
+  smtp: string;
+  hostname: string | null;
+  reachable: boolean;
+  error: string | null;
+  /** Zustellstatus aus dem Log des Mail-Dienstes: enabled=false → abgeschaltet, error → Log nicht abrufbar */
+  delivery: { enabled: boolean; lastSyncAt: string | null; error: string | null };
+};
+export type DeliveryState = "pending" | "delivered" | "deferred" | "bounced";
+export type MailDelivery = {
+  state: DeliveryState;
+  recipients: {
+    recipient: string;
+    status: "delivered" | "deferred" | "bounced";
+    dsn: string | null;
+    /** Antwort des Empfänger-Servers bzw. Fehlertext aus dem Mail-Log */
+    detail: string | null;
+    relay: string | null;
+    updatedAt: string;
+    /** Verständliche Erklärung und Abhilfe, falls die Ursache bekannt ist */
+    hint: string | null;
+  }[];
+};
 export type EmailLog = {
   id: string;
   createdAt: string;
@@ -283,6 +305,8 @@ export type EmailLog = {
   subject: string;
   bodyText: string;
   messageId: string | null;
+  /** Nur für übergebene (queued) Mails; null bei Fehler/Blockiert */
+  delivery: MailDelivery | null;
 };
 
 export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };

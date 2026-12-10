@@ -15,6 +15,7 @@ export * from "./mcp.ts";
 export * from "./net.ts";
 export * from "./reminders.ts";
 export * from "./email.ts";
+export * from "./mail-delivery.ts";
 export * from "./scheduled.ts";
 export * from "./prompt-assist.ts";
 export * from "./m365.ts";

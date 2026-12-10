@@ -2,24 +2,43 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Chip, Table } from "@heroui/react";
 import { Eye } from "lucide-react";
-import { api, type Agent, type EmailLog } from "../api.ts";
-import { Dialog, EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, formatDate, formatRelative } from "../ui.tsx";
+import { api, type Agent, type DeliveryState, type EmailLog, type MailStatus } from "../api.ts";
+import { Dialog, EmptyHint, ErrorBox, Hint, Loading, PageHeader, SelectField, StatusDot, formatDate, formatRelative } from "../ui.tsx";
 
 const STATUS = {
-  queued: { tone: "success", label: "Übergeben" },
   failed: { tone: "danger", label: "Fehler" },
   blocked: { tone: "warning", label: "Blockiert" },
 } as const;
 
-function StatusChip({ status }: { status: EmailLog["status"] }) {
-  const s = STATUS[status];
+// „Übergeben“ heißt nur: Der Mail-Dienst hat die Mail angenommen. Ob sie ankam, steht im Zustellstatus.
+const DELIVERY = {
+  pending: { tone: "neutral", label: "Übergeben" },
+  delivered: { tone: "success", label: "Zugestellt" },
+  deferred: { tone: "warning", label: "Verzögert" },
+  bounced: { tone: "danger", label: "Zurückgewiesen" },
+} as const satisfies Record<DeliveryState, { tone: "neutral" | "success" | "warning" | "danger"; label: string }>;
+
+function StatusChip({ mail }: { mail: EmailLog }) {
+  const s = mail.status === "queued" ? DELIVERY[mail.delivery?.state ?? "pending"] : STATUS[mail.status];
   return <StatusDot tone={s.tone}>{s.label}</StatusDot>;
+}
+
+/** Hat die Mail ein Problem (Fehler, abgelehnt, verzögert oder zurückgewiesen)? */
+const hasProblem = (m: EmailLog) => m.status !== "queued" || m.delivery?.state === "bounced" || m.delivery?.state === "deferred";
+
+/** Kurzer Grund unter dem Status: bei Zustellproblemen die Erklärung bzw. die Meldung des Empfänger-Servers. */
+function problemText(m: EmailLog): { text: string; danger: boolean } | null {
+  if (m.error) return { text: m.error, danger: m.status === "failed" };
+  const bad = m.delivery?.recipients.find((r) => r.status === "bounced") ?? m.delivery?.recipients.find((r) => r.status === "deferred");
+  if (!bad) return null;
+  return { text: bad.hint ?? bad.detail ?? "Keine Meldung vom Empfänger-Server", danger: bad.status === "bounced" };
 }
 
 const recipients = (m: EmailLog) => [...m.toAddresses, ...m.ccAddresses.map((a) => `${a} (Kopie)`)];
 
 export function EmailsPage() {
   const [agentId, setAgentId] = useState("all");
+  const [filter, setFilter] = useState("all");
   const [open, setOpen] = useState<EmailLog>();
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => api.get<Agent[]>("/agents") });
   const q = useQuery({
@@ -27,34 +46,59 @@ export function EmailsPage() {
     queryFn: () => api.get<EmailLog[]>(`/emails?limit=100${agentId === "all" ? "" : `&agentId=${agentId}`}`),
     refetchInterval: 15_000,
   });
+  // Ob der Zustellstatus überhaupt ermittelt werden kann (Log des Mail-Dienstes erreichbar)
+  const mailStatus = useQuery({ queryKey: ["mail-status"], queryFn: () => api.get<MailStatus>("/mail/status"), retry: false, staleTime: 60_000 });
+  const trackingError = mailStatus.data?.delivery.enabled ? mailStatus.data.delivery.error : null;
+  const rows = (q.data ?? []).filter((m) => filter === "all" || hasProblem(m));
 
   return (
     <>
       <PageHeader
         title="E-Mails"
-        description="Alle E-Mails, die Agenten verschickt haben – auch abgelehnte Versuche."
+        description="Alle E-Mails, die Agenten verschickt haben, mit Zustellstatus – auch abgelehnte Versuche."
         actions={
-          <SelectField
-            label="Agent"
-            className="w-56"
-            value={agentId}
-            onChange={setAgentId}
-            options={[{ id: "all", label: "Alle Agenten" }, ...(agents.data ?? []).map((a) => ({ id: a.id, label: a.name, description: a.email ?? undefined }))]}
-          />
+          <>
+            <SelectField
+              label="Anzeige"
+              className="w-48"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { id: "all", label: "Alle" },
+                { id: "problems", label: "Nur Probleme" },
+              ]}
+            />
+            <SelectField
+              label="Agent"
+              className="w-56"
+              value={agentId}
+              onChange={setAgentId}
+              options={[{ id: "all", label: "Alle Agenten" }, ...(agents.data ?? []).map((a) => ({ id: a.id, label: a.name, description: a.email ?? undefined }))]}
+            />
+          </>
         }
       />
+      {trackingError && (
+        <div className="mb-4">
+          <Hint tone="warning">
+            <strong>Zustellstatus nicht verfügbar.</strong> {trackingError} Ohne ihn bleibt jede Mail bei „Übergeben“, auch wenn der Empfänger sie abgelehnt hat.
+          </Hint>
+        </div>
+      )}
       {q.isPending ? (
         <Loading />
       ) : q.isError ? (
         <ErrorBox error={q.error} />
-      ) : q.data.length === 0 ? (
-        <EmptyHint title="Noch keine E-Mails">
-          Sobald ein Agent mit eigener Adresse eine Mail verschickt (oder du unter Einstellungen › E-Mail-Versand eine Test-Mail sendest), erscheint sie hier.
+      ) : rows.length === 0 ? (
+        <EmptyHint title={q.data.length === 0 ? "Noch keine E-Mails" : "Keine Probleme"}>
+          {q.data.length === 0
+            ? "Sobald ein Agent mit eigener Adresse eine Mail verschickt (oder du unter Einstellungen › E-Mail-Versand eine Test-Mail sendest), erscheint sie hier."
+            : "Alle E-Mails in dieser Ansicht wurden übergeben oder zugestellt."}
         </EmptyHint>
       ) : (
         <Table variant="secondary">
           <Table.ScrollContainer>
-            <Table.Content aria-label="E-Mails" onRowAction={(key) => setOpen(q.data.find((m) => m.id === String(key)))}>
+            <Table.Content aria-label="E-Mails" onRowAction={(key) => setOpen(rows.find((m) => m.id === String(key)))}>
               <Table.Header>
                 <Table.Column isRowHeader>Zeit</Table.Column>
                 <Table.Column>Agent</Table.Column>
@@ -67,8 +111,8 @@ export function EmailsPage() {
                 </Table.Column>
               </Table.Header>
               <Table.Body>
-                {q.data.map((m) => (
-                  <Table.Row key={m.id} id={m.id} className={m.status === "failed" ? "bg-danger/5" : undefined}>
+                {rows.map((m) => (
+                  <Table.Row key={m.id} id={m.id} className={m.status === "failed" || m.delivery?.state === "bounced" ? "bg-danger/5" : undefined}>
                     <Table.Cell className="whitespace-nowrap text-muted">{formatRelative(m.createdAt)}</Table.Cell>
                     <Table.Cell>{m.agentName ?? "–"}</Table.Cell>
                     <Table.Cell className="text-sm">
@@ -83,8 +127,8 @@ export function EmailsPage() {
                     </Table.Cell>
                     <Table.Cell>
                       <div className="flex flex-col gap-1">
-                        <StatusChip status={m.status} />
-                        {m.error && <span className={`max-w-xs text-xs ${m.status === "failed" ? "text-danger" : "text-muted"}`}>{m.error}</span>}
+                        <StatusChip mail={m} />
+                        {problemText(m) && <span className={`max-w-xs text-xs ${problemText(m)!.danger ? "text-danger" : "text-muted"}`}>{problemText(m)!.text}</span>}
                       </div>
                     </Table.Cell>
                     <Table.Cell>{triggeredBy(m)}</Table.Cell>
@@ -119,7 +163,7 @@ function EmailDialog({ mail, onClose }: { mail: EmailLog; onClose: () => void })
   return (
     <Dialog isOpen size="lg" onOpenChange={(o) => !o && onClose()} title={mail.subject} footer={<Button variant="tertiary" onPress={onClose}>Schließen</Button>}>
       <div className="flex items-center gap-2">
-        <StatusChip status={mail.status} />
+        <StatusChip mail={mail} />
         {mail.direction === "inbound" && (
           <Chip size="sm" variant="soft">
             eingehend
@@ -127,6 +171,7 @@ function EmailDialog({ mail, onClose }: { mail: EmailLog; onClose: () => void })
         )}
       </div>
       {mail.error && <p className={`text-sm ${mail.status === "failed" ? "text-danger" : "text-muted"}`}>{mail.error}</p>}
+      {mail.status === "queued" && <DeliveryDetails mail={mail} />}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
@@ -143,4 +188,41 @@ function EmailDialog({ mail, onClose }: { mail: EmailLog; onClose: () => void })
 function triggeredBy(m: EmailLog): string {
   const who = m.userName ?? "–";
   return m.reminderId ? `Erinnerung (${who})` : who;
+}
+
+const RECIPIENT_STATUS = {
+  delivered: { tone: "success", label: "Zugestellt" },
+  deferred: { tone: "warning", label: "Verzögert, Postfix versucht es weiter" },
+  bounced: { tone: "danger", label: "Zurückgewiesen" },
+} as const;
+
+/** Ergebnis je Empfänger, mit Erklärung und der Originalmeldung des Empfänger-Servers. */
+function DeliveryDetails({ mail }: { mail: EmailLog }) {
+  const rows = mail.delivery?.recipients ?? [];
+  if (rows.length === 0) {
+    return <p className="text-sm text-muted">Noch keine Rückmeldung vom Empfänger-Server. Der Mail-Dienst hat die Mail angenommen und stellt sie zu.</p>;
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {rows.map((r) => (
+        <div key={r.recipient} className="flex flex-col gap-1 rounded-xl border border-border p-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 break-all font-medium text-foreground">{r.recipient}</span>
+            <StatusDot tone={RECIPIENT_STATUS[r.status].tone}>{RECIPIENT_STATUS[r.status].label}</StatusDot>
+          </div>
+          {r.hint && <p className="text-foreground">{r.hint}</p>}
+          {r.detail && r.status !== "delivered" && (
+            <p className="break-words font-mono text-xs text-muted">
+              {r.dsn ? `${r.dsn} · ` : ""}
+              {r.detail}
+            </p>
+          )}
+          <p className="text-xs text-muted">
+            {r.relay && r.relay !== "none" ? `${r.relay} · ` : ""}
+            {formatDate(r.updatedAt)}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
 }

@@ -315,7 +315,7 @@ function Bindings() {
       ) : conv.data.length === 0 ? (
         <EmptyHint title="Noch keine Gruppenchats">Fügt den Bot zu einem Teams-Kanal, Discord-Kanal oder einer Telegram-Gruppe hinzu und erwähnt ihn einmal – dann erscheint der Chat hier.</EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Gruppenchats">
               <Table.Header>

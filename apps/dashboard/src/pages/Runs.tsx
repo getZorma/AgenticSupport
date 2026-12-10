@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Chip, Table } from "@heroui/react";
+import { Table } from "@heroui/react";
 import { api, type Run } from "../api.ts";
-import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, formatRelative } from "../ui.tsx";
+import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, formatRelative } from "../ui.tsx";
 
 /** „· 2 Suchen · tickets: create_ticket“ – ältere Läufe ohne Tool-Protokoll zeigen nur die Anzahl. */
 function toolSummary(r: Run): string {
@@ -16,7 +16,7 @@ export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean })
   if (runs.length === 0)
     return <EmptyHint title="Noch keine Anfragen">Sobald jemand einem Agenten schreibt, erscheint die Anfrage hier – mit Modell, Dauer und verwendeten Quellen.</EmptyHint>;
   return (
-    <Table>
+    <Table variant="secondary">
       <Table.ScrollContainer>
         <Table.Content aria-label="Anfragen">
           <Table.Header>
@@ -28,16 +28,14 @@ export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean })
           </Table.Header>
           <Table.Body>
             {runs.map((r) => (
-              <Table.Row key={r.id} id={r.id} className={r.error ? "bg-danger/5" : undefined}>
+              <Table.Row key={r.id} id={r.id} >
                 <Table.Cell className="whitespace-nowrap text-muted">{formatRelative(r.createdAt)}</Table.Cell>
                 <Table.Cell>{r.userName ?? "–"}</Table.Cell>
                 <Table.Cell>{r.agentSlug ?? "–"}</Table.Cell>
                 <Table.Cell>
                   {r.error ? (
                     <div className="flex flex-col gap-1">
-                      <Chip size="sm" variant="soft" color="danger">
-                        Fehler
-                      </Chip>
+                      <StatusDot tone="danger">Fehler</StatusDot>
                       {!compact && <span className="max-w-md text-xs text-danger">{r.error}</span>}
                     </div>
                   ) : (

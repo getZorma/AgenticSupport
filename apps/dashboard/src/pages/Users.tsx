@@ -90,7 +90,7 @@ function UsersTab() {
           Lege Nutzer an und schick ihnen ihren Verknüpfungs-Code – danach können sie im Chat loslegen.
         </EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Nutzer">
               <Table.Header>
@@ -383,7 +383,7 @@ function GroupsTab() {
       ) : groups.data.length === 0 ? (
         <EmptyHint title="Noch keine Gruppen">Lege z. B. „IT“, „Personal“ oder „Vertrieb“ an.</EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Gruppen">
               <Table.Header>

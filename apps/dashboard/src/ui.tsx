@@ -4,7 +4,6 @@ import {
   AlertDialog,
   Button,
   Card,
-  Chip,
   ComboBox,
   Description,
   FieldError,
@@ -27,10 +26,10 @@ import { errorMessage, type ChannelState } from "./api.ts";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+    <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
-        {description && <p className="mt-1 max-w-2xl text-sm text-muted">{description}</p>}
+        <h1 className="text-[28px] leading-[1.15] font-medium text-foreground">{title}</h1>
+        {description && <p className="mt-2 max-w-2xl text-sm text-muted">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </div>
@@ -40,7 +39,7 @@ export function PageHeader({ title, description, actions }: { title: string; des
 export function Section({ title, description, actions, children }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <Card className="mb-6">
-      <Card.Header className="flex flex-row flex-wrap items-start justify-between gap-3">
+      <Card.Header className="flex flex-row flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <Card.Title>{title}</Card.Title>
           {description && <Card.Description>{description}</Card.Description>}
@@ -55,7 +54,7 @@ export function Section({ title, description, actions, children }: { title: stri
 export function EmptyHint({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center">
-      <Inbox className="size-8 text-muted" aria-hidden />
+      <Inbox className="size-6 text-muted" strokeWidth={1.5} aria-hidden />
       <p className="font-medium text-foreground">{title}</p>
       {children && <p className="max-w-md text-sm text-muted">{children}</p>}
       {action && <div className="mt-2">{action}</div>}
@@ -63,7 +62,7 @@ export function EmptyHint({ title, children, action }: { title: string; children
   );
 }
 
-export function Loading({ label = "Wird geladen …" }: { label?: string }) {
+export function Loading({ label = "Lädt" }: { label?: string }) {
   return (
     <div className="flex items-center gap-3 py-10 text-sm text-muted">
       <Spinner size="sm" /> {label}
@@ -441,33 +440,50 @@ export function CopyButton({ text, label = "Kopieren" }: { text: string; label?:
   );
 }
 
-const STATE_CHIP: Record<ChannelState, { color: "default" | "success" | "warning" | "danger"; label: string }> = {
-  off: { color: "default", label: "Aus" },
-  starting: { color: "warning", label: "Verbindet …" },
-  running: { color: "success", label: "Verbunden" },
-  error: { color: "danger", label: "Fehler" },
+type Tone = "neutral" | "success" | "warning" | "danger";
+const DOT: Record<Tone, string> = { neutral: "bg-muted/50", success: "bg-success", warning: "bg-warning", danger: "bg-danger" };
+
+/** Kleiner Statuspunkt mit Text, das Erkennungszeichen für Zustände (Kanal, KI, Dokument, Anfrage). */
+export function StatusDot({ tone, children }: { tone: Tone; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-2 whitespace-nowrap text-sm text-foreground">
+      <span className={`size-2 shrink-0 rounded-full ${DOT[tone]}`} aria-hidden />
+      {children}
+    </span>
+  );
+}
+
+const STATE_DOT: Record<ChannelState, { tone: Tone; label: string }> = {
+  off: { tone: "neutral", label: "Aus" },
+  starting: { tone: "warning", label: "Verbindet" },
+  running: { tone: "success", label: "Verbunden" },
+  error: { tone: "danger", label: "Fehler" },
 };
 
 export function ChannelStateChip({ state }: { state: ChannelState }) {
-  const s = STATE_CHIP[state] ?? STATE_CHIP.off;
-  return (
-    <Chip size="sm" variant="soft" color={s.color}>
-      {s.label}
-    </Chip>
-  );
+  const s = STATE_DOT[state] ?? STATE_DOT.off;
+  return <StatusDot tone={s.tone}>{s.label}</StatusDot>;
 }
 
 export function DocStatusChip({ status }: { status: "pending" | "indexed" | "failed" }) {
   const map = {
-    pending: { color: "warning" as const, label: "Wird indexiert" },
-    indexed: { color: "success" as const, label: "Bereit" },
-    failed: { color: "danger" as const, label: "Fehlgeschlagen" },
+    pending: { tone: "warning" as const, label: "Wird indexiert" },
+    indexed: { tone: "success" as const, label: "Bereit" },
+    failed: { tone: "danger" as const, label: "Fehlgeschlagen" },
   };
   const s = map[status];
+  return <StatusDot tone={s.tone}>{s.label}</StatusDot>;
+}
+
+/** Flache Wortmarke: das ZA-Zeichen aus assets/icon.svg in einer Vollfarbe. */
+export function BrandMark({ size = 28 }: { size?: number }) {
   return (
-    <Chip size="sm" variant="soft" color={s.color}>
-      {s.label}
-    </Chip>
+    <svg viewBox="0 0 64 64" width={size} height={size} role="img" aria-label="AgentHelper by Zorma" className="shrink-0">
+      <rect width="64" height="64" rx="14" fill="#059669" />
+      <text x="32" y="32" dy="0.35em" textAnchor="middle" fontFamily="inherit" fontSize="26" fontWeight="600" fill="#ffffff">
+        ZA
+      </text>
+    </svg>
   );
 }
 

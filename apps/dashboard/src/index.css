@@ -1,9 +1,88 @@
 @import "tailwindcss";
 @import "@heroui/styles";
 
+/*
+ * Theme: Graphit-Neutrals, ein Akzent (Blau) für Primäraktion, Auswahl und Fokus.
+ * Flächen, Linien und Text kommen aus einer Rampe; Linien sind Haarlinien (Text bei ~8 %).
+ */
+
+:root,
+.light {
+  --background: #fafafa;
+  --foreground: #171717;
+  --surface: #ffffff;
+  --surface-secondary: #f4f4f5;
+  --surface-tertiary: #ececee;
+  --overlay: #ffffff;
+  --default: #f4f4f5;
+  --default-foreground: #171717;
+  --muted: #6e6e73;
+  --border: color-mix(in oklab, #171717 10%, transparent);
+  --separator: color-mix(in oklab, #171717 8%, transparent);
+
+  --field-background: #ffffff;
+  --field-border-width: 1px;
+  --field-border: color-mix(in oklab, #171717 14%, transparent);
+  --field-border-hover: color-mix(in oklab, #171717 24%, transparent);
+
+  --accent: oklch(0.5 0.15 255);
+  --accent-foreground: #ffffff;
+  --success: #168a4a;
+  --success-foreground: #ffffff;
+  --warning: #b7791f;
+  --warning-foreground: #ffffff;
+  --danger: #d12d33;
+  --danger-foreground: #ffffff;
+
+  --sidebar: #ffffff;
+  --surface-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+
+.dark {
+  --background: #141415;
+  --foreground: #ededed;
+  --surface: #19191b;
+  --surface-secondary: #232325;
+  --surface-tertiary: #2b2b2e;
+  --overlay: #1e1e20;
+  --default: #232325;
+  --default-foreground: #ededed;
+  --muted: #8d8d93;
+  --border: color-mix(in oklab, #ededed 9%, transparent);
+  --separator: color-mix(in oklab, #ededed 8%, transparent);
+
+  --field-background: #232325;
+  --field-border-width: 1px;
+  --field-border: color-mix(in oklab, #ededed 12%, transparent);
+  --field-border-hover: color-mix(in oklab, #ededed 22%, transparent);
+
+  --accent: oklch(0.74 0.12 255);
+  --accent-foreground: #0f1522;
+  --success: #4cc38a;
+  --success-foreground: #0c1f15;
+  --warning: #e0a94a;
+  --warning-foreground: #241a08;
+  --danger: #ef6a6e;
+  --danger-foreground: #2a0d0e;
+
+  --sidebar: #0f0f10;
+  --surface-shadow: none;
+}
+
 :root {
-  /* ruhiges, professionelles Blau als Akzent */
-  --accent: oklch(0.52 0.14 255);
+  --radius: 0.5rem;
+  --field-radius: 0.5rem;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --skeleton-animation: none;
+}
+
+@theme {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+@theme inline {
+  --color-sidebar: var(--sidebar);
 }
 
 html,
@@ -15,11 +94,87 @@ body,
 body {
   background: var(--background);
   color: var(--foreground);
-  font-feature-settings: "cv11", "ss01";
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Zahlen in Tabellen und Kennzahlen ausrichten */
+.tnum {
+  font-variant-numeric: tabular-nums;
 }
 
 @layer components {
-  .card__title {
-    font-weight: 600;
+  /* Karten: ruhige Fläche mit Haarlinie, Radius 12, Innenabstand 20 */
+  .card {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+    gap: 16px;
   }
+  .card__title {
+    font-weight: 500;
+    font-size: 15px;
+  }
+
+  /* Buttons: gleicher Radius wie Eingabefelder */
+  .button {
+    border-radius: 8px;
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out);
+    font-weight: 500;
+  }
+
+  .chip {
+    font-weight: 500;
+  }
+
+}
+
+/* Tabellen: flache Kopfzeile mit Haarlinie, ruhige Zeilen, Ziffern tabellarisch (bewusst außerhalb der Layer) */
+.table-root--secondary .table__header {
+  border-bottom: 1px solid var(--border);
+}
+.table-root--secondary .table__column {
+  background: transparent;
+  border-radius: 0;
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.table-root--secondary .table__column::after {
+  content: none;
+}
+.table-root--secondary .table__row .table__cell {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--separator);
+  font-variant-numeric: tabular-nums;
+}
+.table-root--secondary .table__row:last-child .table__cell {
+  border-bottom: 0;
+}
+.table-root--secondary .table__row:hover .table__cell {
+  background: var(--surface-secondary);
+}
+
+/* Sichtbarer Fokus für Tastaturnutzer */
+:where(a, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Tabellen in Karten: Text der Zellen fluchtet mit dem Kartentitel */
+.card .table-root--secondary {
+  margin-inline: -16px;
 }

@@ -17,6 +17,7 @@ import {
   SecretField,
   SelectField,
   SLUG_RE,
+  StatusDot,
   SwitchField,
   formatRelative,
   slugify,
@@ -78,28 +79,12 @@ export function ToolsPage() {
 
 function ServerStatus({ server }: { server: McpServer }) {
   if (!server.enabled)
-    return (
-      <Chip size="sm" variant="soft" color="warning">
-        Deaktiviert
-      </Chip>
-    );
+    return <StatusDot tone="warning">Deaktiviert</StatusDot>;
   if (server.lastError)
-    return (
-      <Chip size="sm" variant="soft" color="danger">
-        Fehler
-      </Chip>
-    );
+    return <StatusDot tone="danger">Fehler</StatusDot>;
   if (!server.lastCheckedAt)
-    return (
-      <Chip size="sm" variant="soft">
-        Nicht geprüft
-      </Chip>
-    );
-  return (
-    <Chip size="sm" variant="soft" color="success">
-      Verbunden
-    </Chip>
-  );
+    return <StatusDot tone="neutral">Nicht geprüft</StatusDot>;
+  return <StatusDot tone="success">Verbunden</StatusDot>;
 }
 
 function ServerCard({ server: s, agents, onEdit }: { server: McpServer; agents: Agent[]; onEdit: () => void }) {

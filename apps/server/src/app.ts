@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { z } from "zod";
 import type { InboundMessage } from "@zorma/channel-sdk";
-import { hashPassword, verifyPassword, type Env, type RuntimeDeps } from "@zorma/core";
+import { hashPassword, verifyPassword, type DeliveryTracker, type Env, type RuntimeDeps } from "@zorma/core";
 import { bearer, createSession, destroySession, m365LoginActive, RateLimiter, requireAdmin, sessionUser, setupRequired, type AuthVars } from "./auth.ts";
 import { handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
@@ -19,6 +19,8 @@ export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: st
 export type AppDeps = RuntimeDeps & {
   env: Env;
   enqueue: Enqueue;
+  /** Zustellstatus der Mails aus dem Log des Mail-Dienstes (fehlt in Tests). */
+  mailDelivery?: DeliveryTracker;
   /** Einmal-Code für die Ersteinrichtung (wird beim Start erzeugt und geloggt). */
   setupCode: { get(): string | null; clear(): void };
 };

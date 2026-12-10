@@ -2,12 +2,15 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  describeDeliveryProblem,
   describeSmtpError,
   emailAddressSchema,
   EmailInputError,
   EmailSendError,
   getAgentById,
+  overallDeliveryState,
   sendAgentEmail,
+  type DeliveryStatus,
   type EmailDeps,
 } from "@zorma/core";
 import { body, type AppDeps } from "../app.ts";
@@ -29,7 +32,11 @@ export function registerMailRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
 
   // ---- Status des Mail-Dienstes ---------------------------------------------------------
   api.get("/mail/status", async (c) => {
-    const base = { smtp: smtpHost(), hostname: env.MAIL_HOSTNAME || null };
+    const base = {
+      smtp: smtpHost(),
+      hostname: env.MAIL_HOSTNAME || null,
+      delivery: deps.mailDelivery?.status() ?? { enabled: false, lastSyncAt: null, error: null },
+    };
     if (!deps.mailer) return c.json({ ...base, reachable: false, error: "Kein Mail-Dienst konfiguriert" });
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -80,13 +87,38 @@ export function registerMailRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     }).safeParse({ agentId: c.req.query("agentId") || undefined, limit: c.req.query("limit") || undefined });
     if (!q.success) throw new HTTPException(400, { message: z.prettifyError(q.error) });
     const { agentId, limit } = q.data;
-    return c.json(await sql`
+    const rows = await sql<(EmailRow & { deliveries: DeliveryJson[] })[]>`
       select e.id, e.created_at, e.direction, e.status, e.error, e.agent_id, a.name as agent_name, e.user_id, u.display_name as user_name, e.reminder_id,
-             e.from_address, e.to_addresses, e.cc_addresses, e.reply_to, e.subject, e.body_text, e.message_id
+             e.from_address, e.to_addresses, e.cc_addresses, e.reply_to, e.subject, e.body_text, e.message_id,
+             coalesce((
+               select jsonb_agg(jsonb_build_object('recipient', d.recipient, 'status', d.status, 'dsn', d.dsn, 'detail', d.detail, 'relay', d.relay, 'updatedAt', d.updated_at) order by d.recipient)
+               from email_deliveries d where d.email_id = e.id
+             ), '[]'::jsonb) as deliveries
       from emails e
       left join agents a on a.id = e.agent_id
       left join users u on u.id = e.user_id
       ${agentId ? sql`where e.agent_id = ${agentId}` : sql``}
-      order by e.created_at desc limit ${limit}`);
+      order by e.created_at desc limit ${limit}`;
+    return c.json(
+      rows.map(({ deliveries, ...mail }) => ({
+        ...mail,
+        // Zustellstatus gibt es nur für Mails, die an den Mail-Dienst übergeben wurden
+        delivery:
+          mail.status === "queued" && mail.direction === "outbound"
+            ? {
+                state: overallDeliveryState([...mail.toAddresses, ...mail.ccAddresses], deliveries),
+                recipients: deliveries.map((d) => ({ ...d, hint: d.status === "delivered" ? null : describeDeliveryProblem(d.detail, d.dsn) })),
+              }
+            : null,
+      })),
+    );
   });
 }
+
+type EmailRow = {
+  direction: "outbound" | "inbound";
+  status: "queued" | "failed" | "blocked";
+  toAddresses: string[];
+  ccAddresses: string[];
+};
+type DeliveryJson = { recipient: string; status: DeliveryStatus; dsn: string | null; detail: string | null; relay: string | null; updatedAt: string };

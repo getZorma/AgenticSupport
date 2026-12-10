@@ -187,11 +187,12 @@ Reminder = {
 
 ## E-Mail
 
-Agenten mit Adresse (`Agent.email`) verschicken E-Mails über den Compose-Dienst `mail` (Postfix) mit dem eingebauten Tool `email_send`. Grenzen und Fußzeile stehen in `settings.mail`. Das Protokoll enthält jeden Versuch, auch abgelehnte. Vorerst nur ausgehend, `direction` ist für eingehende Mails vorbereitet.
+Agenten mit Adresse (`Agent.email`) verschicken E-Mails über den Compose-Dienst `mail` (Postfix) mit dem eingebauten Tool `email_send`. Grenzen und Fußzeile stehen in `settings.mail`. Das Protokoll enthält jeden Versuch, auch abgelehnte. Für übergebene Mails kommt der **Zustellstatus** dazu: Der Server liest alle 15 Sekunden das Postfix-Log des Dienstes `mail` (HTTP, Port 8026, nur im Docker-Netz, Anmeldung mit `INTERNAL_API_TOKEN`) und speichert je Empfänger, ob die Mail zugestellt, verzögert oder zurückgewiesen wurde (Tabelle `email_deliveries`). Vorerst nur ausgehend, `direction` ist für eingehende Mails vorbereitet.
 
 ```ts
 MailStatus = { smtp: string /* Host:Port aus SMTP_URL, z. B. "mail:25" */, hostname: string | null /* MAIL_HOSTNAME */,
-               reachable: boolean, error: string | null }
+               reachable: boolean, error: string | null,
+               delivery: { enabled: boolean /* false: MAIL_LOG_URL=off */, lastSyncAt: string | null, error: string | null /* Log nicht abrufbar */ } }
 EmailLog = {
   id: string; createdAt: string;
   direction: "outbound" | "inbound";
@@ -202,6 +203,15 @@ EmailLog = {
   reminderId: string | null;                        // gesetzt, wenn eine Erinnerung/geplante Aufgabe die Mail verschickt hat
   fromAddress: string; toAddresses: string[]; ccAddresses: string[]; replyTo: string | null;
   subject: string; bodyText: string /* inkl. Fußzeile, genau wie versendet */; messageId: string | null;
+  delivery: MailDelivery | null;                    // null, wenn status ≠ queued
+}
+MailDelivery = {
+  state: "pending" | "delivered" | "deferred" | "bounced",   // gesamt über alle Empfänger: bounced > deferred > delivered; pending = noch keine (vollständige) Rückmeldung
+  recipients: {
+    recipient: string; status: "delivered" | "deferred" | "bounced"; dsn: string | null /* z. B. "5.7.1" */;
+    detail: string | null /* Meldung des Empfänger-Servers */; relay: string | null; updatedAt: string;
+    hint: string | null     // Erklärung und Abhilfe auf Deutsch, z. B. bei Blockliste, unbekanntem Empfänger, gesperrtem Port 25
+  }[]
 }
 ```
 

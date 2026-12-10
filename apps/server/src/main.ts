@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { createBoss, createLlm, createSmtpMailer, createSql, loadEnv, migrate, sendJob, SettingsStore } from "@zorma/core";
+import { createBoss, createDeliveryTracker, createLlm, createSmtpMailer, createSql, loadEnv, migrate, sendJob, SettingsStore } from "@zorma/core";
 import { createApp } from "./app.ts";
 import { setupRequired } from "./auth.ts";
 import { importLegacyEnv } from "./legacy-env.ts";
@@ -22,6 +22,15 @@ if (await setupRequired(sql)) {
   console.log(`\n  Einrichtungs-Code: ${setupCode}\n  → Dashboard öffnen und das erste Admin-Konto anlegen.\n`);
 }
 
+// Zustellstatus der Mails: liest regelmäßig das Log des Mail-Dienstes (erkennt abgewiesene und verzögerte Mails)
+const mailDelivery = createDeliveryTracker({
+  sql,
+  url: env.MAIL_LOG_URL,
+  token: env.INTERNAL_API_TOKEN,
+  onError: (err) => console.warn("[mail] Zustellstatus nicht abrufbar:", err instanceof Error ? err.message : err),
+});
+mailDelivery.start();
+
 const dashboardDir = env.DASHBOARD_DIR ?? fileURLToPath(new URL("../../dashboard/dist/", import.meta.url));
 const app = createApp({
   sql,
@@ -29,6 +38,7 @@ const app = createApp({
   settings,
   llm: createLlm(settings),
   mailer: createSmtpMailer(env.SMTP_URL),
+  mailDelivery,
   enqueue: (queue, data) => sendJob(boss, queue, data),
   setupCode: { get: () => setupCode, clear: () => void (setupCode = null) },
 });
@@ -39,6 +49,7 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: "0.0.0.0" }, 
 
 const shutdown = async () => {
   server.close();
+  mailDelivery.stop();
   await boss.stop({ graceful: true });
   await sql.end({ timeout: 5 });
   process.exit(0);

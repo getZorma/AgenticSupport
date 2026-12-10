@@ -6,7 +6,13 @@
 #   MAIL_RELAY_PASSWORD_B64  optional, Passwort für den Relayhost, Base64-kodiert
 #   MAIL_MYNETWORKS          optional, überschreibt die automatisch berechneten mynetworks
 #   MAIL_INET_PROTOCOLS      optional, Standard ipv4
+#   MAIL_API_TOKEN           optional, Passwort der Log-Schnittstelle (Benutzer zorma, Port 8026). Ohne Wert ist sie aus,
+#                            dann zeigt das Dashboard keinen Zustellstatus (zugestellt, abgewiesen, verzögert).
 set -eu
+
+# Das Postfix-Log liegt in einer Datei (für die Log-Schnittstelle unten) und wird zusätzlich nach stdout gespiegelt (docker logs)
+MAILLOG=/var/log/postfix/mail.log
+WWW=/srv/www
 
 log() { echo "[mail] $*"; }
 
@@ -68,7 +74,8 @@ postconf -e \
   'biff = no' \
   'readme_directory = no' \
   'append_dot_mydomain = no' \
-  'maillog_file = /dev/stdout'
+  "maillog_file = $MAILLOG" \
+  'maillog_file_permissions = 0644'
 # Logging nach stdout braucht den postlog-Dienst; Chroot aus (Container ist selbst die Isolation)
 postconf -M 'postlog/unix-dgram=postlog unix-dgram n - n - 1 postlogd'
 postconf -F '*/*/chroot = n'
@@ -107,11 +114,46 @@ fi
 # Eingehende Mails: später – hier würden bedingt virtual_mailbox_domains und ein smtpd-Dienst für Port 25 ergänzt
 # (z. B. über MAIL_INBOUND_DOMAINS), der die Mails an das Gateway weiterreicht.
 
+# --- Log: Datei + Spiegelung nach stdout, Schnittstelle für das Dashboard ----------------------
+# Das Dashboard liest das Log über HTTP (nur im Docker-Netz, Port 8026, Anmeldung mit MAIL_API_TOKEN) und erkennt
+# daran Zustellprobleme: abgewiesen (z. B. Blocklist), verzögert (Server des Empfängers nicht erreichbar), zugestellt.
+mkdir -p "$(dirname "$MAILLOG")" "$WWW/cgi-bin"
+: > "$MAILLOG" && chmod 644 "$MAILLOG"
+tail -n 0 -F "$MAILLOG" 2> /dev/null &
+api=aus
+if [ -n "${MAIL_API_TOKEN:-}" ]; then
+  cat > "$WWW/cgi-bin/maillog" << EOF
+#!/bin/sh
+# Die letzten 2 MB des Postfix-Logs (neueste rotierte Datei + aktuelle Datei)
+printf 'Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+prev=\$(ls -t "$MAILLOG".* 2> /dev/null | head -n 1)
+{
+  if [ -n "\$prev" ]; then case \$prev in *.gz) gzip -dc "\$prev" ;; *) cat "\$prev" ;; esac; fi
+  cat "$MAILLOG" 2> /dev/null
+} | tail -c 2097152
+EOF
+  chmod 755 "$WWW/cgi-bin/maillog"
+  printf '/cgi-bin:zorma:%s\n' "$MAIL_API_TOKEN" > /etc/httpd.conf
+  chmod 644 /etc/httpd.conf
+  busybox-extras httpd -p 8026 -h "$WWW" -c /etc/httpd.conf -u nobody &
+  api="an (Port 8026)"
+fi
+# Log klein halten: ab 5 MB rotieren, von den rotierten Dateien nur die neueste behalten
+(
+  while sleep 300; do
+    size=$(wc -c < "$MAILLOG" 2> /dev/null || echo 0)
+    if [ "$size" -gt 5242880 ]; then
+      postfix logrotate > /dev/null 2>&1 || true
+      ls -t "$MAILLOG".* 2> /dev/null | tail -n +2 | xargs -r rm -f
+    fi
+  done
+) &
+
 # --- Start ----------------------------------------------------------------------------------
 rm -f /var/spool/postfix/pid/*.pid
 # Der Bind Mount gehört auf dem Host dem Installations-Benutzer; Postfix verlangt root und kein Schreibrecht für andere
 chown root:root /var/spool/postfix && chmod 755 /var/spool/postfix
 postfix check # legt fehlende Queue-Verzeichnisse an (Bind Mount ist beim ersten Start leer)
 postfix set-permissions > /dev/null
-log "Start: Hostname $hostname_fqdn, mynetworks $mynetworks, Relay $relay"
+log "Start: Hostname $hostname_fqdn, mynetworks $mynetworks, Relay $relay, Log-Schnittstelle $api"
 exec postfix start-fg

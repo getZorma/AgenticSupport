@@ -263,6 +263,14 @@ function MailSection({ mail, agents }: { mail: MailSettings; agents: Agent[] }) 
         </div>
         {status.isError && <p className="text-sm text-danger">{status.error.message}</p>}
         {st && !st.reachable && st.error && <p className="text-sm text-danger">{st.error}</p>}
+        {st?.delivery.enabled && (
+          <div className="flex flex-col gap-1 text-sm">
+            <StatusDot tone={st.delivery.error ? "warning" : "success"}>{st.delivery.error ? "Zustellstatus nicht verfügbar" : "Zustellstatus aktiv"}</StatusDot>
+            <span className="text-muted">
+              {st.delivery.error ?? "Unter E-Mails siehst du, ob der Empfänger eine Mail angenommen, verzögert oder zurückgewiesen hat."}
+            </span>
+          </div>
+        )}
         <Hint>
           <strong>DNS-Einträge für gute Zustellbarkeit:</strong> Ergänze im SPF-Eintrag der Absender-Domain <code>ip4:&lt;öffentliche IP des Servers&gt;</code>, z. B. <code>v=spf1 mx ip4:203.0.113.10 -all</code>. Der PTR-Eintrag (Reverse-DNS) der IP muss auf{" "}
           <code>{st?.hostname ?? "<Mail-Hostname>"}</code> zeigen, und ein A-Record für diesen Hostnamen auf dieselbe IP. Läuft der Versand über einen Relay, gilt stattdessen das SPF des Anbieters. Hostname und Relay legst du in der <code>.env</code> bzw. mit{" "}

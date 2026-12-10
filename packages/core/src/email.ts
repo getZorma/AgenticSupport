@@ -363,6 +363,7 @@ export function emailPrompt(address: string, userName: string, userEmail: string
     "- Antworten auf deine Mails kannst du nicht lesen.",
     userEmail && `- Die E-Mail-Adresse von ${userName} ist ${userEmail} – nimm sie, wenn die Person „schick mir das per Mail“ sagt.`,
     "- Sag nur dann, eine Mail sei verschickt, wenn email_send in diesem Zug mit „Verschickt an …“ geantwortet hat. Frühere Antworten im Verlauf sind kein Beleg – soll noch eine Mail raus, ruf email_send erneut auf.",
+    "- Zitiere niemals ein Tool-Ergebnis („Verschickt an …“), das du in diesem Zug nicht wirklich von email_send erhalten hast. Will die Person nochmal oder erneut eine Mail, ruf email_send wieder auf, statt zu antworten, sie sei raus.",
     "- Antwortet email_send mit „Fehler:“, ging nichts raus. Sag das ehrlich und nenne den Grund.",
     "- Bestätige nach erfolgreichem Versand kurz in einem Satz, an wen die Mail ging.",
   ]
@@ -371,12 +372,16 @@ export function emailPrompt(address: string, userName: string, userEmail: string
 }
 
 /**
- * Behauptet die Antwort, eine E-Mail sei verschickt worden? Grobe Erkennung auf Satzebene: Der Satz nennt eine Mail und ein
- * Verb der Zustellung („verschickt“, „ist raus“ …) und ist weder Frage noch Verneinung noch Bedingung. Dient dazu, Antworten
- * zu erkennen, die einen Versand melden, obwohl `email_send` nie erfolgreich lief.
+ * Behauptet die Antwort, eine E-Mail sei verschickt worden? Grobe Erkennung, um Antworten zu finden, die einen Versand
+ * melden, obwohl `email_send` nie erfolgreich lief. Zwei Signale:
+ * - Die Antwort zitiert das Tool-Ergebnis „Verschickt an …“. Das kann nur aus einem Tool-Aufruf stammen – ohne Aufruf in
+ *   diesem Zug ist es erfunden (auch in einem Satz wie „Das Tool meldet … mehr kann ich nicht tun“).
+ * - Ein Satz nennt eine Mail (Wort „Mail“ oder eine Adresse) und ein Verb der Zustellung („verschickt“, „ist raus“ …) und
+ *   ist weder Frage noch Verneinung noch Bedingung.
  */
 export function claimsEmailSent(text: string): boolean {
-  const mailWord = /\b(?:e-?mails?|mails?|nachricht(?:en)?)\b/i;
+  if (/\bVerschickt an\b/.test(text)) return true;
+  const mailWord = /\b(?:e-?mails?|mails?|nachricht(?:en)?)\b|[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}/i;
   const sentVerb = /\b(?:verschickt|versendet|versandt|gesendet|geschickt|abgeschickt|rausgeschickt|rausgegangen|raus|unterwegs|zugestellt|losgeschickt)\b/i;
   const notAClaim = /\b(?:nicht|kein|keine|keiner|nie|niemals|noch nicht|konnte|kann|leider|fehler|falls|wenn|sobald|sofern|soll|sollen|möchtest|willst|würde|würden)\b/i;
   return text

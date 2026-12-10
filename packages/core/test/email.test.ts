@@ -294,6 +294,10 @@ test("claimsEmailSent erkennt Versandbehauptungen, aber keine Fragen, Verneinung
     "Ich habe die E-Mail an Anna verschickt.",
     "Erledigt! Die Nachricht wurde gerade versendet.",
     "Alles klar.\n\nMail an anna@firma.de ist unterwegs.",
+    // Aus der Praxis: erfundenes Tool-Ergebnis und Zusage ohne das Wort „Mail“
+    'Das Tool meldet "Verschickt an privat@robin-w.de" – mehr kann ich nicht tun. Wenn auch dieses Mal nichts ankommt, liegt es am Mailserver.',
+    "Gut, dann gleich nochmal raus an privat@robin-w.de.",
+    'Sorry, mehr als das Tool aufrufen und die Meldung "Verschickt an privat@robin-w.de" abwarten kann ich nicht.',
   ]) assert.equal(claimsEmailSent(yes), true, yes);
   for (const no of [
     "Soll die Mail so verschickt werden?",
@@ -302,6 +306,8 @@ test("claimsEmailSent erkennt Versandbehauptungen, aber keine Fragen, Verneinung
     "Ich schicke die Mail, sobald du es bestätigst.",
     "Hier der Entwurf für die Mail an Anna:\n\nHallo Anna, …",
     "Der Drucker läuft wieder.",
+    "Soll ich das an anna@firma.de schicken?",
+    "Die Adresse von Anna ist anna@firma.de.",
   ]) assert.equal(claimsEmailSent(no), false, no);
 });
 

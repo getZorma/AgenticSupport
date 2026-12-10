@@ -19,7 +19,9 @@ import {
   MAX_EMAILS_PER_RUN,
   optionalEmailSchema,
   parseEmailArgs,
+  optionalEmailInputSchema,
   recipientAllowed,
+  resolveAgentEmail,
   runAgent,
   sendAgentEmail,
   withFooter,
@@ -53,6 +55,35 @@ test("optionalEmailSchema: leer wird null", () => {
   assert.equal(optionalEmailSchema.parse(null), null);
   assert.equal(optionalEmailSchema.parse(" Max@Firma.DE "), "max@firma.de");
   assert.equal(optionalEmailSchema.safeParse("kaputt").success, false);
+});
+
+test("optionalEmailInputSchema: leer wird null, sonst klein geschrieben, ohne Adressprüfung", () => {
+  assert.equal(optionalEmailInputSchema.parse(" "), null);
+  assert.equal(optionalEmailInputSchema.parse(" It-Support "), "it-support");
+  assert.equal(optionalEmailInputSchema.parse(null), null);
+  assert.equal(optionalEmailInputSchema.safeParse(42).success, false);
+});
+
+test("resolveAgentEmail: ohne feste Domain muss es eine volle Adresse sein", () => {
+  assert.equal(resolveAgentEmail(" Max@Firma.DE ", ""), "max@firma.de");
+  assert.equal(resolveAgentEmail("", ""), null);
+  assert.equal(resolveAgentEmail(null, "firma.de"), null);
+  assert.throws(() => resolveAgentEmail("max", ""), EmailInputError);
+});
+
+test("resolveAgentEmail: mit fester Domain genügt der Teil vor dem @", () => {
+  assert.equal(resolveAgentEmail("it-support", "firma.de"), "it-support@firma.de");
+  assert.equal(resolveAgentEmail(" It.Support+x ", "Firma.de"), "it.support+x@firma.de");
+  assert.equal(resolveAgentEmail("it-support@firma.de", "firma.de"), "it-support@firma.de");
+  assert.throws(() => resolveAgentEmail("it-support@anders.de", "firma.de"), /muss auf @firma\.de enden/);
+  for (const bad of ["a b", "-x", "x-", ".x", "ä", "a@b@firma.de"]) assert.throws(() => resolveAgentEmail(bad, "firma.de"), EmailInputError, bad);
+});
+
+test("mailSettingsSchema: senderDomain leer oder gültige Domain", () => {
+  assert.equal(mailSettingsSchema.parse({}).senderDomain, "");
+  assert.equal(mailSettingsSchema.parse({ senderDomain: " Agents.Firma.DE " }).senderDomain, "agents.firma.de");
+  assert.equal(mailSettingsSchema.safeParse({ senderDomain: "@firma.de" }).success, false);
+  assert.equal(mailSettingsSchema.safeParse({ senderDomain: "firma" }).success, false);
 });
 
 // ---- parseEmailArgs -------------------------------------------------------------------------

@@ -38,6 +38,36 @@ export const optionalEmailSchema: z.ZodType<string | null, unknown> = z.preproce
   emailAddressSchema.nullable(),
 );
 
+/** Für Agent-Formulare: wie `optionalEmailSchema`, prüft aber nicht – der Server ergänzt ggf. die feste Absender-Domain (`resolveAgentEmail`). */
+export const optionalEmailInputSchema: z.ZodType<string | null, unknown> = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+  z.string(INVALID_ADDRESS).trim().toLowerCase().max(254, INVALID_ADDRESS).nullable(),
+);
+
+const LOCAL_PART_RE = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
+
+/**
+ * Macht aus der Eingabe die Adresse des Agenten. Ist eine Absender-Domain festgelegt (`settings.mail.senderDomain`),
+ * genügt der Teil vor dem @ (auch mit @Domain erlaubt, aber nur mit genau dieser Domain). Ohne feste Domain
+ * muss es eine vollständige Adresse sein. Leer → null (Agent ohne Adresse). Fehler: EmailInputError.
+ */
+export function resolveAgentEmail(input: string | null | undefined, senderDomain: string): string | null {
+  const raw = (input ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  const domain = senderDomain.trim().toLowerCase();
+  let address = raw;
+  if (domain) {
+    const at = raw.lastIndexOf("@");
+    const local = at === -1 ? raw : raw.slice(0, at);
+    if (at !== -1 && raw.slice(at + 1) !== domain) throw new EmailInputError(`Die Adresse muss auf @${domain} enden – hier genügt der Teil vor dem @.`);
+    if (!LOCAL_PART_RE.test(local)) throw new EmailInputError(`Ungültiger Teil vor dem @: nur Buchstaben, Ziffern und . _ + - sind erlaubt.`);
+    address = `${local}@${domain}`;
+  }
+  const parsed = emailAddressSchema.safeParse(address);
+  if (!parsed.success) throw new EmailInputError(INVALID_ADDRESS);
+  return parsed.data;
+}
+
 // ---- Versand (SMTP) ------------------------------------------------------------------------
 
 export type OutgoingEmail = {

@@ -107,6 +107,7 @@ export type LlmSettings = { baseUrl: string; apiKey: string; chatModel: string; 
 export type KnowledgeSettings = { textSearchConfig: string; chunkSize: number; chunkOverlap: number; maxUploadMb: number; syncCron: string };
 export type ChatSettings = { defaultAgent: string; historyMessages: number; humanTyping: boolean; timezone: string };
 export type MailSettings = {
+  senderDomain: string; // leer = Adresse der Agenten frei wählbar
   allowedRecipientDomains: string[]; // leer = alle Domains erlaubt
   maxRecipients: number;
   maxPerAgentPerHour: number;

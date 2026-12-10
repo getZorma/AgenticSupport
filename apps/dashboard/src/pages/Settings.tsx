@@ -218,11 +218,14 @@ function MailSection({ mail, agents }: { mail: MailSettings; agents: Agent[] }) 
   const selectedTestAgent = testAgent ?? withAddress[0]?.id ?? null;
   const parsedDomains = parseDomains(domains);
   const badDomain = parsedDomains.find((d) => !DOMAIN_RE.test(d));
+  const senderDomain = m.senderDomain.trim().toLowerCase().replace(/^@/, "");
+  const badSenderDomain = senderDomain !== "" && !DOMAIN_RE.test(senderDomain);
+  const mismatched = senderDomain ? agents.filter((a) => a.email && !a.email.endsWith(`@${senderDomain}`)) : [];
   const numbersInvalid = [m.maxRecipients, m.maxPerAgentPerHour, m.maxPerAgentPerDay].some(Number.isNaN);
 
   const save = async () => {
     setBusy(true);
-    const res = await withToast(() => api.put<{ settings: Settings }>("/settings/mail", { ...m, allowedRecipientDomains: parsedDomains }), "E-Mail-Einstellungen gespeichert");
+    const res = await withToast(() => api.put<{ settings: Settings }>("/settings/mail", { ...m, senderDomain, allowedRecipientDomains: parsedDomains }), "E-Mail-Einstellungen gespeichert");
     setBusy(false);
     if (res) qc.setQueryData(["settings"], res.settings);
   };
@@ -281,6 +284,25 @@ function MailSection({ mail, agents }: { mail: MailSettings; agents: Agent[] }) 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="md:col-span-2">
           <Field
+            label="Absender-Domain"
+            value={m.senderDomain}
+            onChange={(v) => setM({ ...m, senderDomain: v })}
+            placeholder="z. B. firma.de"
+            error={badSenderDomain ? `„${senderDomain}“ ist keine gültige Domain` : undefined}
+            description={
+              <>
+                Feste Domain für die Adressen der Agenten. Ist sie gesetzt, tragen Agenten nur noch den Teil vor dem @ ein (<code>it-support</code> wird zu <code>it-support@{senderDomain || "firma.de"}</code>). Leer = jede Adresse frei wählbar.
+                {mismatched.length > 0 && (
+                  <>
+                    {" "}Diese Agenten haben noch eine andere Domain und werden beim nächsten Speichern umgestellt: {mismatched.map((a) => a.name).join(", ")}.
+                  </>
+                )}
+              </>
+            }
+          />
+        </div>
+        <div className="md:col-span-2">
+          <Field
             label="Erlaubte Empfänger-Domains"
             value={domains}
             onChange={setDomains}
@@ -307,7 +329,7 @@ function MailSection({ mail, agents }: { mail: MailSettings; agents: Agent[] }) 
         />
       </div>
       <div className="mt-6 flex justify-end">
-        <Button variant="primary" onPress={save} isPending={busy} isDisabled={!!badDomain || numbersInvalid}>
+        <Button variant="primary" onPress={save} isPending={busy} isDisabled={!!badDomain || badSenderDomain || numbersInvalid}>
           Speichern
         </Button>
       </div>

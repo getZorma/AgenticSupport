@@ -6,7 +6,7 @@ import type { ChatMessage, ChatTool, Llm } from "./llm.ts";
 import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
 import { inlineCitations, splitIntoBubbles } from "./humanize.ts";
 import { loadAgentToolbox, type McpToolbox, type ToolCallLog } from "./mcp.ts";
-import { callEmailTool, EMAIL_TOOL, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
+import { callEmailTool, claimsEmailSent, EMAIL_TOOL, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 
 export type RunInput = {
@@ -171,6 +171,10 @@ async function runLoop(
   const log: ToolCallLog[] = [];
   let toolCalls = 0;
   let emailsSent = 0;
+  // Erfolgreich verschickte Mails dieses Laufs und der letzte Fehler – Grundlage, um falsche „Ist raus“-Antworten zu erkennen
+  let emailsDelivered = 0;
+  let lastEmailError: string | undefined;
+  let emailNudged = false;
 
   const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
   const messages: ChatMessage[] = [
@@ -203,7 +207,23 @@ async function runLoop(
 
     const calls = (msg.tool_calls ?? []).filter((c) => c.type === "function");
     if (calls.length === 0 || step >= MAX_TOOL_STEPS) {
-      const raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
+      let raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
+      if (ctx.email && deps.mailer && emailsDelivered === 0 && claimsEmailSent(raw)) {
+        // Das Modell meldet einen Versand, den es nicht gab: einmal korrigieren lassen, sonst ehrlich kennzeichnen
+        if (!emailNudged && step < MAX_TOOL_STEPS) {
+          emailNudged = true;
+          messages.push({ role: "assistant", content: raw });
+          messages.push({
+            role: "system",
+            content:
+              "Achtung: In diesem Zug wurde keine E-Mail verschickt – email_send wurde nicht erfolgreich aufgerufen" +
+              (lastEmailError ? ` (${lastEmailError})` : "") +
+              ". Soll die Mail rausgehen, ruf jetzt email_send auf. Sonst korrigiere deine Antwort und sag ehrlich, dass nichts verschickt wurde.",
+          });
+          continue;
+        }
+        raw += `\n\n⚠️ Hinweis: Es wurde keine E-Mail verschickt${lastEmailError ? ` (${lastEmailError.replace(/^Fehler:\s*/, "")})` : ""}.`;
+      }
       const { text, used } = inlineCitations(raw, sources.byNumber());
       return {
         text,
@@ -244,7 +264,10 @@ async function runLoop(
           const emailDeps: EmailDeps = { sql: deps.sql, settings: deps.settings, mailer: deps.mailer };
           result = await callEmailTool(emailDeps, ctx.email.sender, ctx.email.origin, call.function.arguments);
         }
-        log.push({ name: call.function.name, server: "email", ok: !result.startsWith("Fehler:"), ms: Date.now() - started });
+        const ok = !result.startsWith("Fehler:");
+        if (ok) emailsDelivered++;
+        else lastEmailError = result;
+        log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
       } else if (toolbox.has(call.function.name)) {
         result = await toolbox.call(call.function.name, call.function.arguments);
         const entry = toolbox.log.at(-1);

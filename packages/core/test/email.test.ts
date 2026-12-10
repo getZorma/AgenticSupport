@@ -4,6 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import {
   buildSystemPrompt,
+  claimsEmailSent,
   emailPrompt,
   callEmailTool,
   createSmtpMailer,
@@ -285,6 +286,78 @@ test(`runAgent: höchstens ${MAX_EMAILS_PER_RUN} E-Mails pro Anfrage`, async () 
   assert.equal(mailer.sent.length, MAX_EMAILS_PER_RUN);
   assert.equal(out.tools.filter((t) => t.ok).length, MAX_EMAILS_PER_RUN);
   assert.equal((out.text.match(/Fehler: Pro Anfrage höchstens 5 E-Mails\./g) ?? []).length, 2);
+});
+
+test("claimsEmailSent erkennt Versandbehauptungen, aber keine Fragen, Verneinungen oder Entwürfe", () => {
+  for (const yes of [
+    "Die Mail ist raus.",
+    "Ich habe die E-Mail an Anna verschickt.",
+    "Erledigt! Die Nachricht wurde gerade versendet.",
+    "Alles klar.\n\nMail an anna@firma.de ist unterwegs.",
+  ]) assert.equal(claimsEmailSent(yes), true, yes);
+  for (const no of [
+    "Soll die Mail so verschickt werden?",
+    "Die Mail wurde nicht verschickt.",
+    "Leider konnte ich die E-Mail nicht senden.",
+    "Ich schicke die Mail, sobald du es bestätigst.",
+    "Hier der Entwurf für die Mail an Anna:\n\nHallo Anna, …",
+    "Der Drucker läuft wieder.",
+  ]) assert.equal(claimsEmailSent(no), false, no);
+});
+
+/** LLM, das zuerst ohne Tool „Mail ist raus“ behauptet; `then` bestimmt, was es nach dem Korrekturhinweis tut. */
+function bluffLlm(then: "sends" | "bluffs" | "retracts", requests: ChatRequest[] = []): Llm {
+  const args = '{"to":["a@x.de"],"subject":"Hi","body":"Text"}';
+  const reply = (message: object) => ({ id: "x", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }] }) as ChatCompletion;
+  return {
+    embed: async () => [],
+    listModels: async () => [],
+    async chat(req) {
+      requests.push(structuredClone(req));
+      const warned = req.messages.some((m) => m.role === "system" && /keine E-Mail verschickt/.test(String(m.content)));
+      const results = req.messages.filter((m) => m.role === "tool");
+      if (results.length > 0) return reply({ role: "assistant", content: "Die Mail ist raus.", refusal: null });
+      if (!warned || then === "bluffs") return reply({ role: "assistant", content: "Die Mail ist raus.", refusal: null });
+      if (then === "retracts") return reply({ role: "assistant", content: "Entschuldigung, da ist nichts rausgegangen.", refusal: null });
+      return reply({ role: "assistant", content: null, refusal: null, tool_calls: [{ id: "c0", type: "function", function: { name: "email_send", arguments: args } }] });
+    },
+  };
+}
+
+test("runAgent: behauptet das Modell einen Versand ohne email_send, bekommt es einen Hinweis und verschickt dann wirklich", async () => {
+  const mailer = fakeMailer();
+  const requests: ChatRequest[] = [];
+  const out = await runAgent({ sql: fakeSql().sql, llm: bluffLlm("sends", requests), settings, mailer, loadToolbox: noTools }, { ...input, agent });
+  assert.equal(mailer.sent.length, 1);
+  assert.equal(out.text, "Die Mail ist raus.");
+  assert.deepEqual(out.tools.map((t) => [t.name, t.ok]), [["email_send", true]]);
+  assert.equal(requests.length, 3);
+});
+
+test("runAgent: Korrektur durch das Modell wird übernommen, bleibt die Behauptung, hängt ein Hinweis an", async () => {
+  const retract = await runAgent({ sql: fakeSql().sql, llm: bluffLlm("retracts"), settings, mailer: fakeMailer(), loadToolbox: noTools }, { ...input, agent });
+  assert.equal(retract.text, "Entschuldigung, da ist nichts rausgegangen.");
+
+  const mailer = fakeMailer();
+  const bluff = await runAgent({ sql: fakeSql().sql, llm: bluffLlm("bluffs"), settings, mailer, loadToolbox: noTools }, { ...input, agent });
+  assert.equal(mailer.sent.length, 0);
+  assert.match(bluff.text, /^Die Mail ist raus\.\n\n⚠️ Hinweis: Es wurde keine E-Mail verschickt\.$/);
+});
+
+test("runAgent: Fehler von email_send fließt in den Hinweis ein, wenn das Modell trotzdem Erfolg meldet", async () => {
+  const llm: Llm = {
+    embed: async () => [],
+    listModels: async () => [],
+    async chat(req) {
+      const failed = req.messages.some((m) => m.role === "tool");
+      const message = failed
+        ? { role: "assistant", content: "Die Mail ist raus.", refusal: null }
+        : { role: "assistant", content: null, refusal: null, tool_calls: [{ id: "c0", type: "function", function: { name: "email_send", arguments: '{"to":["kaputt"],"subject":"Hi","body":"Text"}' } }] };
+      return { id: "x", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }] } as ChatCompletion;
+    },
+  };
+  const out = await runAgent({ sql: undefined as never, llm, settings, mailer: fakeMailer(), loadToolbox: noTools }, { ...input, agent });
+  assert.match(out.text, /⚠️ Hinweis: Es wurde keine E-Mail verschickt \(.*keine gültige E-Mail-Adresse.*\)\.$/s);
 });
 
 test("runAgent ohne E-Mail-Kontext protokolliert ohne Nutzer", async () => {

@@ -361,8 +361,24 @@ export function emailPrompt(address: string, userName: string, userEmail: string
     "- Schreib die Mail im passenden Ton (förmlich, wenn du die Person nicht kennst), ohne Markdown. Eine Fußzeile wird automatisch angehängt.",
     "- Antworten auf deine Mails kannst du nicht lesen.",
     userEmail && `- Die E-Mail-Adresse von ${userName} ist ${userEmail} – nimm sie, wenn die Person „schick mir das per Mail“ sagt.`,
-    "- Bestätige nach dem Versand kurz in einem Satz, an wen die Mail ging.",
+    "- Sag nur dann, eine Mail sei verschickt, wenn email_send in diesem Zug mit „Verschickt an …“ geantwortet hat. Frühere Antworten im Verlauf sind kein Beleg – soll noch eine Mail raus, ruf email_send erneut auf.",
+    "- Antwortet email_send mit „Fehler:“, ging nichts raus. Sag das ehrlich und nenne den Grund.",
+    "- Bestätige nach erfolgreichem Versand kurz in einem Satz, an wen die Mail ging.",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/**
+ * Behauptet die Antwort, eine E-Mail sei verschickt worden? Grobe Erkennung auf Satzebene: Der Satz nennt eine Mail und ein
+ * Verb der Zustellung („verschickt“, „ist raus“ …) und ist weder Frage noch Verneinung noch Bedingung. Dient dazu, Antworten
+ * zu erkennen, die einen Versand melden, obwohl `email_send` nie erfolgreich lief.
+ */
+export function claimsEmailSent(text: string): boolean {
+  const mailWord = /\b(?:e-?mails?|mails?|nachricht(?:en)?)\b/i;
+  const sentVerb = /\b(?:verschickt|versendet|versandt|gesendet|geschickt|abgeschickt|rausgeschickt|rausgegangen|raus|unterwegs|zugestellt|losgeschickt)\b/i;
+  const notAClaim = /\b(?:nicht|kein|keine|keiner|nie|niemals|noch nicht|konnte|kann|leider|fehler|falls|wenn|sobald|sofern|soll|sollen|möchtest|willst|würde|würden)\b/i;
+  return text
+    .split(/(?<=[.!?:])\s+|\n+/)
+    .some((sentence) => !sentence.trim().endsWith("?") && mailWord.test(sentence) && sentVerb.test(sentence) && !notAClaim.test(sentence));
 }

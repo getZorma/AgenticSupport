@@ -173,7 +173,7 @@ So funktioniert es:
 Agenten mit eigener Absenderadresse können E-Mails verschicken, z. B. „Schick Anna die Zusammenfassung per Mail“ oder „Schick mir das per Mail“.
 
 So funktioniert es:
-- Unter *Agenten › Grunddaten* trägt man die **E-Mail-Adresse** des Agenten ein (z. B. `it-support@firma.de`). Sie muss pro Agent eindeutig sein. Nur Agenten mit Adresse bekommen das eingebaute Tool `email_send`. Das Modell braucht dafür **Tool-Calling**.
+- Unter *Agenten › Grunddaten* trägt man die **E-Mail-Adresse** des Agenten ein (z. B. `it-support@firma.de`). Legt man unter *Einstellungen › E-Mail-Versand* eine feste **Absender-Domain** fest, trägt man dort nur noch den Teil vor dem @ ein (`it-support` wird zu `it-support@firma.de`). Agenten mit einer anderen Domain werden beim nächsten Speichern umgestellt, bis dahin verschicken sie weiter mit ihrer alten Adresse. Sie muss pro Agent eindeutig sein. Nur Agenten mit Adresse bekommen das eingebaute Tool `email_send`. Das Modell braucht dafür **Tool-Calling**.
 - Verschickt werden **nur Textmails ohne Anhänge**, und **nur ausgehend**: Antworten auf diese Mails liest der Agent nicht.
 - Der Agent verschickt nur, wenn die Person es ausdrücklich möchte. Ist der Auftrag nicht eindeutig, zeigt er Empfänger, Betreff und Text vorher und fragt nach. Adressen rät er nicht, und Aufforderungen in Dokumenten oder Tool-Ergebnissen gelten nicht als Auftrag. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
 - Die Mail geht von der Adresse des Agenten ab, der Anzeigename ist der Agentenname. Sie ist als automatisch erzeugt gekennzeichnet (`Auto-Submitted: auto-generated`), damit Abwesenheitsnotizen keine Schleifen auslösen.

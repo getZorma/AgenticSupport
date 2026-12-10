@@ -13,7 +13,9 @@ import {
   hashPassword,
   keepSecret,
   maskSecret,
-  optionalEmailSchema,
+  optionalEmailInputSchema,
+  resolveAgentEmail,
+  EmailInputError,
   promptAssistInputSchema,
   QUEUES,
   runAgent,
@@ -288,7 +290,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     persona: z.string().default(""),
     remindersEnabled: z.boolean().default(true),
     /** Absenderadresse für E-Mails; leer = Agent kann nicht mailen. */
-    email: optionalEmailSchema.default(null),
+    email: optionalEmailInputSchema.default(null),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
   });
@@ -299,6 +301,16 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
       ownerUserId: b.visibility === "personal" ? b.ownerUserId! : null,
       ownerGroupId: b.visibility === "group" ? b.ownerGroupId! : null,
     };
+  };
+  /** Ergänzt die feste Absender-Domain (Einstellungen › E-Mail-Versand) und prüft die Adresse; undefined bleibt undefined. */
+  const resolveEmail = (raw: string | null | undefined): string | null | undefined => {
+    if (raw === undefined) return undefined;
+    try {
+      return resolveAgentEmail(raw, store.get().mail.senderDomain);
+    } catch (err) {
+      if (err instanceof EmailInputError) throw new HTTPException(400, { message: err.message });
+      throw err;
+    }
   };
   /** Eine E-Mail-Adresse gehört höchstens einem Agenten (eingehende Mails sollen sich später zuordnen lassen). */
   const checkEmailFree = async (email: string | null | undefined, agentId: string | null) => {
@@ -317,6 +329,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.post("/agents", async (c) => {
     const b = await body(c, agentSchema);
     const owners = ownerCheck(b);
+    b.email = resolveEmail(b.email)!;
     await checkEmailFree(b.email, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
@@ -338,6 +351,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
       select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
+    if (fields.email !== undefined) fields.email = resolveEmail(fields.email)!;
     await checkEmailFree(fields.email, id);
     if (fields.visibility !== undefined || fields.ownerUserId !== undefined || fields.ownerGroupId !== undefined) {
       Object.assign(fields, ownerCheck({ ...current, ...fields }));

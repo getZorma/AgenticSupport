@@ -36,6 +36,7 @@ const RETRIEVAL = [
 ];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const LOCAL_RE = /^[a-z0-9]([a-z0-9._+-]*[a-z0-9])?$/i;
 
 const emptyAgent: AgentInput = {
   slug: "",
@@ -200,12 +201,17 @@ function AgentDialog({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
+  const senderDomain = settings.data?.mail.senderDomain ?? "";
   const models = useQuery({ queryKey: ["models"], queryFn: () => api.get<{ models: string[] }>("/models"), retry: false, staleTime: 60_000 });
   const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent } : { ...emptyAgent }));
   const [slugTouched, setSlugTouched] = useState(!!agent);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<AgentInput>) => setForm((f) => ({ ...f, ...patch }));
 
+  // Mit fester Absender-Domain (Einstellungen › E-Mail-Versand) wird nur der Teil vor dem @ eingegeben
+  const emailLocal = (form.email ?? "").trim().toLowerCase().split("@")[0] ?? "";
+  const fullEmail = form.email?.trim() ? (senderDomain ? (emailLocal ? `${emailLocal}@${senderDomain}` : null) : form.email.trim().toLowerCase()) : null;
   const errors = {
     name: !form.name.trim() ? "Bitte einen Namen angeben" : undefined,
     slug: !agent
@@ -217,7 +223,11 @@ function AgentDialog({
             ? "Diesen Kurznamen gibt es schon"
             : undefined
       : undefined,
-    email: form.email?.trim() && !EMAIL_RE.test(form.email.trim()) ? "Bitte eine gültige E-Mail-Adresse angeben" : undefined,
+    email: senderDomain
+      ? emailLocal && !LOCAL_RE.test(emailLocal)
+        ? "Nur Buchstaben, Ziffern und . _ + - (nicht am Anfang oder Ende)"
+        : undefined
+      : form.email?.trim() && !EMAIL_RE.test(form.email.trim()) ? "Bitte eine gültige E-Mail-Adresse angeben" : undefined,
     owner:
       form.visibility === "personal" && !form.ownerUserId
         ? "Bitte eine Person auswählen"
@@ -233,7 +243,7 @@ function AgentDialog({
       ...form,
       name: form.name.trim(),
       model: form.model?.trim() || null,
-      email: form.email?.trim().toLowerCase() || null,
+      email: fullEmail,
       ownerUserId: form.visibility === "personal" ? form.ownerUserId : null,
       ownerGroupId: form.visibility === "group" ? form.ownerGroupId : null,
     };
@@ -330,15 +340,30 @@ function AgentDialog({
               <SelectField label="Gruppe" value={form.ownerGroupId} onChange={(ownerGroupId) => set({ ownerGroupId })} options={groups.map((g) => ({ id: g.id, label: g.name }))} description={errors.owner} />
             )}
           </div>
-          <Field
-            label="E-Mail-Adresse (optional)"
-            type="email"
-            value={form.email ?? ""}
-            onChange={(email) => set({ email })}
-            placeholder="z. B. it-support@firma.de"
-            error={errors.email}
-            description="Mit Adresse kann der Agent E-Mails verschicken. Die Domain braucht passende DNS-Einträge (SPF), siehe Einstellungen › E-Mail-Versand."
-          />
+          {senderDomain ? (
+            <Field
+              label={`E-Mail-Adresse (optional) – Teil vor @${senderDomain}`}
+              value={emailLocal}
+              onChange={(v) => set({ email: v.trim() ? `${v.trim().toLowerCase().split("@")[0]}@${senderDomain}` : null })}
+              placeholder="z. B. it-support"
+              error={errors.email}
+              description={
+                agent?.email && !agent.email.endsWith(`@${senderDomain}`)
+                  ? `Bisher ${agent.email}. Beim Speichern wird die Adresse auf ${emailLocal || "…"}@${senderDomain} umgestellt.`
+                  : `Mit Adresse kann der Agent E-Mails verschicken. Vollständige Adresse: ${emailLocal || "…"}@${senderDomain}`
+              }
+            />
+          ) : (
+            <Field
+              label="E-Mail-Adresse (optional)"
+              type="email"
+              value={form.email ?? ""}
+              onChange={(email) => set({ email })}
+              placeholder="z. B. it-support@firma.de"
+              error={errors.email}
+              description="Mit Adresse kann der Agent E-Mails verschicken. Die Domain braucht passende DNS-Einträge (SPF). Eine feste Absender-Domain stellst du unter Einstellungen › E-Mail-Versand ein."
+            />
+          )}
           <SwitchField label="Aktiv" description="Deaktivierte Agenten antworten niemandem." isSelected={form.enabled} onChange={(enabled) => set({ enabled })} />
         </Tabs.Panel>
 
@@ -403,7 +428,7 @@ function AgentDialog({
         </Tabs.Panel>
 
         <Tabs.Panel id="tools" className="flex flex-col gap-4 pt-4">
-          {form.email?.trim() && EMAIL_RE.test(form.email.trim()) && <Hint>Eingebautes Tool: E-Mails verschicken von {form.email.trim().toLowerCase()}</Hint>}
+          {fullEmail && !errors.email && <Hint>Eingebautes Tool: E-Mails verschicken von {fullEmail}</Hint>}
           {mcpServers.length === 0 ? (
             <Hint>
               Noch keine MCP-Server angebunden. Unter <strong>Tools (MCP)</strong> kannst du z. B. euer Ticketsystem oder CRM anbinden und es danach hier zuweisen.

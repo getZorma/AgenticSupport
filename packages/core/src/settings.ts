@@ -52,6 +52,13 @@ export const teamsSettingsSchema = z.object({
 });
 
 export const mailSettingsSchema = z.object({
+  /** Feste Domain der Agent-Adressen. Gesetzt: Agenten bekommen nur den Teil vor dem @ (Adresse = <name>@<Domain>). Leer = freie Adresse. */
+  senderDomain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .refine((d) => d === "" || /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d), "Ungültige Domain")
+    .default(""),
   /** Leer = an alle Domains; sonst nur an diese Domains (inkl. Subdomains). */
   allowedRecipientDomains: z.array(z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "Ungültige Domain")).max(200).default([]),
   maxRecipients: z.number().int().min(1).max(50).default(10),

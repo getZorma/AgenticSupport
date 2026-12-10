@@ -8,6 +8,7 @@ import type { Sql } from "./db.ts";
 import type { ChatTool } from "./llm.ts";
 import { fetchFor } from "./net.ts";
 import { keepSecret, maskSecret, type SecretBox } from "./secrets.ts";
+import { APP_VERSION } from "./version.ts";
 
 /**
  * Anbindung externer Tools über das Model Context Protocol (MCP).
@@ -49,7 +50,7 @@ export type McpProbeResult = {
   tools: McpToolInfo[];
 };
 
-const CLIENT_INFO = { name: "agenthelper", version: "0.1.0" };
+const CLIENT_INFO = { name: "agenthelper", version: APP_VERSION };
 const CONNECT_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 60_000;
 /** Längere Tool-Ergebnisse werden gekürzt, damit sie das Kontextfenster nicht sprengen. */

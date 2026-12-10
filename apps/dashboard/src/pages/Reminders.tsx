@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip, Switch, Table } from "@heroui/react";
+import { Button, Switch, Table } from "@heroui/react";
 import { Play, Trash2 } from "lucide-react";
 import { api, CHANNEL_LABELS, type Reminder } from "../api.ts";
-import { ConfirmButton, EmptyHint, ErrorBox, Loading, PageHeader, SelectField, formatRelative, tryToast } from "../ui.tsx";
+import { ConfirmButton, EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, formatRelative, tryToast } from "../ui.tsx";
 
 const WEEKDAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 const pad = (n: string) => n.padStart(2, "0");
@@ -28,11 +28,11 @@ const formatInZone = (iso: string, timeZone: string) => {
   return timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone ? local : `${local} (${timeZone})`;
 };
 
-function status(r: Reminder): { label: string; color: "success" | "default" | "warning" | "danger" } {
-  if (!r.nextRunAt && !r.cron) return { label: "erledigt", color: "default" };
-  if (!r.active) return { label: r.lastError ? "gestoppt" : "pausiert", color: r.lastError ? "danger" : "warning" };
-  if (r.lastError) return { label: "Problem", color: "danger" };
-  return { label: "aktiv", color: "success" };
+function status(r: Reminder): { label: string; tone: "success" | "neutral" | "warning" | "danger" } {
+  if (!r.nextRunAt && !r.cron) return { label: "Erledigt", tone: "neutral" };
+  if (!r.active) return { label: r.lastError ? "Gestoppt" : "Pausiert", tone: r.lastError ? "danger" : "warning" };
+  if (r.lastError) return { label: "Problem", tone: "danger" };
+  return { label: "Aktiv", tone: "success" };
 }
 
 export function RemindersPage() {
@@ -74,7 +74,7 @@ export function RemindersPage() {
           Schreib einem Agenten z. B. „Erinnere mich morgen um 9 an das Angebot für Müller“ – die Erinnerung erscheint dann hier.
         </EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Erinnerungen">
               <Table.Header>
@@ -105,9 +105,7 @@ export function RemindersPage() {
                         </div>
                       </Table.Cell>
                       <Table.Cell>
-                        <Chip size="sm" variant="soft" color={s.color}>
-                          {s.label}
-                        </Chip>
+                        <StatusDot tone={s.tone}>{s.label}</StatusDot>
                         {r.lastError && <div className="mt-1 max-w-xs text-xs text-danger">{r.lastError}</div>}
                         {r.runCount > 0 && <div className="mt-1 text-xs text-muted">{r.runCount}× ausgelöst</div>}
                       </Table.Cell>

@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Chip } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { Send } from "lucide-react";
 import { api, type Agent, type AssistSettings, type ChatSettings, type KnowledgeSettings, type MailSettings, type MailStatus, type Settings } from "../api.ts";
 import { M365Section } from "./M365.tsx";
-import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, SwitchField, TextAreaField, withToast } from "../ui.tsx";
+import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, StatusDot, SwitchField, TextAreaField, withToast } from "../ui.tsx";
 
 const LANGUAGES = [
   { id: "german", label: "Deutsch" },
@@ -251,14 +251,10 @@ function MailSection({ mail, agents }: { mail: MailSettings; agents: Agent[] }) 
           {status.isPending ? (
             <span className="text-muted">Mail-Dienst wird geprüft …</span>
           ) : status.isError ? (
-            <Chip size="sm" variant="soft" color="danger">
-              Status nicht abrufbar
-            </Chip>
+            <StatusDot tone="danger">Status nicht abrufbar</StatusDot>
           ) : (
             <>
-              <Chip size="sm" variant="soft" color={st!.reachable ? "success" : "danger"}>
-                {st!.reachable ? "Mail-Dienst erreichbar" : "Mail-Dienst nicht erreichbar"}
-              </Chip>
+              <StatusDot tone={st!.reachable ? "success" : "danger"}>{st!.reachable ? "Mail-Dienst erreichbar" : "Mail-Dienst nicht erreichbar"}</StatusDot>
               <span className="text-muted">
                 SMTP: {st!.smtp} · Mail-Hostname: {st!.hostname ?? "nicht gesetzt"}
               </span>

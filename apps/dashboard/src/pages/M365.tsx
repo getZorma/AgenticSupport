@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip } from "@heroui/react";
 import { CheckCircle2, CircleAlert, LogIn, PlugZap, XCircle } from "lucide-react";
 import { api, SECRET_MASK, type M365Input, type M365LoginTest, type M365Settings, type M365TestResult } from "../api.ts";
-import { CopyButton, ErrorBox, Field, Hint, Loading, SecretField, Section, SwitchField, withToast } from "../ui.tsx";
+import { CopyButton, ErrorBox, Field, Hint, Loading, SecretField, Section, StatusDot, SwitchField, withToast } from "../ui.tsx";
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Delegierte Berechtigungen, die die Anmeldung braucht. */
@@ -89,9 +89,7 @@ function M365Form({ data }: { data: M365Settings }) {
         title="Microsoft 365"
         description="Eine App-Registrierung in Entra ID für den Teams-Kanal und die Anmeldung am Dashboard. Beides lässt sich unabhängig voneinander ein- und ausschalten."
         actions={
-          <Chip size="sm" variant="soft" color={data.configured ? "success" : "default"}>
-            {data.configured ? "Eingerichtet" : "Nicht eingerichtet"}
-          </Chip>
+          <StatusDot tone={data.configured ? "success" : "neutral"}>{data.configured ? "Eingerichtet" : "Nicht eingerichtet"}</StatusDot>
         }
       >
         <div className="grid gap-4 md:grid-cols-3">
@@ -140,9 +138,7 @@ function M365Form({ data }: { data: M365Settings }) {
                 <div className="text-sm text-muted">Der Bot nutzt diese App-Registrierung. Ein- und ausschalten unter Kanäle.</div>
               </div>
               <div className="flex items-center gap-2">
-                <Chip size="sm" variant="soft" color={data.teamsEnabled ? "success" : "default"}>
-                  {data.teamsEnabled ? "Aktiv" : "Aus"}
-                </Chip>
+                <StatusDot tone={data.teamsEnabled ? "success" : "neutral"}>{data.teamsEnabled ? "Aktiv" : "Aus"}</StatusDot>
                 <Link className="text-sm text-accent" to="/kanaele">
                   Zu den Kanälen
                 </Link>

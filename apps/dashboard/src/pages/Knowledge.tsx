@@ -387,7 +387,7 @@ function DocumentsSection({ space }: { space: Space }) {
       ) : docs.data.length === 0 ? (
         <EmptyHint title="Noch keine Dokumente">Lade Handbücher, Richtlinien oder FAQs hoch – die Agenten können sie danach durchsuchen und zitieren.</EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Dokumente">
               <Table.Header>
@@ -486,7 +486,7 @@ function WikiTab() {
           Ihr braucht die Adresse eures Wiki.js und einen API-Schlüssel (Wiki.js › Administration › API-Zugang, Leserechte genügen).
         </EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="Wiki.js-Quellen">
               <Table.Header>

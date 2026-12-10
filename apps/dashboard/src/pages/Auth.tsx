@@ -3,14 +3,17 @@ import { useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@heroui/react";
 import { api, errorMessage, type Me } from "../api.ts";
-import { ErrorBox, Field } from "../ui.tsx";
+import { BrandMark, ErrorBox, Field } from "../ui.tsx";
 
 function AuthCard({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-h-full items-center justify-center bg-background p-6">
       <Card className="w-full max-w-md">
         <Card.Header>
-          <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-accent font-bold text-accent-foreground">Z</div>
+          <div className="mb-4 flex items-center gap-2.5">
+            <BrandMark size={32} />
+            <span className="text-[16px] leading-none font-medium text-foreground">AgentHelper</span>
+          </div>
           <Card.Title className="text-xl">{title}</Card.Title>
           <Card.Description>{description}</Card.Description>
         </Card.Header>

@@ -3,21 +3,17 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, Chip, Table } from "@heroui/react";
 import { Eye } from "lucide-react";
 import { api, type Agent, type EmailLog } from "../api.ts";
-import { Dialog, EmptyHint, ErrorBox, Loading, PageHeader, SelectField, formatDate, formatRelative } from "../ui.tsx";
+import { Dialog, EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, formatDate, formatRelative } from "../ui.tsx";
 
 const STATUS = {
-  queued: { color: "success", label: "übergeben" },
-  failed: { color: "danger", label: "Fehler" },
-  blocked: { color: "warning", label: "blockiert" },
+  queued: { tone: "success", label: "Übergeben" },
+  failed: { tone: "danger", label: "Fehler" },
+  blocked: { tone: "warning", label: "Blockiert" },
 } as const;
 
 function StatusChip({ status }: { status: EmailLog["status"] }) {
   const s = STATUS[status];
-  return (
-    <Chip size="sm" variant="soft" color={s.color}>
-      {s.label}
-    </Chip>
-  );
+  return <StatusDot tone={s.tone}>{s.label}</StatusDot>;
 }
 
 const recipients = (m: EmailLog) => [...m.toAddresses, ...m.ccAddresses.map((a) => `${a} (Kopie)`)];
@@ -56,7 +52,7 @@ export function EmailsPage() {
           Sobald ein Agent mit eigener Adresse eine Mail verschickt (oder du unter Einstellungen › E-Mail-Versand eine Test-Mail sendest), erscheint sie hier.
         </EmptyHint>
       ) : (
-        <Table>
+        <Table variant="secondary">
           <Table.ScrollContainer>
             <Table.Content aria-label="E-Mails" onRowAction={(key) => setOpen(q.data.find((m) => m.id === String(key)))}>
               <Table.Header>

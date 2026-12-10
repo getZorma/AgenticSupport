@@ -6,6 +6,7 @@ import {
   buildSystemPrompt,
   claimsEmailSent,
   emailPrompt,
+  emailSenderName,
   callEmailTool,
   createSmtpMailer,
   describeSmtpError,
@@ -19,6 +20,7 @@ import {
   MAX_EMAIL_SUBJECT_CHARS,
   MAX_EMAILS_PER_RUN,
   optionalEmailSchema,
+  optionalSenderNameSchema,
   parseEmailArgs,
   optionalEmailInputSchema,
   recipientAllowed,
@@ -152,7 +154,7 @@ test("withFooter ersetzt {name} und lässt leere Fußzeilen weg", () => {
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: "it@firma.de",
+  email: "it@firma.de", emailSenderName: null,
 };
 
 test("buildSystemPrompt nennt Adresse und Tool nur mit email-Option", () => {
@@ -364,6 +366,41 @@ test("runAgent: Fehler von email_send fließt in den Hinweis ein, wenn das Model
   };
   const out = await runAgent({ sql: undefined as never, llm, settings, mailer: fakeMailer(), loadToolbox: noTools }, { ...input, agent });
   assert.match(out.text, /⚠️ Hinweis: Es wurde keine E-Mail verschickt \(.*keine gültige E-Mail-Adresse.*\)\.$/s);
+});
+
+test("optionalSenderNameSchema: leer wird null, sonst getrimmt, ohne Zeilenumbrüche und höchstens 100 Zeichen", () => {
+  assert.equal(optionalSenderNameSchema.parse(""), null);
+  assert.equal(optionalSenderNameSchema.parse("   "), null);
+  assert.equal(optionalSenderNameSchema.parse(null), null);
+  assert.equal(optionalSenderNameSchema.parse("  Anna Muster | IT  "), "Anna Muster | IT");
+  assert.equal(optionalSenderNameSchema.safeParse("Anna\r\nBcc: x@evil.de").success, false);
+  assert.equal(optionalSenderNameSchema.safeParse("x".repeat(101)).success, false);
+  assert.equal(optionalSenderNameSchema.safeParse(42).success, false);
+});
+
+test("emailSenderName: eigener Absendername, sonst der Name des Agenten", () => {
+  assert.equal(emailSenderName({ name: "IT-Support", emailSenderName: null }), "IT-Support");
+  assert.equal(emailSenderName({ name: "IT-Support", emailSenderName: "  " }), "IT-Support");
+  assert.equal(emailSenderName({ name: "IT-Support" }), "IT-Support");
+  assert.equal(emailSenderName({ name: "IT-Support", emailSenderName: "Helpdesk Firma" }), "Helpdesk Firma");
+});
+
+test("runAgent: eigener Absendername steht im From, in der Fußzeile und im Prompt", async () => {
+  const mailer = fakeMailer();
+  const requests: ChatRequest[] = [];
+  await runAgent(
+    { sql: fakeSql().sql, llm: emailLlm('{"to":["a@x.de"],"subject":"Hi","body":"Text"}', requests), settings, mailer, loadToolbox: noTools },
+    { ...input, agent: { ...agent, name: "IT-Support", emailSenderName: "Helpdesk Firma" } },
+  );
+  assert.deepEqual(mailer.sent[0]!.from, { name: "Helpdesk Firma", address: "it@firma.de" });
+  assert.match(mailer.sent[0]!.text, /Diese E-Mail hat Helpdesk Firma verschickt/);
+  assert.match(String(requests[0]!.messages[0]!.content), /erscheinst du als Absender „Helpdesk Firma“/);
+  // Ohne eigenen Namen: Name des Agenten, kein Hinweis im Prompt
+  const plain: ChatRequest[] = [];
+  const mailer2 = fakeMailer();
+  await runAgent({ sql: fakeSql().sql, llm: emailLlm('{"to":["a@x.de"],"subject":"Hi","body":"Text"}', plain), settings, mailer: mailer2, loadToolbox: noTools }, { ...input, agent: { ...agent, name: "IT-Support" } });
+  assert.equal(mailer2.sent[0]!.from.name, "IT-Support");
+  assert.doesNotMatch(String(plain[0]!.messages[0]!.content), /als Absender/);
 });
 
 test("runAgent ohne E-Mail-Kontext protokolliert ohne Nutzer", async () => {

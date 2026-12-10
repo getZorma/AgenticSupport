@@ -5,6 +5,7 @@ import {
   describeDeliveryProblem,
   DeliveryRetryError,
   describeSmtpError,
+  emailSenderName,
   emailAddressSchema,
   EmailInputError,
   EmailSendError,
@@ -69,8 +70,8 @@ export function registerMailRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     try {
       const out = await sendAgentEmail(
         mailDeps,
-        { id: agent.id, name: agent.name, email: agent.email },
-        { to: [b.to], cc: [], replyTo: null, subject: `Testnachricht von ${agent.name}`, body: text },
+        { id: agent.id, name: emailSenderName(agent), email: agent.email },
+        { to: [b.to], cc: [], replyTo: null, subject: `Testnachricht von ${emailSenderName(agent)}`, body: text },
         { userId: c.get("me")?.id ?? null, conversationId: null, userEmail: null },
       );
       return c.json({ ok: true, id: out.id, messageId: out.messageId });

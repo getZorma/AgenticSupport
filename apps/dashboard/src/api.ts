@@ -239,6 +239,8 @@ export type Agent = {
   persona: string;
   remindersEnabled: boolean;
   email: string | null;
+  /** Absendername der Mails; null = Name des Agenten */
+  emailSenderName: string | null;
   spaceIds: string[];
   mcpServerIds: string[];
 };

@@ -225,6 +225,34 @@ MailDelivery = {
 | `GET /emails?agentId=<uuid>&limit=50` | – | `EmailLog[]`, neueste zuerst. `agentId` filtert (optional), `limit` 1–200 (Standard 50). |
 | `POST /emails/:id/retry` | – | `{ ok: true, state: DeliveryState }`. Stellt eine **verzögerte** Mail sofort erneut zu (statt auf den nächsten Postfix-Versuch zu warten), wartet ca. 3 s, liest das Log neu und liefert den neuen Gesamtstatus. 404: Mail unbekannt. 409: Mail ist nicht verzögert (nur `delivery.state = "deferred"`). 502: Mail-Dienst nicht erreichbar bzw. zu alt (`./setup.sh update`). |
 
+## Updates
+
+Der Server prüft die GitHub-Releases (Adresse aus `ZORMA_RELEASE_URL`, 6 Stunden zwischengespeichert) und bittet den Dienst `updater`, `setup.sh update` auszuführen. Ein Update lässt sich nur auf die neueste, frisch geprüfte Version anstoßen.
+
+```ts
+type UpdateStatus = {
+  current: string;            // laufende Version, „dev“ außerhalb eines Releases
+  latest: string | null;      // neueste veröffentlichte Version
+  available: boolean;         // latest ist neuer als current (nie bei „dev“)
+  notes: string | null;       // Release-Notizen (Markdown, max. 4000 Zeichen)
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error: string | null;       // warum die Prüfung nicht möglich war
+  updater: {
+    reachable: boolean;       // Dienst updater erreichbar (sonst nur Hinweis auf ./setup.sh update)
+    error: string | null;
+    status: { state: "idle" | "running" | "succeeded" | "failed"; startedAt: string | null; finishedAt: string | null; log: string } | null;
+  };
+};
+```
+
+| Route | Body | Antwort |
+|---|---|---|
+| `GET /update/status` | – | `UpdateStatus` (aus dem Zwischenspeicher). Während eines Updates ist der Server zeitweise nicht erreichbar; der Client fragt weiter, bis `current` die neue Version zeigt. |
+| `POST /update/check` | – | `UpdateStatus` nach erneuter Prüfung. |
+| `POST /update/apply` | – | 202 `{ ok: true, target }`. Startet das Update. 409: keine neuere Version bzw. es läuft schon ein Update. 502: Updater nicht erreichbar. |
+
 ## Test & Protokoll
 
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`

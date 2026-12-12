@@ -38,9 +38,9 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 | `data/` | Datenbank, Uploads und Mail-Warteschlange (Bind Mounts) |
 | `backups/` | Backups |
 
-**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Es enthält auch das Image des Mail-Dienstes. Für ein Update genauso mit den Dateien der neuen Version.
+**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Es enthält auch die Images des Mail-Dienstes und des Updaters. Für ein Update genauso mit den Dateien der neuen Version.
 
-**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten. Dort muss auch das Image des Mail-Dienstes liegen: Es heißt wie das App-Image mit dem Zusatz `-mail` am Tag (`registry.firma.de/zorma:<version>-mail`) und muss mitgespiegelt werden.
+**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten. Dort müssen auch die Images des Mail-Dienstes und des Updaters liegen: Sie heißen wie das App-Image mit dem Zusatz `-mail` bzw. `-updater` am Tag (`registry.firma.de/zorma:<version>-mail`, `…-updater`) und müssen mitgespiegelt werden. Ohne Updater im Dashboard (siehe unten) entfällt das `-updater`-Image.
 
 **Eigene Anpassungen** an Compose (z. B. Reverse Proxy, Ressourcenlimits) gehören in `docker-compose.override.yml` im selben Ordner. Docker Compose liest sie automatisch, und `setup.sh` fasst sie nicht an.
 
@@ -61,6 +61,10 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 **Wiederherstellen:** `./setup.sh restore backups/<zeitstempel>` sichert vorher den aktuellen Stand, spielt dann Datenbank, Uploads und den `SECRET_KEY` aus dem Backup zurück und startet neu.
 
 **Update:** `./setup.sh update` lädt die neueste `setup.sh`, sichert die Datenbank, zieht die neuen Images und startet neu. Migrationen laufen beim Start automatisch. `./setup.sh` ohne Argument startet die installierte Version neu und repariert dabei `docker-compose.yml` und `.env`, falls etwas fehlt.
+
+**Update im Dashboard:** Unter *Einstellungen › Updates* zeigt AgentHelper, ob eine neuere Version veröffentlicht ist (Prüfung gegen die GitHub-Releases, Ergebnis wird 6 Stunden gemerkt; *Nach Updates suchen* fragt sofort). Am Menüpunkt *Einstellungen* erscheint dann ein gelber Punkt. *Jetzt aktualisieren* macht dasselbe wie `./setup.sh update` (Backup der Datenbank, neue Images, Neustart); Ausgabe und Ergebnis erscheinen im Dashboard, das sich nach dem Neustart selbst neu lädt. Dashboard und Kanäle sind dabei ein bis zwei Minuten nicht erreichbar. Schlägt das Update fehl, zeigt das Dashboard die Ausgabe; die Datenbank-Sicherung liegt unter `backups/`.
+
+Dafür läuft neben den anderen Diensten der **Updater** (`deploy/updater`). Er ist der einzige Dienst mit Zugriff auf den Docker-Socket des Hosts, und das bedeutet faktisch Root-Rechte auf dem Server. Deshalb nimmt er nur zwei Anfragen an (Status abfragen, auf die neueste Version aktualisieren – keine frei wählbaren Befehle oder Versionen), ist nur im Docker-Netz erreichbar (Anmeldung mit dem `INTERNAL_API_TOKEN`) und führt ausschließlich die `setup.sh` aus dem Installations-Ordner aus. Wer das nicht möchte, schaltet ihn mit `./setup.sh --no-updater` ab: Updates laufen dann nur noch per `./setup.sh update`, die Update-Anzeige im Dashboard bleibt, der Knopf entfällt. `./setup.sh --updater` schaltet ihn wieder ein. Voraussetzungen: klassischer Docker-Socket unter `/var/run/docker.sock` und ein Installations-Ordner, der sich unter demselben Pfad in einen Container einbinden lässt (`ZORMA_DIR` in der `.env`, von `setup.sh` gesetzt). Bei einer Installation aus dem Quellcode gibt es keine Update-Quelle, dort bleibt der Updater aus. Der erste Wechsel auf eine Version mit Updater geschieht noch per `./setup.sh update`.
 
 **Weitere Befehle:** `./setup.sh status`, `./setup.sh logs [dienst]`, `./setup.sh --help`.
 
@@ -319,9 +323,9 @@ pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den S
 
 Ein Git-Tag wie `v1.2.0` startet [.github/workflows/release.yml](../.github/workflows/release.yml):
 
-1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen. Dazu kommt das Image des Mail-Dienstes aus `deploy/mail`, getaggt als `ghcr.io/getzorma/agenticsupport:1.2.0-mail` (und `:latest-mail`). Es entsteht kein eigenes Container-Paket.
+1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen. Dazu kommen das Image des Mail-Dienstes aus `deploy/mail`, getaggt als `ghcr.io/getzorma/agenticsupport:1.2.0-mail` (und `:latest-mail`), und das Image des Updaters aus `deploy/updater` als `…:1.2.0-updater`. Es entsteht kein eigenes Container-Paket.
 2. `scripts/build-installer.sh` erzeugt die Kunden-`setup.sh`: Vorlage `scripts/setup.sh` mit eingebetteter `docker-compose.yml`, fester Image-Version und Update-Adresse.
-3. Offline-Paket `zorma-images-1.2.0.tar.gz` (App-Image, Mail-Image und Postgres) erzeugen.
+3. Offline-Paket `zorma-images-1.2.0.tar.gz` (App-, Mail- und Updater-Image sowie Postgres) erzeugen.
 4. GitHub-Release mit `setup.sh` und dem Offline-Paket veröffentlichen.
 
-Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden (Schritt 1 für beide Images).
+Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden (Schritt 1 für alle drei Images).

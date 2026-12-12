@@ -9,6 +9,7 @@ KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über
 - **Alles im Dashboard:** KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer und Rechte werden im Web-Dashboard eingerichtet. Änderungen greifen ohne Neustart.
 - **Tools über MCP:** Externe Systeme (Ticketsystem, CRM, Kalender …) werden als MCP-Server angebunden. Pro Server wird festgelegt, welche Tools freigegeben sind, pro Agent, welche Server er nutzen darf.
 - **E-Mail-Versand:** Agenten mit eigener Adresse verschicken auf Wunsch E-Mails (nur Text, nur ausgehend) über einen mitgelieferten Postfix-Dienst, optional über einen Relay. Limits, Empfänger-Allowlist, KI-Fußzeile und ein Protokoll im Dashboard begrenzen den Missbrauch.
+- **Updates im Dashboard:** Neue Versionen werden unter Einstellungen › Updates angezeigt und mit einem Klick installiert (Datenbank-Backup, neue Images, Neustart). Dafür läuft ein schlanker Updater-Dienst mit Docker-Zugriff, abschaltbar mit `./setup.sh --no-updater`.
 - **Wissensquellen:** Datei-Upload (Markdown, Text, HTML, PDF, DOCX) und Wiki.js, indexiert in Postgres mit pgvector. Die Suche kombiniert Vektor- und Volltextsuche, Antworten kommen mit Quellenangaben.
 
 ## Struktur
@@ -22,6 +23,7 @@ apps/adapter-*         Teams, Discord, Telegram
 packages/core          Domänenlogik, DB-Migrationen, Wissen, Rechte, Router
 packages/channel-sdk   Nachrichtenformat und Client für die Adapter
 deploy/mail            Postfix-Image für den E-Mail-Versand der Agenten
+deploy/updater         Updater-Dienst für Updates aus dem Dashboard
 tools/fake-llm.ts      OpenAI-kompatibler Fake für Entwicklung und Tests
 tools/fake-mcp.ts      Demo-MCP-Server für Entwicklung und Tests
 ```

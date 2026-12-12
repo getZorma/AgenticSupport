@@ -20,6 +20,8 @@ x-app: &app
     # Der Server liest das Mail-Log des Dienstes `mail` (Zustellstatus) und meldet sich dort mit INTERNAL_API_TOKEN an
     MAIL_LOG_URL: http://mail:8026/cgi-bin/maillog
     MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}
+    # Quelle neuer Versionen für die Update-Anzeige im Dashboard (von setup.sh geschrieben)
+    ZORMA_RELEASE_URL: ${ZORMA_RELEASE_URL:-}
 
 services:
   postgres:
@@ -97,3 +99,29 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Updates aus dem Dashboard. Hat Zugriff auf den Docker-Socket und damit faktisch Root-Rechte auf dem Host – deshalb
+  # nimmt er nur zwei Anfragen an (Status, „auf die neueste Version aktualisieren“; Anmeldung mit INTERNAL_API_TOKEN) und
+  # ist nur im Docker-Netz erreichbar. Abschalten: ./setup.sh --no-updater (Updates dann nur per ./setup.sh update).
+  # Läuft nur mit dem Profil „updater“ (COMPOSE_PROFILES in der .env, von setup.sh gesetzt).
+  updater:
+    image: ${ZORMA_UPDATER_IMAGE:?ZORMA_UPDATER_IMAGE fehlt – ./setup.sh ausführen}
+    profiles: ["updater"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      UPDATER_TOKEN: ${INTERNAL_API_TOKEN:-}
+      ZORMA_DIR: ${ZORMA_DIR:-/opt/zorma}
+      ZORMA_UPDATER_IMAGE: ${ZORMA_UPDATER_IMAGE}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Der Installations-Ordner liegt unter demselben Pfad wie auf dem Host, damit Compose die Bind Mounts (./data) findet
+      - ${ZORMA_DIR:-/opt/zorma}:${ZORMA_DIR:-/opt/zorma}:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

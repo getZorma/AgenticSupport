@@ -19,7 +19,9 @@
     "apps/*/test/**/*.ts",
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
-    "tools/**/*.ts"
+    "tools/**/*.ts",
+    "deploy/*/src/**/*.ts",
+    "deploy/*/test/**/*.ts"
   ],
   "exclude": [
     "apps/dashboard/**"

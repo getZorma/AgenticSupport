@@ -16,6 +16,7 @@ export * from "./net.ts";
 export * from "./reminders.ts";
 export * from "./email.ts";
 export * from "./version.ts";
+export * from "./update.ts";
 export * from "./mail-delivery.ts";
 export * from "./scheduled.ts";
 export * from "./prompt-assist.ts";

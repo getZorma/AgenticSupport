@@ -24,6 +24,10 @@ const envSchema = z.object({
   MAIL_HOSTNAME: z.string().optional(),
   /** Log-Schnittstelle des Mail-Dienstes (Zustellstatus der Mails). „off“ schaltet den Zustellstatus ab. */
   MAIL_LOG_URL: z.string().default("http://mail:8026/cgi-bin/maillog"),
+  /** Release-Adresse des Installers (von setup.sh in die .env geschrieben); daran erkennt das Dashboard neue Versionen. */
+  ZORMA_RELEASE_URL: z.string().optional(),
+  /** Dienst `updater`, der Updates aus dem Dashboard ausführt. */
+  UPDATER_URL: z.string().default("http://updater:8090"),
 });
 
 export type Env = z.infer<typeof envSchema>;

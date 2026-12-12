@@ -5,13 +5,14 @@ import { HTTPException } from "hono/http-exception";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { z } from "zod";
 import type { InboundMessage } from "@zorma/channel-sdk";
-import { hashPassword, verifyPassword, type DeliveryTracker, type Env, type RuntimeDeps } from "@zorma/core";
+import { hashPassword, verifyPassword, type DeliveryTracker, type Env, type RuntimeDeps, type UpdateChecker, type UpdaterClient } from "@zorma/core";
 import { bearer, createSession, destroySession, m365LoginActive, RateLimiter, requireAdmin, sessionUser, setupRequired, type AuthVars } from "./auth.ts";
 import { handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
 import { registerMailRoutes } from "./routes/mail.ts";
+import { registerUpdateRoutes } from "./routes/update.ts";
 import { registerM365AuthRoutes, registerM365SettingsRoutes } from "./routes/m365.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
@@ -21,6 +22,8 @@ export type AppDeps = RuntimeDeps & {
   enqueue: Enqueue;
   /** Zustellstatus der Mails aus dem Log des Mail-Dienstes (fehlt in Tests). */
   mailDelivery?: DeliveryTracker;
+  /** Prüfung auf neue Versionen und Client für den Dienst `updater` (fehlen in Tests). */
+  updates?: { checker: UpdateChecker; updater: UpdaterClient };
   /** Einmal-Code für die Ersteinrichtung (wird beim Start erzeugt und geloggt). */
   setupCode: { get(): string | null; clear(): void };
 };
@@ -148,6 +151,7 @@ export function createApp(deps: AppDeps): Hono {
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
   registerMailRoutes(api, deps);
+  registerUpdateRoutes(api, deps);
   api.all("*", (c) => c.json({ error: "Nicht gefunden" }, 404));
 
   app.route("/api/v1", api);

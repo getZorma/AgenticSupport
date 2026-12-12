@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, LogOut, Mail, MessagesSquare, Plug, ScrollText, Settings as SettingsIcon, Users } from "lucide-react";
+import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { BrandMark, Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
@@ -18,6 +18,7 @@ import { ToolsPage } from "./pages/Tools.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { EmailsPage } from "./pages/Emails.tsx";
 import { useUpdateStatus } from "./pages/Updates.tsx";
+import { THEME_LABELS, THEME_ORDER, useTheme } from "./theme.ts";
 
 export function useAuth() {
   return useQuery({ queryKey: ["auth"], queryFn: () => api.get<AuthState>("/auth/state"), staleTime: 60_000 });
@@ -82,6 +83,9 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 function Shell({ user }: { user: string }) {
   const qc = useQueryClient();
   const update = useUpdateStatus();
+  const [theme, setTheme] = useTheme();
+  const nextTheme = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length]!;
+  const ThemeIcon = { system: Monitor, light: Sun, dark: Moon }[theme];
   const logout = async () => {
     await api.post("/auth/logout").catch(() => {});
     qc.clear();
@@ -129,6 +133,9 @@ function Shell({ user }: { user: string }) {
           <div className="min-w-0 flex-1 truncate text-sm text-foreground" title={user}>
             {user}
           </div>
+          <Button size="sm" variant="ghost" isIconOnly aria-label={`Darstellung: ${THEME_LABELS[theme]} – wechseln zu ${THEME_LABELS[nextTheme]}`} onPress={() => setTheme(nextTheme)}>
+            <ThemeIcon className="size-4" strokeWidth={1.5} />
+          </Button>
           <Button size="sm" variant="ghost" isIconOnly aria-label="Abmelden" onPress={logout}>
             <LogOut className="size-4" strokeWidth={1.5} />
           </Button>

@@ -7,12 +7,13 @@
   </head>
   <body>
     <script>
-      // Hell/Dunkel folgt dem System, vor dem ersten Rendern gesetzt (kein Aufblitzen)
+      // Hell/Dunkel: gespeicherte Wahl (zorma-theme) oder das System, vor dem ersten Rendern gesetzt (kein Aufblitzen).
+      // Laufende Wechsel behandelt src/theme.ts.
       (function () {
-        var mq = window.matchMedia("(prefers-color-scheme: dark)");
-        var apply = function () { document.documentElement.classList.toggle("dark", mq.matches); };
-        apply();
-        mq.addEventListener("change", apply);
+        var stored = null;
+        try { stored = localStorage.getItem("zorma-theme"); } catch (e) {}
+        var dark = stored === "dark" || (stored !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
       })();
     </script>
     <div id="root"></div>

@@ -36,6 +36,8 @@
 
   --sidebar: #ffffff;
   --surface-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  /* Scrollbars, Datumsfelder und Browser-Dialoge passend zum Theme */
+  color-scheme: light;
 }
 
 .dark {
@@ -67,6 +69,7 @@
 
   --sidebar: #0f0f10;
   --surface-shadow: none;
+  color-scheme: dark;
 }
 
 :root {

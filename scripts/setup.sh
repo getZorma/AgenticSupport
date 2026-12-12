@@ -22,6 +22,8 @@
 #    --mail-relay <host:port|none>  E-Mails über einen Relayhost versenden (z. B. smtp.firma.de:587, 465 = SMTPS)
 #                               statt direkt an die Empfänger; none = wieder direkt zustellen
 #    --mail-relay-user <name>   Benutzer für den Relayhost (das Passwort wird abgefragt)
+#    --no-updater               Dienst "updater" abschalten (Updates dann nur per ./setup.sh update, nicht im Dashboard);
+#                               --updater schaltet ihn wieder ein. Er hat Zugriff auf Docker, siehe docs/betrieb.md
 #
 #  setup.sh erzeugt docker-compose.yml und .env selbst. Beide muss niemand bearbeiten – alles
 #  Weitere (KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer) wird im Dashboard eingerichtet.
@@ -42,7 +44,7 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 
 # --- Argumente ----------------------------------------------------------------
 cmd=install; port=""; images_archive=""; image_override=""; restore_from=""; logs_service=""
-mail_hostname=""; mail_relay=""; mail_relay_user=""
+mail_hostname=""; mail_relay=""; mail_relay_user=""; updater_mode=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     install) cmd=install ;;
@@ -56,6 +58,8 @@ while [[ $# -gt 0 ]]; do
     --mail-hostname) mail_hostname=${2:?--mail-hostname braucht einen Wert}; shift ;;
     --mail-relay) mail_relay=${2:?--mail-relay braucht einen Wert (host:port oder none)}; shift ;;
     --mail-relay-user) mail_relay_user=${2:?--mail-relay-user braucht einen Wert}; shift ;;
+    --updater) updater_mode=on ;;
+    --no-updater) updater_mode=off ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unbekannte Option: $1 (Hilfe: ./setup.sh --help)" ;;
   esac
@@ -199,6 +203,36 @@ MAIL_RELAY_PASSWORD_B64=
 EOF
 }
 
+# Abschnitt der .env für Updates aus dem Dashboard (Dienst "updater", siehe deploy/updater)
+updater_env_block() {
+  cat << 'EOF'
+
+# Updates aus dem Dashboard (Dienst "updater" mit Zugriff auf Docker). Ein-/Ausschalten: ./setup.sh --updater / --no-updater
+# ZORMA_DIR ist der Installations-Ordner (der Updater führt dort setup.sh update aus), ZORMA_RELEASE_URL die Quelle neuer Versionen.
+ZORMA_DIR=
+ZORMA_UPDATER_IMAGE=
+ZORMA_RELEASE_URL=
+COMPOSE_PROFILES=
+EOF
+}
+
+# Updater für Updates aus dem Dashboard: bei Release-Installationen standardmäßig an, danach gilt die Wahl des Admins.
+# Aus dem Quellcode gebaute Instanzen haben keine Update-Quelle, dort bleibt er aus.
+configure_updater() {
+  local fresh=0
+  if ! grep -q '^ZORMA_DIR=' .env; then fresh=1; updater_env_block >> .env; fi
+  env_set ZORMA_DIR "$dir"
+  env_set ZORMA_UPDATER_IMAGE "$updater_image"
+  if [[ $EMBEDDED == 1 && $ZORMA_RELEASE_URL != @@* ]]; then env_set ZORMA_RELEASE_URL "$ZORMA_RELEASE_URL"; fi
+  if [[ $updater_mode == on ]]; then
+    env_set COMPOSE_PROFILES updater
+  elif [[ $updater_mode == off ]]; then
+    env_set COMPOSE_PROFILES ""
+  elif [[ $fresh == 1 && $EMBEDDED == 1 ]]; then
+    env_set COMPOSE_PROFILES updater
+  fi
+}
+
 # Fehlende Werte älterer Installationen ergänzen, Image-Version setzen
 upgrade_env() {
   [[ -n $(env_get SECRET_KEY) ]] || { env_set SECRET_KEY "$(random_hex)"; say "SECRET_KEY ergänzt."; }
@@ -210,6 +244,7 @@ upgrade_env() {
   env_set ZORMA_IMAGE "$image"
   env_set ZORMA_MAIL_IMAGE "$mail_image"
   grep -q '^MAIL_HOSTNAME=' .env || mail_env_block >> .env
+  configure_updater
 }
 
 # Mail-Hostname und Relayhost aus den Optionen bzw. mit Standardwerten in die .env übernehmen
@@ -282,12 +317,13 @@ provide_images() {
     say "Image wird aus dem Quellcode gebaut (beim ersten Mal dauert das einige Minuten) …"
     docker build -q -t "$image" . > /dev/null
     docker build -q -t "$mail_image" deploy/mail > /dev/null
+    docker build -q -t "$updater_image" deploy/updater > /dev/null
     compose pull -q postgres
   elif docker image inspect "$image" > /dev/null 2>&1 && all_images_present; then
     say "Images sind bereits vorhanden ($image)."
   else
     say "Images werden geladen ($image) …"
-    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen, ohne Internet die Option --images verwenden."
+    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen und neben dem App- und dem -mail-Image auch das -updater-Image bereitstellen (oder --no-updater verwenden), ohne Internet die Option --images verwenden."
   fi
 }
 
@@ -306,9 +342,9 @@ wait_healthy() {
 dashboard_url() {
   local bind host
   bind=$(env_get ZORMA_HTTP_BIND); bind=${bind:-8080}
-  host=$(hostname -I 2> /dev/null | awk '{print $1}'); host=${host:-localhost}
+  host=$(hostname -I 2> /dev/null | awk '{print $1}' || true); host=${host:-localhost}
   [[ $bind == *:* ]] && host=${bind%:*}
-  [[ $host == 0.0.0.0 ]] && host=$(hostname -I 2> /dev/null | awk '{print $1}')
+  [[ $host == 0.0.0.0 ]] && host=$(hostname -I 2> /dev/null | awk '{print $1}' || true)
   echo "http://${host}:${bind##*:}"
 }
 
@@ -368,6 +404,8 @@ install() {
   fi
   # Postfix-Image für den E-Mail-Versand: gleiche Registry und Version, Tag mit Suffix -mail
   mail_image="${image}-mail"
+  # Updater für Updates aus dem Dashboard: ebenfalls gleiche Registry und Version, Tag mit Suffix -updater
+  updater_image="${image}-updater"
 
   if [[ $first == 1 ]]; then
     say "Neue Installation in $dir"
@@ -453,7 +491,7 @@ self_update() {
   say "Update von $ZORMA_VERSION auf $latest."
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
-  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"}
+  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater}
 }
 
 case $cmd in

@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { createBoss, createDeliveryTracker, createLlm, createSmtpMailer, createSql, loadEnv, migrate, sendJob, SettingsStore } from "@zorma/core";
+import { APP_VERSION, createBoss, createDeliveryTracker, createLlm, createSmtpMailer, createSql, createUpdateChecker, createUpdaterClient, loadEnv, migrate, sendJob, SettingsStore } from "@zorma/core";
 import { createApp } from "./app.ts";
 import { setupRequired } from "./auth.ts";
 import { importLegacyEnv } from "./legacy-env.ts";
@@ -39,6 +39,10 @@ const app = createApp({
   llm: createLlm(settings),
   mailer: createSmtpMailer(env.SMTP_URL),
   mailDelivery,
+  updates: {
+    checker: createUpdateChecker({ current: APP_VERSION, releaseUrl: env.ZORMA_RELEASE_URL }),
+    updater: createUpdaterClient({ url: env.UPDATER_URL, token: env.INTERNAL_API_TOKEN }),
+  },
   enqueue: (queue, data) => sendJob(boss, queue, data),
   setupCode: { get: () => setupCode, clear: () => void (setupCode = null) },
 });

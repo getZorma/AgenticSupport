@@ -348,3 +348,22 @@ export type McpTestResult =
 export const UPLOAD_EXTENSIONS = [".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".html", ".htm", ".pdf", ".docx"];
 
 export const CHANNEL_LABELS: Record<string, string> = { telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", web: "Web" };
+
+// ---- Updates ------------------------------------------------------------------
+
+export type UpdaterState = "idle" | "running" | "succeeded" | "failed";
+export type UpdateStatus = {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  notes: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error: string | null;
+  updater: {
+    reachable: boolean;
+    error: string | null;
+    status: { state: UpdaterState; startedAt: string | null; finishedAt: string | null; log: string } | null;
+  };
+};

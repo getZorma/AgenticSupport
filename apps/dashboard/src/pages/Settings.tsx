@@ -4,6 +4,7 @@ import { Button } from "@heroui/react";
 import { Send } from "lucide-react";
 import { api, type Agent, type AssistSettings, type ChatSettings, type KnowledgeSettings, type MailSettings, type MailStatus, type Settings } from "../api.ts";
 import { M365Section } from "./M365.tsx";
+import { UpdateSection } from "./Updates.tsx";
 import { ComboField, ErrorBox, Field, Hint, Loading, NumberInput, PageHeader, Section, SelectField, StatusDot, SwitchField, TextAreaField, withToast } from "../ui.tsx";
 
 const LANGUAGES = [
@@ -78,7 +79,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten, Prompt-Assistent, E-Mail-Versand und Microsoft 365." />
+      <PageHeader title="Einstellungen" description="Grundeinstellungen für Wissenssuche, Chat-Verhalten, Prompt-Assistent, E-Mail-Versand, Microsoft 365 und Updates." />
 
       <Section title="Wissen & Suche">
         {reindex && (
@@ -156,6 +157,8 @@ export function SettingsPage() {
       <MailSection key={JSON.stringify(q.data.mail)} mail={q.data.mail} agents={agents.data ?? []} />
 
       <M365Section />
+
+      <UpdateSection />
     </>
   );
 }

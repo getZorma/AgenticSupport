@@ -17,6 +17,7 @@ import { RunsPage } from "./pages/Runs.tsx";
 import { ToolsPage } from "./pages/Tools.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { EmailsPage } from "./pages/Emails.tsx";
+import { useUpdateStatus } from "./pages/Updates.tsx";
 
 export function useAuth() {
   return useQuery({ queryKey: ["auth"], queryFn: () => api.get<AuthState>("/auth/state"), staleTime: 60_000 });
@@ -80,6 +81,7 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
 
 function Shell({ user }: { user: string }) {
   const qc = useQueryClient();
+  const update = useUpdateStatus();
   const logout = async () => {
     await api.post("/auth/logout").catch(() => {});
     qc.clear();
@@ -114,6 +116,9 @@ function Shell({ user }: { user: string }) {
                   >
                     <Icon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden />
                     {label}
+                    {to === "/einstellungen" && update.data?.available && (
+                      <span className="ml-auto size-2 rounded-full bg-warning" title={`Update auf ${update.data.latest} verfügbar`} role="img" aria-label="Update verfügbar" />
+                    )}
                   </NavLink>
                 ))}
               </div>

@@ -6,7 +6,7 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
+    "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"deploy/*/test/*.test.ts\"",
     "migrate": "node packages/core/src/cli/migrate.ts",
     "dev:server": "node --watch apps/server/src/main.ts",
     "dev:worker": "node --watch apps/worker/src/main.ts",

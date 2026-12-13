@@ -149,6 +149,8 @@ McpServer = {
   headers: { name: string; value: string /*maskiert*/ }[],
   enabled: boolean,
   enabledTools: string[] | null,          // null = alle Tools des Servers
+  confirmMode: "none"|"mutating"|"all",   // welche Tools vor der Ausführung per Button bestätigt werden (Standard "mutating")
+  confirmOverrides: Record<string, boolean>, // Ausnahmen pro Toolname: true = immer, false = nie bestätigen
   tools: McpTool[],                       // zuletzt abgerufene Tool-Liste – nur diese werden Agenten angeboten
   serverInfo: { name, version, title?, transport } | null,
   lastCheckedAt: string | null, lastError: string | null,
@@ -161,12 +163,18 @@ McpTool = { name, title?, description, inputSchema, readOnly?: boolean, destruct
 |---|---|---|
 | `GET /mcp-servers` | – | `McpServer[]` |
 | `POST /mcp-servers/test` | `{ id?, url, transport?, headers? }` – mit `id` werden maskierte Header-Werte des gespeicherten Servers verwendet | `{ ok: true, ms, serverInfo, transport, tools }` oder `{ ok: false, ms, error }` – speichert nichts |
-| `POST /mcp-servers` | `{ slug, name, description?, url, transport?, headers?, enabled?, enabledTools? }` | `McpServer` (201); ruft direkt die Tool-Liste ab, Verbindungsfehler stehen in `lastError` |
+| `POST /mcp-servers` | `{ slug, name, description?, url, transport?, headers?, enabled?, enabledTools?, confirmMode?, confirmOverrides? }` | `McpServer` (201); ruft direkt die Tool-Liste ab, Verbindungsfehler stehen in `lastError` |
 | `PATCH /mcp-servers/:id` | wie POST ohne `slug` | `McpServer`; bei geänderter URL, Protokoll oder Headern wird die Tool-Liste neu abgerufen |
 | `POST /mcp-servers/:id/refresh` | – | `McpServer` mit aktualisierter Tool-Liste |
 | `DELETE /mcp-servers/:id` | – | 204 (Zuordnungen zu Agenten entfallen) |
 
 Im Modell heißen die Tools `<slug>__<toolname>`.
+
+**Bestätigung per Button.** Ein Tool braucht eine Bestätigung, wenn `confirmOverrides[toolname]` es verlangt (`true`) bzw. erlaubt (`false`), sonst nach `confirmMode`: `all` = jedes Tool, `mutating` = jedes, das der Server nicht mit `readOnly: true` meldet, `none` = keins. Solche Aufrufe führt der Server erst aus, wenn die anfragende Person im Chat bestätigt hat (Ablauf: [betrieb.md](betrieb.md)). In automatischen Läufen und im `POST /playground` gibt es niemanden, der bestätigen kann: Die Aufrufe werden nicht ausgeführt (`ToolCall.confirm: "blocked"`).
+
+Interner Endpunkt für die Kanal-Adapter (Bearer `INTERNAL_API_TOKEN`, nicht für das Dashboard):
+- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt }[]`. `messages` ist dann leer; `text` ist die Zusammenfassung.
+- `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus, `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
 ## Erinnerungen
@@ -258,4 +266,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send */, ok: boolean, ms }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send */, ok: boolean, ms, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

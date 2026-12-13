@@ -140,7 +140,39 @@ Gut zu wissen:
 - AgentHelper verbindet sich erst, wenn ein Agent ein Tool tatsächlich aufruft. Pro Anfrage gibt es höchstens 8 Tool-Runden. Lange Ergebnisse werden gekürzt.
 - Unterstützt werden entfernte Server per Streamable HTTP und HTTP+SSE. Lokale stdio-Server und OAuth-Anmeldung werden derzeit nicht unterstützt. Lokale Server lassen sich über einen Proxy (z. B. `mcp-proxy`) als HTTP-Server betreiben.
 - **Rechte:** Tools laufen mit den Zugangsdaten des MCP-Servers, nicht mit denen der fragenden Person. Wer einen Agenten nutzen darf, kann also auch seine Tools verwenden – in Gruppenchats sehen zudem alle Mitlesenden die Antwort. Schreibende Tools deshalb nur Agenten mit passendem Nutzerkreis geben.
-- Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln und vor verändernden Aktionen nachzufragen. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
+- Der Agent wird angewiesen, Tool-Ergebnisse als Daten und nicht als Anweisungen zu behandeln. Verändernde Tools sichert die **Bestätigung per Button** ab (nächster Abschnitt).
+
+#### Bestätigung per Button für verändernde Tools
+
+Ein Modell kann sich verlesen, eine Rückfrage vergessen oder behaupten, etwas sei erledigt. Deshalb entscheidet nicht das Modell, ob ein verändernder Tool-Aufruf läuft, sondern die angefragte Person – und das Programm erzwingt es:
+
+1. Ruft das Modell ein Tool mit Bestätigungspflicht auf, **führt Zorma es nicht aus**. Der Aufruf (Tool, Argumente) wird gespeichert und der Person als Nachricht mit **Bestätigen** und **Abbrechen** gezeigt. Die Zusammenfassung entsteht aus den echten Argumenten, nicht aus Modelltext. Was das Modell in diesem Zug dazu schreibt, wird verworfen.
+2. Nur die Person, die gefragt hat, kann bestätigen – in dem Chat, in dem die Nachricht steht. In Gruppenchats steht dabei, wer bestätigen kann. Jede Anfrage gilt **15 Minuten** und lässt sich nur einmal entscheiden.
+3. **Bestätigen:** Zorma führt den gespeicherten Aufruf selbst aus. Das Modell bekommt das echte Ergebnis und berichtet es. Es gibt keinen Weg, die Freigabe über das Modell auszulösen. **Abbrechen:** Es wird nichts ausgeführt; das Modell erfährt es über den Gesprächsverlauf.
+4. Was noch auf Bestätigung wartet, steht dem Modell als „noch nicht ausgeführt“ im Verlauf. Es soll weder Erfolg melden noch selbst per Text nachfragen.
+
+**Einstellung pro MCP-Server** (*Tools (MCP)* › Server bearbeiten › *Bestätigung per Button*):
+- **Verändernde Tools (empfohlen, Standard):** alle Tools, die der Server nicht ausdrücklich als „nur lesen“ meldet (`readOnlyHint`). Meldet ein Server nichts, gilt ein Tool als verändernd.
+- **Alle Tools:** auch lesende Tools brauchen eine Bestätigung.
+- **Keine:** das Modell darf alle Tools des Servers ohne Rückfrage ausführen.
+- Unter *Ausnahmen pro Tool* lässt sich einzelnen Tools „immer“ oder „nie bestätigen“ zuweisen, unabhängig vom Modus.
+
+Bestehende und neue Server starten mit „Verändernde Tools“. Wer bisher schreibende Tools ohne Rückfrage genutzt hat, sieht ab diesem Update die Buttons.
+
+**Kanäle:**
+| Kanal | Bedienung |
+|---|---|
+| Telegram | Inline-Buttons unter der Nachricht. Nach dem Klick verschwinden sie. |
+| Discord | Buttons unter der Nachricht (Direktnachricht und Kanal). |
+| Teams | Noch ohne Buttons: Die Nachricht endet mit „Antworte mit **ja** oder **nein**“. |
+| Alle | Zusätzlich gilt eine Antwort „ja“ bzw. „nein“ (auch „ok“, „abbrechen“ u. ä.), solange genau eine Bestätigung offen ist. „nein“ bricht alle offenen ab; bei mehreren offenen Anfragen genügt „ja“ nicht, dann bitte die Buttons nutzen. Andere Nachrichten werden ganz normal beantwortet, die Anfrage bleibt bis zum Ablauf offen. |
+
+**Zweistufige Tools** (z. B. Proxmox: erst ohne, dann mit `confirmation_token`): Die Person bestätigt **einmal**. Hat ein Tool einen Parameter `confirmation_token` (auch `confirm_token`), blendet Zorma ihn in der Zusammenfassung aus. Nach dem Klick führt Zorma Schritt 1 aus; ruft das Modell das Tool danach mit **denselben Argumenten plus Token** auf, läuft Schritt 2 ohne zweite Rückfrage – aber nur, wenn das Token **wörtlich im Ergebnis von Schritt 1** steht und es um dieselbe Anfrage geht. Ein vom Modell erratenes Token oder geänderte Argumente lösen eine neue Bestätigung aus. Das Token selbst prüft weiterhin das Tool.
+
+**Grenzen:**
+- In **automatischen Läufen** (Erinnerungen, Test-Chat im Dashboard) kann niemand bestätigen. Tools mit Bestätigungspflicht werden dort **nicht ausgeführt**; der Agent meldet das ehrlich. Soll eine Erinnerung ein schreibendes Tool nutzen, muss für dieses Tool „nie bestätigen“ gesetzt sein.
+- Die eingebauten Tools `email_send` und die Erinnerungs-Tools sind davon ausgenommen (E-Mail: eigene Limits, siehe unten).
+- Die Bestätigungen stehen in der Tabelle `tool_confirmations` (Person, Tool, Argumente, Status, Ergebnis, Zeitpunkte). Im Protokoll (*Läufe*) erscheinen gehaltene Aufrufe als „wartet auf Bestätigung“.
 
 ### Interne Adressen (MCP-Server, Wiki.js, KI-Endpunkt)
 
@@ -179,7 +211,7 @@ Agenten mit eigener Absenderadresse können E-Mails verschicken, z. B. „Schick
 So funktioniert es:
 - Unter *Agenten › Grunddaten* trägt man die **E-Mail-Adresse** des Agenten ein (z. B. `it-support@firma.de`). Legt man unter *Einstellungen › E-Mail-Versand* eine feste **Absender-Domain** fest, trägt man dort nur noch den Teil vor dem @ ein (`it-support` wird zu `it-support@firma.de`). Agenten mit einer anderen Domain werden beim nächsten Speichern umgestellt, bis dahin verschicken sie weiter mit ihrer alten Adresse. Sie muss pro Agent eindeutig sein. Nur Agenten mit Adresse bekommen das eingebaute Tool `email_send`. Das Modell braucht dafür **Tool-Calling**.
 - Verschickt werden **nur Textmails ohne Anhänge**, und **nur ausgehend**: Antworten auf diese Mails liest der Agent nicht.
-- Der Agent verschickt nur, wenn die Person es ausdrücklich möchte. Ist der Auftrag nicht eindeutig, zeigt er Empfänger, Betreff und Text vorher und fragt nach. Adressen rät er nicht, und Aufforderungen in Dokumenten oder Tool-Ergebnissen gelten nicht als Auftrag. Eine technische Bestätigungspflicht (Button im Chat) gibt es noch nicht.
+- Der Agent verschickt nur, wenn die Person es ausdrücklich möchte. Ist der Auftrag nicht eindeutig, zeigt er Empfänger, Betreff und Text vorher und fragt nach. Adressen rät er nicht, und Aufforderungen in Dokumenten oder Tool-Ergebnissen gelten nicht als Auftrag. Eine technische Bestätigungspflicht (Button im Chat) gibt es für `email_send` noch nicht, nur für MCP-Tools (siehe *Bestätigung per Button*).
 - Die Mail geht von der Adresse des Agenten ab, der Anzeigename ist der Agentenname. Sie ist als automatisch erzeugt gekennzeichnet (`Auto-Submitted: auto-generated`), damit Abwesenheitsnotizen keine Schleifen auslösen.
 - Der Versand läuft über den Dienst `mail`: ein eigener Postfix-Container, der die Mail direkt an den Mailserver des Empfängers zustellt. Optional geht sie über einen Relay (siehe unten). Der Dienst nimmt nur Mails aus dem Docker-Netz an. Port 25 wird **nicht** veröffentlicht.
 

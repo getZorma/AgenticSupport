@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Checkbox, CheckboxGroup, Chip, Description, Label, toast } from "@heroui/react";
 import { CheckCircle2, Pencil, Plug, PlugZap, Plus, RefreshCw, Trash2, X, XCircle } from "lucide-react";
-import { api, errorMessage, SECRET_MASK, type Agent, type McpServer, type McpServerInput, type McpTestResult, type McpTool } from "../api.ts";
+import { api, errorMessage, SECRET_MASK, type Agent, type McpServer, type McpConfirmMode, type McpServerInput, type McpTestResult, type McpTool } from "../api.ts";
 import {
   ConfirmButton,
   Dialog,
@@ -31,7 +31,7 @@ const TRANSPORTS = [
   { id: "sse", label: "HTTP+SSE (älter)", description: "Für ältere Server, meist unter …/sse." },
 ];
 
-const emptyServer: McpServerInput = { slug: "", name: "", description: "", url: "", transport: "auto", headers: [], hostIp: "", ignoreTlsErrors: false, enabled: true, enabledTools: null };
+const emptyServer: McpServerInput = { slug: "", name: "", description: "", url: "", transport: "auto", headers: [], hostIp: "", ignoreTlsErrors: false, enabled: true, enabledTools: null, confirmMode: "mutating", confirmOverrides: {} };
 
 export function ToolsPage() {
   const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => api.get<McpServer[]>("/mcp-servers") });
@@ -133,6 +133,9 @@ function ServerCard({ server: s, agents, onEdit }: { server: McpServer; agents: 
           <Chip size="sm" variant="soft">
             {s.enabledTools === null ? `alle ${s.tools.length} Tools` : `${enabledCount} von ${s.tools.length} Tools`}
           </Chip>
+          <Chip size="sm" variant="soft" color={s.confirmMode === "none" ? "warning" : "success"}>
+            {{ none: "ohne Bestätigung", mutating: "Bestätigung bei Änderungen", all: "Bestätigung bei allen Tools" }[s.confirmMode ?? "mutating"]}
+          </Chip>
           <Chip size="sm" variant="soft" color={usedBy.length ? "accent" : "default"}>
             {usedBy.length ? `genutzt von ${usedBy.map((a) => a.name).join(", ")}` : "noch keinem Agenten zugewiesen"}
           </Chip>
@@ -168,7 +171,7 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
   const qc = useQueryClient();
   const [form, setForm] = useState<McpServerInput>(() =>
     server
-      ? { slug: server.slug, name: server.name, description: server.description, url: server.url, transport: server.transport, headers: server.headers, hostIp: server.hostIp ?? "", ignoreTlsErrors: server.ignoreTlsErrors ?? false, enabled: server.enabled, enabledTools: server.enabledTools }
+      ? { slug: server.slug, name: server.name, description: server.description, url: server.url, transport: server.transport, headers: server.headers, hostIp: server.hostIp ?? "", ignoreTlsErrors: server.ignoreTlsErrors ?? false, enabled: server.enabled, enabledTools: server.enabledTools, confirmMode: server.confirmMode ?? "mutating", confirmOverrides: server.confirmOverrides ?? {} }
       : { ...emptyServer, headers: [{ name: "Authorization", value: "" }] },
   );
   const [slugTouched, setSlugTouched] = useState(!!server);
@@ -321,8 +324,63 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
 
       <ToolSelection tools={tools} value={form.enabledTools} onChange={(enabledTools) => set({ enabledTools })} />
 
+      <ConfirmSettings tools={tools} mode={form.confirmMode} overrides={form.confirmOverrides} onChange={set} />
+
       <SwitchField label="Aktiv" description="Deaktivierte Server werden keinem Agenten angeboten." isSelected={form.enabled} onChange={(enabled) => set({ enabled })} />
     </Dialog>
+  );
+}
+
+const CONFIRM_MODES: { id: McpConfirmMode; label: string; description: string }[] = [
+  { id: "mutating", label: "Verändernde Tools (empfohlen)", description: "Alle Tools, die der Server nicht ausdrücklich als „nur lesen“ meldet." },
+  { id: "all", label: "Alle Tools", description: "Auch lesende Tools brauchen eine Bestätigung." },
+  { id: "none", label: "Keine", description: "Das Modell darf alle Tools dieses Servers ohne Rückfrage ausführen." },
+];
+
+/** Gilt für dieses Tool eine Bestätigungspflicht? Gleiche Regel wie im Server (toolNeedsConfirmation). */
+const needsConfirmation = (tool: McpTool, mode: McpConfirmMode, overrides: Record<string, boolean>) =>
+  overrides[tool.name] ?? (mode === "all" || (mode === "mutating" && tool.readOnly !== true));
+
+function ConfirmSettings({ tools, mode, overrides, onChange }: { tools: McpTool[]; mode: McpConfirmMode; overrides: Record<string, boolean>; onChange: (patch: Partial<McpServerInput>) => void }) {
+  const choice = (t: McpTool) => (overrides[t.name] === undefined ? "default" : overrides[t.name] ? "always" : "never");
+  const setChoice = (t: McpTool, value: string) => {
+    const { [t.name]: _removed, ...rest } = overrides;
+    onChange({ confirmOverrides: value === "default" ? rest : { ...rest, [t.name]: value === "always" } });
+  };
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
+      <SelectField
+        label="Bestätigung per Button"
+        value={mode}
+        onChange={(v) => onChange({ confirmMode: v as McpConfirmMode })}
+        options={CONFIRM_MODES}
+        description="Diese Tools führt Zorma erst aus, wenn die fragende Person im Chat auf „Bestätigen“ klickt – das Modell kann das nicht selbst freigeben. In automatischen Läufen (z. B. Erinnerungen) werden sie nicht ausgeführt."
+      />
+      {tools.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-sm font-medium text-foreground">Ausnahmen pro Tool</summary>
+          <div className="mt-3 flex max-h-72 flex-col gap-2 overflow-y-auto pr-2">
+            {tools.map((t) => (
+              <div key={t.name} className="flex items-center justify-between gap-3">
+                <code className="min-w-0 truncate text-sm" title={t.name}>
+                  {t.name}
+                </code>
+                <select
+                  aria-label={`Bestätigung für ${t.name}`}
+                  className="rounded-lg border border-border bg-surface px-2 py-1 text-sm"
+                  value={choice(t)}
+                  onChange={(e) => setChoice(t, e.target.value)}
+                >
+                  <option value="default">Standard ({needsConfirmation(t, mode, {}) ? "bestätigen" : "ohne Rückfrage"})</option>
+                  <option value="always">Immer bestätigen</option>
+                  <option value="never">Nie bestätigen</option>
+                </select>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
   );
 }
 

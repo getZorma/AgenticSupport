@@ -50,6 +50,21 @@ export type RuntimeDeps = {
 
 const MAX_TOOL_STEPS = 8;
 
+/**
+ * Manche Modelle (z. B. DeepSeek) schreiben ihren Tool-Aufruf als Markup in den Antworttext
+ * (`<｜DSML｜tool_calls> …`), statt ihn strukturiert zu liefern. Der Aufruf läuft dann ins Leere –
+ * und darf nie als Antwort beim Nutzer landen.
+ */
+export function leakedToolCallMarkup(text: string): boolean {
+  return /DSML|<\/?tool_calls?>|<\/?invoke\b|<function_calls>/i.test(text);
+}
+
+/** Entfernt Tool-Call-Markup samt allem danach aus dem Text. */
+export function stripToolCallMarkup(text: string): string {
+  const at = text.search(/<[^<>\n]{0,8}(?:DSML|tool_calls?|invoke|function_calls)/i);
+  return (at >= 0 ? text.slice(0, at) : text).replace(/\s*[<＜][|｜]?\s*$/, "").trim();
+}
+
 const SEARCH_TOOL = {
   type: "function",
   function: {
@@ -175,6 +190,7 @@ async function runLoop(
   let emailsDelivered = 0;
   let lastEmailError: string | undefined;
   let emailNudged = false;
+  let markupNudged = false;
 
   const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
   const messages: ChatMessage[] = [
@@ -207,6 +223,20 @@ async function runLoop(
 
     const calls = (msg.tool_calls ?? []).filter((c) => c.type === "function");
     if (calls.length === 0 || step >= MAX_TOOL_STEPS) {
+      if (msg.content && leakedToolCallMarkup(msg.content)) {
+        // Der Tool-Aufruf kam als Text statt strukturiert an und wurde nicht ausgeführt: einmal neu anstoßen
+        if (!markupNudged && step < MAX_TOOL_STEPS) {
+          markupNudged = true;
+          messages.push({
+            role: "system",
+            content:
+              "Achtung: Dein letzter Tool-Aufruf ist nicht angekommen, weil er als Text statt als strukturierter Tool-Call gesendet wurde. Es wurde nichts ausgeführt. " +
+              "Ruf das Tool jetzt über die Tool-Call-Schnittstelle erneut auf. Schreib niemals Tool-Call-Markup in deine Antwort.",
+          });
+          continue;
+        }
+        msg.content = `${stripToolCallMarkup(msg.content)}\n\n⚠️ Hinweis: Die Aktion konnte nicht ausgeführt werden (technischer Fehler beim Tool-Aufruf). Es wurde nichts geändert – bitte versuch es noch einmal.`.trim();
+      }
       let raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
       if (ctx.email && deps.mailer && emailsDelivered === 0 && claimsEmailSent(raw)) {
         // Das Modell meldet einen Versand, den es nicht gab: einmal korrigieren lassen, sonst ehrlich kennzeichnen

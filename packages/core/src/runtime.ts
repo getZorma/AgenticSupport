@@ -9,11 +9,14 @@ import { loadAgentToolbox, type McpToolbox, type ToolCallLog } from "./mcp.ts";
 import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 
+/** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
+export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
+
 export type RunInput = {
   agent: Agent;
   userName: string;
   text: string;
-  history: { role: "user" | "assistant"; content: string }[];
+  history: HistoryMessage[];
   /** Bereits berechnete Rechte-Schnittmenge. */
   spaceIds: string[];
   /** Zeitzone für Datum/Uhrzeit im Prompt (Standard: Dashboard › Einstellungen › Chat). */
@@ -36,6 +39,8 @@ export type RunOutput = {
   toolCalls: number;
   /** Aufgerufene Tools (Wissenssuche und MCP) für das Protokoll. */
   tools: ToolCallLog[];
+  /** MCP-Tool-Aufrufe und -Ergebnisse dieses Laufs; wird mit der Antwort gespeichert und im nächsten Zug wieder mitgegeben. */
+  toolTrace: ChatMessage[];
 };
 
 export type RuntimeDeps = {
@@ -49,6 +54,21 @@ export type RuntimeDeps = {
 };
 
 const MAX_TOOL_STEPS = 8;
+/** Nur die Tool-Verläufe der letzten Antworten werden erneut mitgeschickt (Token-Budget). */
+const REPLAYED_TRACES = 2;
+/** Längere Tool-Ergebnisse werden im gespeicherten Verlauf gekürzt. */
+const MAX_TRACE_RESULT_CHARS = 4000;
+
+/**
+ * Baut den Gesprächsverlauf fürs Modell. Bei den letzten Antworten kommen die MCP-Tool-Aufrufe samt Ergebnissen mit,
+ * sonst gehen z. B. Bestätigungstokens zwischen zwei Nachrichten verloren und ein Tool, das erst nach Rückfrage
+ * ausführt, kann nie abgeschlossen werden.
+ */
+export function historyMessages(history: HistoryMessage[]): ChatMessage[] {
+  const withTrace = history.flatMap((m, i) => (m.role === "assistant" && m.toolTrace?.length ? [i] : []));
+  const replay = new Set(withTrace.slice(-REPLAYED_TRACES));
+  return history.flatMap((m, i): ChatMessage[] => [...(replay.has(i) ? (m.toolTrace ?? []) : []), { role: m.role, content: m.content }]);
+}
 
 /**
  * Manche Modelle (z. B. DeepSeek) schreiben ihren Tool-Aufruf als Markup in den Antworttext
@@ -191,6 +211,7 @@ async function runLoop(
   let lastEmailError: string | undefined;
   let emailNudged = false;
   let markupNudged = false;
+  const toolTrace: ChatMessage[] = [];
 
   const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
   const messages: ChatMessage[] = [
@@ -199,7 +220,7 @@ async function runLoop(
       content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, timeZone }),
     },
   ];
-  for (const m of input.history) messages.push({ role: m.role, content: m.content });
+  messages.push(...historyMessages(input.history));
 
   if (agent.retrievalMode === "always" && ctx.canSearch) {
     const hits = await searchKnowledge(deps, input.text, input.spaceIds, agent.topK);
@@ -264,10 +285,13 @@ async function runLoop(
         completionTokens: usage.completion,
         toolCalls,
         tools: log,
+        toolTrace,
       };
     }
 
     messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: calls });
+    const traced = calls.filter((c) => toolbox.has(c.function.name));
+    if (traced.length > 0) toolTrace.push({ role: "assistant", content: null, tool_calls: traced });
     for (const call of calls) {
       toolCalls++;
       let result: string;
@@ -302,6 +326,7 @@ async function runLoop(
         result = await toolbox.call(call.function.name, call.function.arguments);
         const entry = toolbox.log.at(-1);
         if (entry) log.push(entry);
+        toolTrace.push({ role: "tool", tool_call_id: call.id, content: result.length > MAX_TRACE_RESULT_CHARS ? `${result.slice(0, MAX_TRACE_RESULT_CHARS)}\n[gekürzt]` : result });
       } else {
         result = `Unbekanntes Tool: ${call.function.name}`;
       }

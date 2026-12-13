@@ -8,6 +8,8 @@ export * from "./access.ts";
 export * from "./agents.ts";
 export * from "./identity.ts";
 export * from "./runtime.ts";
+export * from "./confirmations.ts";
+export * from "./confirmation-flow.ts";
 export * from "./router.ts";
 export * from "./humanize.ts";
 export * from "./jobs.ts";

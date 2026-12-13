@@ -4,10 +4,10 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { z } from "zod";
-import type { InboundMessage } from "@zorma/channel-sdk";
+import type { ConfirmationAnswer, InboundMessage } from "@zorma/channel-sdk";
 import { hashPassword, verifyPassword, type DeliveryTracker, type Env, type RuntimeDeps, type UpdateChecker, type UpdaterClient } from "@zorma/core";
 import { bearer, createSession, destroySession, m365LoginActive, RateLimiter, requireAdmin, sessionUser, setupRequired, type AuthVars } from "./auth.ts";
-import { handleInbound } from "@zorma/core";
+import { decideConfirmation, handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
@@ -81,6 +81,20 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/internal/v1/messages", async (c) => {
     const msg = (await body(c, inboundSchema)) as InboundMessage;
     return c.json(await handleInbound(deps, msg));
+  });
+
+  /** Klick auf „Bestätigen“/„Abbrechen“ unter einer Tool-Anfrage. Der Server prüft Person und Chat und führt den gehaltenen Aufruf selbst aus. */
+  app.post("/internal/v1/confirmations/:id", async (c) => {
+    const b = await body(
+      c,
+      z.object({
+        channel: z.enum(["teams", "discord", "telegram", "web"]),
+        channelUserId: z.string().min(1),
+        conversationId: z.string().min(1),
+        decision: z.enum(["approve", "deny"]),
+      }),
+    );
+    return c.json(await decideConfirmation(deps, { ...b, confirmationId: c.req.param("id") } as ConfirmationAnswer));
   });
 
   // ---- Anmeldung -------------------------------------------------------------------

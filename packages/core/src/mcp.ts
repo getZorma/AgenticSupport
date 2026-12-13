@@ -24,6 +24,38 @@ export type McpTransportMode = (typeof MCP_TRANSPORTS)[number];
 
 export type McpHeader = { name: string; value: string };
 
+/**
+ * Welche Tools eines Servers vor der Ausführung per Button bestätigt werden müssen:
+ * `none` keine, `mutating` alle, die der Server nicht ausdrücklich als „nur lesen“ meldet, `all` alle.
+ */
+export const CONFIRM_MODES = ["none", "mutating", "all"] as const;
+export type ConfirmMode = (typeof CONFIRM_MODES)[number];
+export type ConfirmPolicy = {
+  mode: ConfirmMode;
+  /** Ausnahmen pro Toolname: true = immer bestätigen, false = nie. */
+  overrides: Record<string, boolean>;
+};
+/** Ohne ausdrückliche Einstellung gilt: verändernde Tools bestätigen lassen. */
+export const DEFAULT_CONFIRM_POLICY: ConfirmPolicy = { mode: "mutating", overrides: {} };
+
+export const confirmOverridesSchema = z.record(z.string().max(200), z.boolean());
+
+/** Braucht dieser Aufruf eine Bestätigung? Ein Tool ohne Angabe des Servers gilt als verändernd (MCP: readOnlyHint ist standardmäßig false). */
+export function toolNeedsConfirmation(tool: Pick<McpToolInfo, "name" | "readOnly">, policy: ConfirmPolicy): boolean {
+  const override = policy.overrides[tool.name];
+  if (override !== undefined) return override;
+  return policy.mode === "all" || (policy.mode === "mutating" && tool.readOnly !== true);
+}
+
+/**
+ * Parameter, mit denen ein Tool seine eigene zweite Stufe absichert (z. B. `confirmation_token`): Der erste Aufruf liefert
+ * ein Token, erst der zweite mit diesem Token führt aus.
+ */
+export function confirmationTokenKeys(schema: Record<string, unknown> | undefined): string[] {
+  const props = (schema?.properties ?? {}) as Record<string, unknown>;
+  return Object.keys(props).filter((k) => /^confirm(ation)?[_-]?token$/i.test(k));
+}
+
 export type McpToolInfo = {
   name: string;
   title?: string;
@@ -237,16 +269,30 @@ export type McpServerRuntime = {
   connection: McpConnection;
   /** Bereits nach enabled_tools gefiltert. */
   tools: McpToolInfo[];
+  /** Bestätigungspflicht; ohne Angabe: verändernde Tools. */
+  confirm?: ConfirmPolicy;
 };
 
-export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number };
+/** Was die Bestätigungsabfrage über ein Tool wissen muss. */
+export type McpToolRef = {
+  serverId: string;
+  serverSlug: string;
+  serverName: string;
+  toolName: string;
+  title?: string;
+  description: string;
+  tokenKeys: string[];
+};
+
+/** `confirm`: Aufruf wartete auf Bestätigung (`pending`) bzw. wurde nicht ausgeführt, weil niemand bestätigen konnte (`blocked`). */
+export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked" };
 
 /**
  * Die MCP-Tools, die einem Agenten in einem Lauf zur Verfügung stehen.
  * Verbindungen entstehen erst beim ersten Aufruf und werden mit close() beendet.
  */
 export class McpToolbox {
-  readonly #byFunction = new Map<string, { server: McpServerRuntime; tool: McpToolInfo }>();
+  readonly #byFunction = new Map<string, { server: McpServerRuntime; tool: McpToolInfo; confirm: boolean }>();
   readonly #definitions: ChatTool[] = [];
   readonly #clients = new Map<string, Promise<Client>>();
   readonly log: ToolCallLog[] = [];
@@ -258,7 +304,7 @@ export class McpToolbox {
     for (const server of servers) {
       for (const tool of server.tools) {
         const fn = toolFunctionName(server.slug, tool.name, taken);
-        this.#byFunction.set(fn, { server, tool });
+        this.#byFunction.set(fn, { server, tool, confirm: toolNeedsConfirmation(tool, server.confirm ?? DEFAULT_CONFIRM_POLICY) });
         const description = `[${server.name}] ${tool.title && tool.title !== tool.name ? `${tool.title}: ` : ""}${tool.description}`.trim();
         this.#definitions.push({
           type: "function",
@@ -280,6 +326,31 @@ export class McpToolbox {
 
   has(functionName: string): boolean {
     return this.#byFunction.has(functionName);
+  }
+
+  /** Darf das Programm den Aufruf erst nach Bestätigung durch die Person ausführen? */
+  requiresConfirmation(functionName: string): boolean {
+    return this.#byFunction.get(functionName)?.confirm ?? false;
+  }
+
+  /** Gibt es überhaupt Tools mit Bestätigungspflicht? */
+  get hasConfirmedTools(): boolean {
+    return [...this.#byFunction.values()].some((e) => e.confirm);
+  }
+
+  ref(functionName: string): McpToolRef | undefined {
+    const entry = this.#byFunction.get(functionName);
+    if (!entry) return undefined;
+    const { server, tool } = entry;
+    return {
+      serverId: server.id,
+      serverSlug: server.slug,
+      serverName: server.name,
+      toolName: tool.name,
+      ...(tool.title ? { title: tool.title } : {}),
+      description: tool.description,
+      tokenKeys: confirmationTokenKeys(tool.inputSchema),
+    };
   }
 
   #client(server: McpServerRuntime): Promise<Client> {
@@ -337,6 +408,8 @@ type McpServerRow = {
   hostIp: string;
   ignoreTlsErrors: boolean;
   enabledTools: string[] | null;
+  confirmMode: ConfirmMode;
+  confirmOverrides: Record<string, boolean>;
   tools: McpToolInfo[];
 };
 
@@ -346,7 +419,7 @@ export const filterEnabledTools = (tools: McpToolInfo[], enabled: string[] | nul
 /** Lädt die aktiven MCP-Server eines Agenten (ohne Verbindung aufzubauen). */
 export async function loadAgentToolbox(sql: Sql, secrets: SecretBox, agentId: string, opts: { reserved?: string[] } = {}): Promise<McpToolbox> {
   const rows = await sql<McpServerRow[]>`
-    select s.id, s.slug, s.name, s.url, s.transport, s.headers, s.host_ip, s.ignore_tls_errors, s.enabled_tools, s.tools
+    select s.id, s.slug, s.name, s.url, s.transport, s.headers, s.host_ip, s.ignore_tls_errors, s.enabled_tools, s.confirm_mode, s.confirm_overrides, s.tools
     from agent_mcp_servers x join mcp_servers s on s.id = x.server_id
     where x.agent_id = ${agentId} and s.enabled
     order by s.slug`;
@@ -357,6 +430,7 @@ export async function loadAgentToolbox(sql: Sql, secrets: SecretBox, agentId: st
     name: r.name,
     connection: { url: r.url, transport: r.transport, headers: decryptHeaders(secrets, r.headers), hostIp: r.hostIp, ignoreTlsErrors: r.ignoreTlsErrors },
     tools: filterEnabledTools(r.tools, r.enabledTools),
+    confirm: { mode: r.confirmMode, overrides: r.confirmOverrides ?? {} },
   }));
   return new McpToolbox(servers, opts);
 }

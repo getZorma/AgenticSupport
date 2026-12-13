@@ -29,6 +29,23 @@ export type SourceRef = {
   space: string;
 };
 
+/**
+ * Ein Tool-Aufruf, der erst nach Bestätigung durch die Person ausgeführt wird. Der Adapter zeigt `text` mit zwei Buttons
+ * (Kanäle ohne Buttons hängen mit `confirmationText` den Hinweis „ja/nein“ an) und meldet den Klick mit
+ * `ZormaClient.decideConfirmation` zurück. Ausgeführt wird erst danach, vom Server – nie vom Modell.
+ */
+export type ConfirmationRequest = {
+  id: string;
+  /** Zusammenfassung des Aufrufs (Markdown), so wie er ausgeführt würde. */
+  text: string;
+  approveLabel: string;
+  denyLabel: string;
+  /** ISO-Zeitpunkt, bis zu dem die Bestätigung gilt. */
+  expiresAt: string;
+};
+
+export type ConfirmationDecision = "approve" | "deny";
+
 export type OutboundReply = {
   /** Gesamte Antwort (für Protokoll und API). */
   text: string;
@@ -36,7 +53,42 @@ export type OutboundReply = {
   messages: string[];
   agent?: { slug: string; name: string };
   sources: SourceRef[];
+  /** Offene Bestätigungen; werden nach `messages` als eigene Nachrichten mit Buttons verschickt. */
+  confirmations?: ConfirmationRequest[];
 };
+
+/** Klick auf „Bestätigen“/„Abbrechen“ (oder die Antwort „ja“/„nein“). */
+export type ConfirmationAnswer = {
+  channel: Channel;
+  /** Plattform-ID der Person, die geklickt hat. */
+  channelUserId: string;
+  /** Chat, in dem der Button stand. */
+  conversationId: string;
+  confirmationId: string;
+  decision: ConfirmationDecision;
+};
+
+export type ConfirmationOutcome = {
+  /** Kurzer Hinweis für die klickende Person (Toast bzw. nur für sie sichtbare Nachricht). */
+  notice: string;
+  /** Wurde die Anfrage entschieden (oder ist abgelaufen)? Dann gehören die Buttons entfernt. `null`: nichts geändert, z. B. fremder Klick. */
+  settled: "approved" | "denied" | "expired" | null;
+  /** Antwort auf die Entscheidung, z. B. das Ergebnis des Tools. */
+  reply?: OutboundReply;
+};
+
+const CONFIRM_PREFIX = "cfm";
+
+/** Callback-Daten für Buttons (Telegram erlaubt 64 Bytes, Discord 100). */
+export const confirmationData = (id: string, decision: ConfirmationDecision) => `${CONFIRM_PREFIX}:${id}:${decision === "approve" ? "y" : "n"}`;
+
+export function parseConfirmationData(data: string): { id: string; decision: ConfirmationDecision } | undefined {
+  const m = /^cfm:([0-9a-f-]{36}):([yn])$/.exec(data);
+  return m ? { id: m[1]!, decision: m[2] === "y" ? "approve" : "deny" } : undefined;
+}
+
+/** Nachricht für Kanäle ohne Buttons: Zusammenfassung plus Hinweis, wie geantwortet wird. */
+export const confirmationText = (c: ConfirmationRequest) => `${c.text}\n\nAntworte mit **ja** (${c.approveLabel.toLowerCase()}) oder **nein** (${c.denyLabel.toLowerCase()}).`;
 
 export type ZormaClientOptions = {
   baseUrl: string;
@@ -67,6 +119,19 @@ export class ZormaClient {
     }
     return (await res.json()) as OutboundReply;
   }
+
+  /** Meldet die Entscheidung zu einer Bestätigung; der Server führt den gehaltenen Aufruf bei „approve“ selbst aus. */
+  async decideConfirmation(answer: ConfirmationAnswer): Promise<ConfirmationOutcome> {
+    const { confirmationId, ...rest } = answer;
+    const res = await fetch(new URL(`/internal/v1/confirmations/${encodeURIComponent(confirmationId)}`, this.#opts.baseUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${this.#opts.token}` },
+      body: JSON.stringify(rest),
+      signal: AbortSignal.timeout(this.#opts.timeoutMs),
+    });
+    if (!res.ok) throw new Error(`AgentHelper-Server antwortete mit ${res.status}: ${await res.text()}`);
+    return (await res.json()) as ConfirmationOutcome;
+  }
 }
 
 export type DeliveryOptions = {
@@ -94,7 +159,9 @@ export async function deliverReply(
 ): Promise<void> {
   const humanTyping = opts.humanTyping ?? true;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const parts = (reply.messages.length ? reply.messages : [reply.text]).flatMap((m) => splitMessage(m, opts.maxLength));
+  // Besteht die Antwort nur aus Bestätigungen, schicken die Adapter diese selbst – der Gesamttext wäre sonst doppelt
+  const texts = reply.messages.length ? reply.messages : reply.confirmations?.length ? [] : [reply.text];
+  const parts = texts.flatMap((m) => splitMessage(m, opts.maxLength));
   for (const [i, part] of parts.entries()) {
     if (i > 0 && humanTyping) {
       await io.typing().catch(() => {});

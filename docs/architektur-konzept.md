@@ -103,7 +103,7 @@ Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
 
 ### 2.6 Agent-Runtime
 - Agent-Loop mit Tool-Calls, Streaming, Schritt- und Budget-Limits.
-- **Human-in-the-Loop:** Kritische Tools wie E-Mail-Versand oder Ticket-Schließen brauchen eine Bestätigung per Button im jeweiligen Kanal.
+- **Human-in-the-Loop:** Kritische Tools wie E-Mail-Versand oder Ticket-Schließen brauchen eine Bestätigung per Button im jeweiligen Kanal. Für MCP-Tools ist das umgesetzt: Das Programm hält den Aufruf zurück (`tool_confirmations`), zeigt der anfragenden Person eine Zusammenfassung aus den echten Argumenten mit „Bestätigen“/„Abbrechen“ und führt ihn erst nach dem Klick selbst aus. Das Modell kann nichts freigeben und keinen Erfolg vortäuschen. Konfiguration pro MCP-Server und Tool, Ablauf in [betrieb.md](betrieb.md). Der Adapter meldet den Klick über `POST /internal/v1/confirmations/:id` an den Kern; der Kern prüft Person und Chat. Für `email_send` steht das noch aus.
 - Jede Anfrage läuft als Job in einer Queue. Dadurch gibt es keine Timeouts in den Kanälen, das System skaliert horizontal und Wiederholungen sind möglich.
 
 ### 2.7 Tools & Integrationen
@@ -206,7 +206,7 @@ Bei **Wiki.js** wird per GraphQL-API (API-Key) synchronisiert. Neue und geänder
 - **Zustellbarkeit:** SPF mit der öffentlichen IP des Servers, PTR auf den Mail-Hostnamen und ein passender A-Record. Envelope-From und Header-From sind dieselbe Adresse, damit besteht DMARC über SPF. Sperrt der Hoster ausgehenden Port 25, bleibt der Relayhost.
 - **Ausblick eingehende Mails:** `agents.email` ordnet eine Mail genau einem Agenten zu. Die Tabelle `emails` kennt `direction` und `message_id`, `in_reply_to` und Threads kommen später per Migration. Postfix würde dann für eigene Domains annehmen und an einen neuen Kanal `email` im Gateway weiterreichen. Das Tool-Schema `email_*` ist dafür vorbereitet (`email_reply`, `email_list`).
 - **Offen: DKIM.** Für geringe Mengen genügen SPF und DMARC-Alignment. Signierung braucht pro Absender-Domain einen Schlüssel, einen DNS-Eintrag und einen Milter (z. B. OpenDKIM im `mail`-Image) samt Schlüsselverwaltung im Dashboard.
-- Eine Bestätigung per Button vor dem Versand (siehe Human-in-the-Loop, §2.6) ist noch nicht umgesetzt.
+- Eine Bestätigung per Button vor dem Versand (siehe Human-in-the-Loop, §2.6) ist für `email_send` noch nicht umgesetzt; für MCP-Tools gibt es sie bereits.
 
 **Konfiguration im Dashboard statt in der `.env`.**
 - Die `.env` enthält nur Startwerte, die `setup.sh` automatisch erzeugt: DB-Passwort, `SECRET_KEY`, interne Tokens und Ports, dazu Hostname und optional Relay-Zugang des Mail-Dienstes.
@@ -246,7 +246,7 @@ deploy/
 
 1. **MVP (Grundgerüst in diesem Repo):** Kern mit Nutzern, Gruppen, Wissensbereichen und Rechten. Upload und Wiki.js-Sync, Indexierung in pgvector, hybride Suche mit Rechte-Schnittmenge. Agenten (persönlich, Gruppe, global) mit Quellenangabe, Identity-Linking per `/link`, alle drei Adapter, Admin-API per Token, Docker-Compose-Stack.
 2. ~~Admin-Web-UI~~ (umgesetzt: Dashboard mit lokaler Anmeldung), Login per OIDC (Entra ID oder Keycloak beim Kunden), Teams-SSO für automatisches Identity-Linking.
-3. ~~MCP~~ (umgesetzt: entfernte MCP-Server per Streamable HTTP/SSE, Header-Anmeldung, Tool-Freigabe pro Server, Zuordnung pro Agent), OAuth für MCP, OpenAPI-Tools, Human-in-the-Loop-Bestätigungen, Nutzer-Gedächtnis, Wissensvorschläge mit Review.
+3. ~~MCP~~ (umgesetzt: entfernte MCP-Server per Streamable HTTP/SSE, Header-Anmeldung, Tool-Freigabe pro Server, Zuordnung pro Agent), OAuth für MCP, OpenAPI-Tools, ~~Human-in-the-Loop-Bestätigungen~~ (umgesetzt für MCP-Tools: Button in Telegram und Discord, Textantwort in Teams), Nutzer-Gedächtnis, Wissensvorschläge mit Review.
 4. Routinen, weitere Konnektoren (SharePoint, Confluence, Dateifreigaben), Evaluierungen, Verbrauchs-Dashboards.
 5. Installer/Updater für Kundeninstanzen, signierte Images, Lizenzschlüssel.
 
@@ -256,4 +256,4 @@ deploy/
 - **Updates der Kundeninstanzen:** Über eine eigene Registry (`docker compose pull`) oder Offline-Pakete (`docker save`)?
 - **OCR** für gescannte PDFs nötig?
 - **Teams-Endpunkt:** Steht beim Kunden ein Reverse Proxy mit öffentlichem Zertifikat zur Verfügung?
-- **E-Mail:** DKIM-Signierung, eingehende Mails (Antworten an Agenten) und Bestätigung per Button vor dem Versand.
+- **E-Mail:** DKIM-Signierung, eingehende Mails (Antworten an Agenten) und Bestätigung per Button vor dem Versand (für MCP-Tools umgesetzt, für `email_send` offen); Buttons in Teams (Adaptive Cards).

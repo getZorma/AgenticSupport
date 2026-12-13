@@ -8,7 +8,7 @@ import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, forma
 function toolSummary(r: Run): string {
   if (!r.tools?.length) return (r.toolCalls ?? 0) > 0 ? ` · ${r.toolCalls} Suche${r.toolCalls === 1 ? "" : "n"}` : "";
   const searches = r.tools.filter((t) => t.name === "search_knowledge").length;
-  const mcp = r.tools.filter((t) => t.name !== "search_knowledge").map((t) => `${t.server}: ${t.name}${t.ok ? "" : " (Fehler)"}`);
+  const mcp = r.tools.filter((t) => t.name !== "search_knowledge").map((t) => `${t.server}: ${t.name}${t.confirm === "pending" ? " (wartet auf Bestätigung)" : t.confirm === "blocked" ? " (nicht bestätigbar, nicht ausgeführt)" : t.ok ? "" : " (Fehler)"}`);
   return [searches ? `${searches} Suche${searches === 1 ? "" : "n"}` : "", ...mcp].filter(Boolean).map((p) => ` · ${p}`).join("");
 }
 

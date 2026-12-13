@@ -316,11 +316,13 @@ export type SearchHit = { title: string; uri: string | null; space: string; head
 export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[]; tools: ToolCallLog[] };
 
 // server: Kurzname des MCP-Servers oder „email“ für das eingebaute Tool email_send
-export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number };
+// confirm: Aufruf wartete auf die Bestätigung per Button („pending“) bzw. wurde nicht ausgeführt, weil niemand bestätigen konnte („blocked“)
+export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked" };
 
 export type McpTransport = "auto" | "streamable-http" | "sse";
 export type McpHeader = { name: string; value: string };
 export type McpTool = { name: string; title?: string; description: string; inputSchema: Record<string, unknown>; readOnly?: boolean; destructive?: boolean };
+export type McpConfirmMode = "none" | "mutating" | "all";
 export type McpServerInfo = { name: string; version: string; title?: string; transport?: Exclude<McpTransport, "auto"> };
 export type McpServer = {
   id: string;
@@ -334,13 +336,15 @@ export type McpServer = {
   ignoreTlsErrors: boolean;
   enabled: boolean;
   enabledTools: string[] | null; // null = alle
+  confirmMode: McpConfirmMode; // welche Tools vor der Ausführung per Button bestätigt werden
+  confirmOverrides: Record<string, boolean>; // pro Toolname: true = immer, false = nie bestätigen
   tools: McpTool[];
   serverInfo: McpServerInfo | null;
   lastCheckedAt: string | null;
   lastError: string | null;
   agentIds: string[];
 };
-export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "hostIp" | "ignoreTlsErrors" | "enabled" | "enabledTools">;
+export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "hostIp" | "ignoreTlsErrors" | "enabled" | "enabledTools" | "confirmMode" | "confirmOverrides">;
 export type McpTestResult =
   | { ok: true; ms: number; serverInfo: McpServerInfo; transport: Exclude<McpTransport, "auto">; tools: McpTool[] }
   | { ok: false; ms: number; error: string };

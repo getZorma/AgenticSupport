@@ -193,7 +193,7 @@ test("runAgent nutzt MCP-Tools und protokolliert sie", async () => {
     llm,
     settings: { get: () => ({ llm: { chatModel: "m" } }) } as never,
     loadToolbox: async (_agent, reserved) =>
-      new McpToolbox([{ id: "s1", slug: "tickets", name: "Ticketsystem", connection: { url, transport: "auto", headers: auth() }, tools: probe.tools.filter((t) => t.name === "create_ticket") }], { reserved }),
+      new McpToolbox([{ id: "s1", slug: "tickets", name: "Ticketsystem", connection: { url, transport: "auto", headers: auth() }, tools: probe.tools.filter((t) => t.name === "create_ticket"), confirm: { mode: "none", overrides: {} } }], { reserved }),
   } satisfies RuntimeDeps;
 
   calls.length = 0;

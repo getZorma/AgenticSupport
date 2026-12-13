@@ -2,7 +2,9 @@ import type { InboundMessage, OutboundReply } from "@zorma/channel-sdk";
 import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope } from "./access.ts";
 import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
 import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
-import { runAgent, type HistoryMessage, type RuntimeDeps } from "./runtime.ts";
+import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
+import { answerByText } from "./confirmation-flow.ts";
+import { parseDecisionText } from "./confirmations.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
 
@@ -102,6 +104,13 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
     );
   }
 
+  // „ja“/„nein“ auf eine offene Bestätigung (Kanäle ohne Buttons, oder wenn jemand lieber tippt)
+  const decision = command.kind === "message" && !command.slug ? parseDecisionText(command.text) : undefined;
+  if (decision) {
+    const answered = await answerByText(deps, msg, user, decision);
+    if (answered) return answered;
+  }
+
   if (command.kind === "agents") return listAgents(deps, user, msg);
   if (command.kind === "agent") return switchAgent(deps, user, msg, command.query);
 
@@ -131,12 +140,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
   const spaceIds = await effectiveSpaceIds(sql, { agentId: agent.id, userId: user.id, scope });
 
   const conversationId = await upsertConversation(deps, msg);
-  const history = (
-    await sql<HistoryMessage[]>`
-      select role, content, tool_trace as "toolTrace" from messages
-      where conversation_id = ${conversationId} and agent_id = ${agent.id}
-      order by id desc limit ${settings.chat.historyMessages}`
-  ).reverse();
+  const history = await loadHistory(sql, conversationId, agent.id, settings.chat.historyMessages);
 
   const started = Date.now();
   try {
@@ -149,6 +153,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
       timeZone: settings.chat.timezone,
       reminders: { userId: user.id, agentId: agent.id, conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId, userEmail: user.email },
+      confirm: { userId: user.id, conversationId, ...(msg.conversationType === "group" ? { group: true } : {}) },
     });
     await sql.begin(async (tx) => {
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
@@ -158,7 +163,13 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
         values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
                 ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
     });
-    return { text: out.text, messages: out.messages, sources: out.sources, agent: { slug: agent.slug, name: agent.name } };
+    return {
+      text: out.text,
+      messages: out.messages,
+      sources: out.sources,
+      agent: { slug: agent.slug, name: agent.name },
+      ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
+    };
   } catch (err) {
     await sql`
       insert into runs (conversation_id, agent_id, user_id, model, allowed_space_ids, duration_ms, error)

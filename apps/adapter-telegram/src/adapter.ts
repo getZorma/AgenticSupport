@@ -1,6 +1,31 @@
-import { Bot, GrammyError } from "grammy";
-import { FRIENDLY_ERROR, deliverReply, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
+import { Api, Bot, GrammyError, InlineKeyboard } from "grammy";
+import { FRIENDLY_ERROR, confirmationData, deliverReply, parseConfirmationData, type AdapterContext, type ConfirmationRequest, type OutboundReply, type RunningAdapter } from "@zorma/channel-sdk";
 import { markdownToTelegramHtml } from "./format.ts";
+
+/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. HTML abgelehnt → als Klartext. */
+export async function sendConfirmation(api: Pick<Api, "sendMessage">, chatId: number | string, c: ConfirmationRequest, extra: { replyTo?: number } = {}): Promise<void> {
+  const keyboard = new InlineKeyboard().text(`✅ ${c.approveLabel}`, confirmationData(c.id, "approve")).text(`✖️ ${c.denyLabel}`, confirmationData(c.id, "deny"));
+  const options = { reply_markup: keyboard, ...(extra.replyTo ? { reply_parameters: { message_id: extra.replyTo } } : {}) };
+  await api
+    .sendMessage(chatId, markdownToTelegramHtml(c.text), { ...options, parse_mode: "HTML" })
+    .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? api.sendMessage(chatId, c.text, options) : Promise.reject(err)));
+}
+
+/** Antwort auf eine Entscheidung (Ergebnis des Tools) ohne Bezug auf eine Nachricht des Nutzers. */
+async function sendReply(api: Api, chatId: number, reply: OutboundReply, humanTyping: boolean, replyTo?: number): Promise<void> {
+  await deliverReply(
+    reply,
+    {
+      typing: () => api.sendChatAction(chatId, "typing"),
+      send: (part, i) =>
+        api
+          .sendMessage(chatId, markdownToTelegramHtml(part), { parse_mode: "HTML", ...(replyTo && i === 0 ? { reply_parameters: { message_id: replyTo } } : {}) })
+          .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? api.sendMessage(chatId, part) : Promise.reject(err))),
+    },
+    { maxLength: 4000, humanTyping },
+  );
+  for (const c of reply.confirmations ?? []) await sendConfirmation(api, chatId, c);
+}
 
 export type TelegramConfig = { botToken: string };
 
@@ -51,10 +76,54 @@ export async function startTelegram(config: TelegramConfig, ctx: AdapterContext)
         },
         { maxLength: 4000, humanTyping: ctx.humanTyping() },
       );
+      for (const c of reply.confirmations ?? []) await sendConfirmation(tg.api, tg.chat.id, c, !isPrivate ? { replyTo: tg.message.message_id } : {});
     } catch (err) {
       console.error("[telegram]", err);
       await tg.reply(FRIENDLY_ERROR).catch(() => {});
     } finally {
+      clearInterval(keepTyping);
+    }
+  });
+
+  // Klick auf „Bestätigen“/„Abbrechen“ unter einer Tool-Anfrage. Ob die Person das darf, entscheidet der Server.
+  bot.on("callback_query:data", async (tg) => {
+    const parsed = parseConfirmationData(tg.callbackQuery.data);
+    const message = tg.callbackQuery.message;
+    if (!parsed || !message) {
+      await tg.answerCallbackQuery().catch(() => {});
+      return;
+    }
+    const chatId = message.chat.id;
+    // Telegram erwartet eine schnelle Antwort; dauert die Ausführung länger, kommt zuerst eine Zwischenmeldung
+    let answered = false;
+    const answer = async (text: string, alert = false) => {
+      if (answered) return false;
+      answered = true;
+      await tg.answerCallbackQuery({ text, show_alert: alert }).catch(() => {});
+      return true;
+    };
+    const slow = setTimeout(() => void answer("Wird ausgeführt …"), 2500);
+    const keepTyping = setInterval(() => tg.api.sendChatAction(chatId, "typing").catch(() => {}), 4500);
+    try {
+      const outcome = await ctx.zorma.decideConfirmation({
+        channel: "telegram",
+        channelUserId: String(tg.from.id),
+        conversationId: String(chatId),
+        confirmationId: parsed.id,
+        decision: parsed.decision,
+      });
+      clearTimeout(slow);
+      clearInterval(keepTyping);
+      const shown = await answer(outcome.notice, !outcome.settled);
+      if (!outcome.settled && !shown) await tg.api.sendMessage(chatId, outcome.notice).catch(() => {});
+      if (outcome.settled) await tg.api.editMessageReplyMarkup(chatId, message.message_id, { reply_markup: new InlineKeyboard() }).catch(() => {});
+      if (outcome.reply) await sendReply(tg.api, chatId, outcome.reply, ctx.humanTyping(), message.chat.type === "private" ? undefined : message.message_id);
+    } catch (err) {
+      console.error("[telegram]", err);
+      await answer("Das hat nicht geklappt.", true);
+      await tg.api.sendMessage(chatId, FRIENDLY_ERROR).catch(() => {});
+    } finally {
+      clearTimeout(slow);
       clearInterval(keepTyping);
     }
   });
@@ -102,6 +171,7 @@ export async function startTelegram(config: TelegramConfig, ctx: AdapterContext)
         },
         { maxLength: 4000, humanTyping: ctx.humanTyping() },
       );
+      for (const c of reply.confirmations ?? []) await sendConfirmation(bot.api, conversationId, c);
     },
     stop: async () => {
       stopping = true;

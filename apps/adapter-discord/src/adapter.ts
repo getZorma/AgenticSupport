@@ -1,5 +1,23 @@
-import { ActivityType, ChannelType, Client, Events, GatewayIntentBits, Partials } from "discord.js";
-import { FRIENDLY_ERROR, deliverReply, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
+import { ActionRowBuilder, ActivityType, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Partials, type SendableChannels } from "discord.js";
+import { FRIENDLY_ERROR, confirmationData, deliverReply, parseConfirmationData, type AdapterContext, type ConfirmationRequest, type OutboundReply, type RunningAdapter } from "@zorma/channel-sdk";
+
+const MAX_LENGTH = 1900;
+
+/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. */
+const sendConfirmation = (channel: SendableChannels, c: ConfirmationRequest) =>
+  channel.send({
+    content: c.text.slice(0, MAX_LENGTH),
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(confirmationData(c.id, "approve")).setLabel(c.approveLabel).setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(confirmationData(c.id, "deny")).setLabel(c.denyLabel).setStyle(ButtonStyle.Secondary),
+      ),
+    ],
+  });
+
+const sendConfirmations = async (channel: SendableChannels, reply: OutboundReply) => {
+  for (const c of reply.confirmations ?? []) await sendConfirmation(channel, c);
+};
 
 export type DiscordConfig = { botToken: string };
 
@@ -52,11 +70,44 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
           send: (part, i) =>
             !isDirect && i === 0 ? message.reply({ content: part, allowedMentions: { repliedUser: false } }) : channel.send(part),
         },
-        { maxLength: 1900, humanTyping: ctx.humanTyping() },
+        { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() },
       );
+      await sendConfirmations(channel, reply);
     } catch (err) {
       console.error("[discord]", err);
       await channel.send(FRIENDLY_ERROR).catch(() => {});
+    } finally {
+      clearInterval(keepTyping);
+    }
+  });
+
+  // Klick auf „Bestätigen“/„Abbrechen“ unter einer Tool-Anfrage. Ob die Person das darf, entscheidet der Server.
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isButton()) return;
+    const parsed = parseConfirmationData(interaction.customId);
+    if (!parsed) return;
+    await interaction.deferUpdate().catch(() => {});
+    const channel = interaction.channel;
+    const typing = () => (channel?.isSendable() ? channel.sendTyping() : Promise.resolve());
+    const keepTyping = setInterval(() => typing().catch(() => {}), 8000);
+    try {
+      const outcome = await ctx.zorma.decideConfirmation({
+        channel: "discord",
+        channelUserId: interaction.user.id,
+        conversationId: interaction.channelId,
+        confirmationId: parsed.id,
+        decision: parsed.decision,
+      });
+      clearInterval(keepTyping);
+      if (outcome.settled) await interaction.editReply({ components: [] }).catch(() => {});
+      else await interaction.followUp({ content: outcome.notice, flags: MessageFlags.Ephemeral }).catch(() => {});
+      if (outcome.reply && channel?.isSendable()) {
+        await deliverReply(outcome.reply, { typing, send: (part) => channel.send(part) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
+        await sendConfirmations(channel, outcome.reply);
+      }
+    } catch (err) {
+      console.error("[discord]", err);
+      await interaction.followUp({ content: FRIENDLY_ERROR, flags: MessageFlags.Ephemeral }).catch(() => {});
     } finally {
       clearInterval(keepTyping);
     }
@@ -88,7 +139,8 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
     send: async ({ conversationId, reply }) => {
       const channel = await client.channels.fetch(conversationId);
       if (!channel?.isSendable()) throw new Error(`Discord-Kanal ${conversationId} ist für den Bot nicht erreichbar`);
-      await deliverReply(reply, { typing: () => channel.sendTyping(), send: (part) => channel.send(part) }, { maxLength: 1900, humanTyping: ctx.humanTyping() });
+      await deliverReply(reply, { typing: () => channel.sendTyping(), send: (part) => channel.send(part) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
+      await sendConfirmations(channel, reply);
     },
     stop: () => client.destroy(),
   };

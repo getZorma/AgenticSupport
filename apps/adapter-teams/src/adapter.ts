@@ -1,5 +1,5 @@
 import { App } from "@microsoft/teams.apps";
-import { FRIENDLY_ERROR, deliverReply, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
+import { FRIENDLY_ERROR, confirmationText, deliverReply, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
 
 export type TeamsConfig = { clientId: string; clientSecret: string; tenantId: string; socketMode: boolean; port: number };
 
@@ -50,6 +50,8 @@ export async function startTeams(config: TeamsConfig, ctx: AdapterContext): Prom
           { typing, send: (part) => send({ type: "message", text: part, textFormat: "markdown" }) },
           { maxLength: 25_000, humanTyping: ctx.humanTyping() },
         );
+        // Teams: Bestätigung per Antwort „ja“ oder „nein“ (die Buttons gibt es hier noch nicht)
+        for (const c of reply.confirmations ?? []) await send({ type: "message", text: confirmationText(c), textFormat: "markdown" });
       } catch (err) {
         console.error("[teams]", err);
         await send(FRIENDLY_ERROR).catch(() => {});
@@ -76,6 +78,7 @@ export async function startTeams(config: TeamsConfig, ctx: AdapterContext): Prom
         { typing: () => post({ type: "typing" }), send: (part) => post({ type: "message", text: part, textFormat: "markdown" }) },
         { maxLength: 25_000, humanTyping: ctx.humanTyping() },
       );
+      for (const c of reply.confirmations ?? []) await post({ type: "message", text: confirmationText(c), textFormat: "markdown" });
     },
     detail: config.socketMode ? "Socket Mode (experimentell)" : `Wartet auf Nachrichten unter /api/messages (Port ${config.port})`,
     stop: () => app.stop(),

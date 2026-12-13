@@ -478,7 +478,7 @@ self_update() {
   command -v curl > /dev/null || die "curl fehlt."
   local tmp latest
   tmp=$(mktemp)
-  trap 'rm -f "$tmp"' EXIT
+  trap "rm -f '$tmp'" EXIT  # $tmp jetzt auflösen: beim Beenden ist die lokale Variable weg (set -u)
   say "Suche nach einer neuen Version …"
   curl -fsSL "$ZORMA_RELEASE_URL/setup.sh" -o "$tmp" || die "Download fehlgeschlagen: $ZORMA_RELEASE_URL/setup.sh"
   bash -n "$tmp" && grep -q '^EMBEDDED=1' "$tmp" || die "Die heruntergeladene Datei ist kein gültiger AgentHelper-Installer."
@@ -491,6 +491,7 @@ self_update() {
   say "Update von $ZORMA_VERSION auf $latest."
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
+  rm -f "$tmp"  # exec führt den EXIT-Trap nicht aus
   exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater}
 }
 

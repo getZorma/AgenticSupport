@@ -2,7 +2,7 @@ import type { InboundMessage, OutboundReply } from "@zorma/channel-sdk";
 import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope } from "./access.ts";
 import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
 import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
-import { runAgent, type RuntimeDeps } from "./runtime.ts";
+import { runAgent, type HistoryMessage, type RuntimeDeps } from "./runtime.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
 
@@ -132,8 +132,8 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
 
   const conversationId = await upsertConversation(deps, msg);
   const history = (
-    await sql<{ role: "user" | "assistant"; content: string }[]>`
-      select role, content from messages
+    await sql<HistoryMessage[]>`
+      select role, content, tool_trace as "toolTrace" from messages
       where conversation_id = ${conversationId} and agent_id = ${agent.id}
       order by id desc limit ${settings.chat.historyMessages}`
   ).reverse();
@@ -152,7 +152,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
     });
     await sql.begin(async (tx) => {
       await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
-      await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text})`;
+      await tx`insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null})`;
       await tx`
         insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms)
         values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},

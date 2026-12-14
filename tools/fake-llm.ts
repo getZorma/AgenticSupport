@@ -1,7 +1,8 @@
 /**
  * Minimaler OpenAI-kompatibler Fake-Endpunkt für Entwicklung und Tests – ohne echtes Modell.
  *  - /v1/embeddings: deterministische Bag-of-Words-Hash-Vektoren (ähnliche Texte → ähnliche Vektoren)
- *  - /v1/chat/completions: ruft bei verfügbarem Tool einmal search_knowledge auf und zitiert danach Auszug [1]
+ *  - /v1/chat/completions: ruft bei verfügbarem Tool einmal search_knowledge auf und zitiert danach Auszug [1];
+ *    „Erinnere mich in N Minuten …“ legt eine einmalige Erinnerung an, sonst „erinner…“ werktags um 8 Uhr
  *  - /v1/audio/transcriptions (multipart): immer „Das ist eine Testaufnahme.“ (JSON bzw. Klartext bei response_format=text)
  *  - /v1/audio/speech: ein gültiges MP3 mit ~1 s Stille (audio/mpeg)
  * Modelle: fake-chat, fake-embed, fake-stt, fake-tts (die Modellnamen werden nicht geprüft)
@@ -36,10 +37,23 @@ function usableTools(tools: Tool[], text: string): Tool[] {
   return tools.filter((t) => !isReminderTool(t) && !isEmailTool(t));
 }
 
+/** Zeitpunkt als „JJJJ-MM-TTTHH:MM“ in Ortszeit Europe/Berlin (Format des Tools reminder_create). */
+function localMinute(ms: number): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(ms)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
 /** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
 function pickTool(tools: Tool[], text: string): { name: string; arguments: string } {
-  // „Erinnere mich …“ → werktags um 8 Uhr, damit sich der Ablauf ohne echtes Modell ausprobieren lässt
+  // „Erinnere mich in 2 Minuten …“ → einmalig zur nächsten vollen Minute danach (Ortszeit Europe/Berlin),
+  // sonst werktags um 8 Uhr – damit sich der Ablauf ohne echtes Modell ausprobieren lässt
   if (tools.some((t) => t.function.name === "reminder_create")) {
+    const minutes = /in (\d+) minute/i.exec(text)?.[1];
+    if (minutes) return { name: "reminder_create", arguments: JSON.stringify({ text, at: localMinute(Date.now() + (Number(minutes) + 1) * 60_000) }) };
     return { name: "reminder_create", arguments: JSON.stringify({ text, cron: "0 8 * * 1-5" }) };
   }
   // „Schick eine Mail an test@example.com …“ → Mail an die erste Adresse im Text (sonst test@example.com)
@@ -62,7 +76,9 @@ function pickTool(tools: Tool[], text: string): { name: string; arguments: strin
 function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const messages = body.messages;
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
-  const usedTool = messages.some((m) => m.role === "tool");
+  // Nur Tool-Ergebnisse dieses Zugs zählen – ältere stehen ggf. im Verlauf (Tool-Spuren früherer Antworten)
+  const turn = messages.slice(messages.findLastIndex((m) => m.role === "user") + 1);
+  const usedTool = turn.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
   const tools = usableTools(body.tools ?? [], lastUser);
   if (messages[0]?.content?.startsWith("Du schreibst Anweisungen")) {
@@ -70,9 +86,9 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
     message = { role: "assistant", content: "Du hilfst bei Fragen rund um [Themengebiet].\n\n- Bei Störungen verweist du auf [Link zum Ticketsystem].\n- Passwörter setzt du nie selbst zurück." };
   } else if (tools.length && !usedTool) {
     message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
-  } else if (usedTool && !messages.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
+  } else if (usedTool && !turn.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben
-    const result = [...messages].reverse().find((m) => m.role === "tool")?.content ?? "";
+    const result = [...turn].reverse().find((m) => m.role === "tool")?.content ?? "";
     message = { role: "assistant", content: `Erledigt: ${result.slice(0, 300)}` };
   } else {
     const context = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && m.content?.includes("[1]"))?.content;

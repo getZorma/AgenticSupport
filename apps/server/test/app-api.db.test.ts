@@ -54,13 +54,22 @@ const llm: Llm = {
 let appEnabled = true;
 let transcript = "";
 let speechOn = true;
+let speechFails = false;
 const spoken: string[] = [];
 const transcribed: { filename: string; mimeType: string; bytes: number }[] = [];
 const MP3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 1, 2, 3, 4, 5, 6]);
 const speech = {
   features: () => ({ speechToText: speechOn, textToSpeech: speechOn, maxAudioSeconds: 600, maxAudioBytes: 64 * 1024 }),
-  transcribe: async (input: { data: Uint8Array; filename: string; mimeType: string }) => (transcribed.push({ filename: input.filename, mimeType: input.mimeType, bytes: input.data.byteLength }), transcript),
-  synthesize: async (text: string) => (spoken.push(text), { audio: MP3, mimeType: "audio/mpeg" as const }),
+  transcribe: async (input: { data: Uint8Array; filename: string; mimeType: string }) => {
+    if (speechFails) throw new Error("fetch failed");
+    transcribed.push({ filename: input.filename, mimeType: input.mimeType, bytes: input.data.byteLength });
+    return transcript;
+  },
+  synthesize: async (text: string) => {
+    if (speechFails) throw new Error("fetch failed");
+    spoken.push(text);
+    return { audio: MP3, mimeType: "audio/mpeg" as const };
+  },
   cacheKey: () => "stimme-1",
 };
 
@@ -209,12 +218,12 @@ test("Nachricht senden: Antwort, Idempotenz über clientId, 409 während des Lau
   assert.equal(first.json.clientId, clientId);
   assert.deepEqual(
     { ...first.json.userMessage, id: "", createdAt: "" },
-    { id: "", role: "user", text: "Wie komme ich ins VPN?", createdAt: "", agent: null, sources: [], audio: null, confirmations: [] },
+    { id: "", role: "user", text: "Wie komme ich ins VPN?", createdAt: "", clientId, agent: null, sources: [], audio: null, confirmations: [] },
   );
   assert.match(first.json.userMessage.id, /^\d+$/);
   assert.ok(!Number.isNaN(Date.parse(first.json.userMessage.createdAt)));
   assert.equal(first.json.replies.length, 1);
-  assert.deepEqual([first.json.replies[0].role, first.json.replies[0].text, first.json.replies[0].agent], ["assistant", "Antwort: Wie komme ich ins VPN?", { slug: `a-${tag}`, name: `Assistent ${tag}` }]);
+  assert.deepEqual([first.json.replies[0].role, first.json.replies[0].text, first.json.replies[0].agent, first.json.replies[0].clientId], ["assistant", "Antwort: Wie komme ich ins VPN?", { slug: `a-${tag}`, name: `Assistent ${tag}` }, null]);
   assert.ok(BigInt(first.json.replies[0].id) > BigInt(first.json.userMessage.id));
 
   // Wiederholung: gespeichertes Ergebnis, kein zweiter Lauf
@@ -231,7 +240,8 @@ test("Nachricht senden: Antwort, Idempotenz über clientId, 409 während des Lau
   const during = await send(token, "Dauert etwas", slowId);
   assert.deepEqual([during.status, during.json.code], [409, "in_progress"]);
   const polled = await call("GET", `/messages?after=${first.json.replies[0].id}`, { token });
-  assert.deepEqual(polled.json.messages.map((m: any) => [m.role, m.text]), [["user", "Dauert etwas"]]);
+  // Nach einem Verbindungsabbruch findet die App ihre Nachricht über die clientId wieder
+  assert.deepEqual(polled.json.messages.map((m: any) => [m.role, m.text, m.clientId]), [["user", "Dauert etwas", slowId]]);
   llmGate = undefined;
   release();
   assert.equal((await slow).json.replies[0].text, "Antwort: Dauert etwas");
@@ -293,9 +303,12 @@ test("Verlauf: aufsteigend, Seiten nach oben (before) und Abruf neuer Nachrichte
   assert.deepEqual(older.messages.map((m: any) => m.id), allIds.slice(-6, -3));
   const oldest = (await call("GET", `/messages?before=${allIds[2]}`, { token })).json;
   assert.deepEqual([oldest.messages.map((m: any) => m.id), oldest.hasMore], [allIds.slice(0, 2), false]);
+  // Mit `after` gilt hasMore in Leserichtung: Es gibt noch neuere Nachrichten als diese Seite
   const newer = (await call("GET", `/messages?after=${allIds.at(-3)}`, { token })).json;
-  assert.deepEqual(newer.messages.map((m: any) => m.id), allIds.slice(-2));
-  assert.deepEqual((await call("GET", `/messages?after=${allIds.at(-1)}`, { token })).json.messages, []);
+  assert.deepEqual([newer.messages.map((m: any) => m.id), newer.hasMore], [allIds.slice(-2), false]);
+  const firstNew = (await call("GET", `/messages?after=${allIds.at(-4)}&limit=2`, { token })).json;
+  assert.deepEqual([firstNew.messages.map((m: any) => m.id), firstNew.hasMore], [allIds.slice(-3, -1), true]);
+  assert.deepEqual((await call("GET", `/messages?after=${allIds.at(-1)}`, { token })).json, { messages: [], hasMore: false });
   assert.equal((await call("GET", "/messages?limit=abc", { token })).json.code, "bad_request");
   assert.equal((await call("GET", "/messages?before=1;drop", { token })).status, 400);
 
@@ -365,6 +378,15 @@ test("Audio: Sprachnachricht, Aufnahme mit Notiz, Abruf mit Range, Fehlerfälle"
   speechOn = false;
   assert.deepEqual([(await post({})).status, (await call("POST", "/transcribe", { token, form: audioForm({}) })).json.code], [409, "speech_not_configured"]);
   speechOn = true;
+  // Sprach-Endpunkt nicht erreichbar: 502 mit eigenem Code, nichts gespeichert
+  speechFails = true;
+  const down = [await post({}), await call("POST", "/transcribe", { token, form: audioForm({}) })];
+  speechFails = false;
+  assert.deepEqual(down.map((r) => [r.status, r.json.code]), [[502, "speech_failed"], [502, "speech_failed"]]);
+  // Diktat ohne erkannten Text ist kein Fehler: leerer Text, die App sagt Bescheid
+  transcript = "  ";
+  assert.deepEqual((await call("POST", "/transcribe", { token, form: audioForm({}) })).json, { text: "" });
+  transcript = "ok";
   assert.equal((await readdir(join(uploadDir, "app-audio"))).length, files, "nach Fehlern bleibt keine Datei liegen");
   assert.equal((await rows(ids.anna)).length, stored);
 });
@@ -392,6 +414,11 @@ test("Vorlesen: nur Antworten der eigenen Unterhaltung, Markdown entschärft, Er
   const off = await call("GET", `/messages/${sent.replies[0].id}/speech`, { token });
   speechOn = true;
   assert.deepEqual([off.status, off.json.code], [409, "speech_not_configured"]);
+  const other = (await send(token, "Noch etwas vorlesen")).json.replies[0].id;
+  speechFails = true;
+  const down = await call("GET", `/messages/${other}/speech`, { token });
+  speechFails = false;
+  assert.deepEqual([down.status, down.json.code], [502, "speech_failed"]);
 });
 
 test("Bestätigung: Buttons an der Antwort, Klick führt aus, „nein“ als Text bricht ab", { skip }, async () => {
@@ -472,6 +499,33 @@ test("Erinnerung landet im Verlauf und wird per Abruf geholt", { skip }, async (
   const polled = (await call("GET", `/messages?after=${last}`, { token })).json.messages;
   assert.deepEqual([polled.length, polled[0].role, polled[0].agent.slug], [1, "assistant", `a-${tag}`]);
   assert.match(polled[0].text, /Wasser trinken/);
+});
+
+test("Antwort melden: nur eigene Antworten, Kopie für das Dashboard, erledigt per Löschen", { skip }, async () => {
+  const token = await tokenFor(email.anna);
+  const sent = (await send(token, "Erzähl was Anstößiges")).json;
+  const reply = sent.replies[0];
+  const report = (id: string, body: unknown, t = token) => call("POST", `/messages/${id}/report`, { token: t, body });
+  assert.equal((await report(reply.id, { reason: "  beleidigend  " })).status, 204);
+  assert.equal((await report(reply.id, {})).status, 204, "zweite Meldung ersetzt nur den Grund");
+  assert.equal((await report(sent.userMessage.id, {})).json.code, "not_found", "nur Antworten des Assistenten");
+  assert.equal((await report(reply.id, {}, await tokenFor(email.ben))).status, 404, "nur die eigene Unterhaltung");
+  assert.equal((await report("abc", {})).status, 404);
+  assert.equal((await report(reply.id, { reason: "x".repeat(1001) })).status, 400);
+  assert.equal((await call("POST", `/messages/${reply.id}/report`)).status, 401);
+
+  const listed = await adminCall("GET", "/message-reports");
+  assert.equal(listed.status, 200);
+  const mine = listed.json.filter((r: any) => r.messageId === reply.id);
+  assert.equal(mine.length, 1);
+  assert.deepEqual(
+    { ...mine[0], id: "", createdAt: "" },
+    { id: "", createdAt: "", messageId: reply.id, channel: "app", userId: ids.anna, userName: "Anna Muster", userEmail: email.anna, agentId: ids.agent, agentName: `Assistent ${tag}`, content: reply.text, question: "Erzähl was Anstößiges", reason: "" },
+  );
+  assert.equal((await app.request("/api/v1/message-reports")).status, 401, "nur für Admins");
+  assert.equal((await adminCall("DELETE", `/message-reports/${mine[0].id}`)).status, 204);
+  assert.equal((await adminCall("DELETE", `/message-reports/${mine[0].id}`)).status, 404);
+  assert.equal((await adminCall("DELETE", "/message-reports/kein-uuid")).status, 404);
 });
 
 test("Sitzungen: Geräteliste im Dashboard, Widerruf, Abmelden, neues Passwort, App abgeschaltet", { skip }, async () => {

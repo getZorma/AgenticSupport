@@ -31,6 +31,7 @@ import {
   listAppMessages,
   recordingMessage,
   removeSpeechCache,
+  reportAppMessage,
   RequestInProgressError,
   revokeAppSessions,
   sendAppMessage,
@@ -75,6 +76,7 @@ export type AppErrorCode =
   | "rate_limited"
   | "app_disabled"
   | "speech_not_configured"
+  | "speech_failed"
   | "audio_too_large"
   | "audio_unsupported"
   | "empty_transcript"
@@ -255,6 +257,14 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
     return c.json(await withClientId(sql, user.id, b.clientId, () => sendAppMessage(deps, user, { text: b.text, clientId: b.clientId })));
   });
 
+  // Antwort melden (anstößig oder falsch) – landet im Dashboard unter „Sprache & App“
+  api.post("/messages/:id/report", jsonLimit, async (c) => {
+    const id = messageId.safeParse(c.req.param("id"));
+    const raw = c.req.header("content-type")?.includes("json") ? await body(c, z.object({ reason: z.string().trim().max(1000, "Der Grund ist zu lang").optional() })) : {};
+    if (!id.success || !(await reportAppMessage(sql, c.get("session").user.id, id.data, raw.reason ?? ""))) throw notFound("Diese Antwort gibt es nicht.");
+    return c.body(null, 204);
+  });
+
   api.post("/confirmations/:id", jsonLimit, async (c) => {
     const id = z.uuid().safeParse(c.req.param("id"));
     if (!id.success) throw notFound("Diese Anfrage gibt es nicht (mehr).");
@@ -279,8 +289,9 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
       return (await speech.transcribe(input)).trim();
     } catch (err) {
       if (err instanceof SpeechNotConfiguredError) throw speechMissing("Die Spracherkennung");
+      // Der Sprach-Endpunkt ist nicht erreichbar oder lehnt ab – das liegt nicht an der App (502 statt 500)
       console.error("[app] Spracherkennung fehlgeschlagen:", err);
-      throw new AppError(500, "internal", "Die Spracherkennung hat gerade nicht funktioniert. Bitte versuch es noch einmal.");
+      throw new AppError(502, "speech_failed", "Die Spracherkennung hat gerade nicht funktioniert. Bitte versuch es gleich noch einmal.");
     }
   }
 
@@ -354,7 +365,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
       } catch (err) {
         if (err instanceof SpeechNotConfiguredError) throw speechMissing("Die Sprachausgabe");
         console.error("[app] Sprachausgabe fehlgeschlagen:", err);
-        throw new AppError(500, "internal", "Das Vorlesen hat gerade nicht funktioniert. Bitte versuch es noch einmal.");
+        throw new AppError(502, "speech_failed", "Das Vorlesen hat gerade nicht funktioniert. Bitte versuch es gleich noch einmal.");
       }
       await mkdir(appTtsDir(env.UPLOAD_DIR), { recursive: true });
       const tmp = `${file}.${randomUUID()}.tmp`;

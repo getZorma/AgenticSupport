@@ -135,6 +135,21 @@ export type SpeechTestResult = {
   stt: { ok: boolean; error?: string; sample?: string } | null;
   tts: { ok: boolean; error?: string; bytes?: number } | null;
 };
+/** Gemeldete Antwort aus der Mobile App (Kopie von Antwort und Frage zum Zeitpunkt der Meldung). */
+export type MessageReport = {
+  id: string;
+  createdAt: string;
+  messageId: string | null;
+  channel: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  content: string;
+  question: string | null;
+  reason: string;
+};
 export type AppSession = { id: string; deviceName: string; platform: string; createdAt: string; lastSeenAt: string | null; expiresAt: string };
 export type Settings = {
   llm: LlmSettings;

@@ -146,6 +146,8 @@ export type AppMessage = {
   role: "user" | "assistant";
   text: string;
   createdAt: string;
+  /** `clientId` der App an der Nutzernachricht (Zuordnung nach Verbindungsabbruch), bei Antworten `null`. */
+  clientId: string | null;
   agent: { slug: string; name: string } | null;
   sources: SourceRef[];
   audio: AppAudioRef | null;
@@ -158,6 +160,7 @@ export type AppMessageRow = {
   content: string;
   displayText: string | null;
   createdAt: Date;
+  clientId: string | null;
   agentSlug: string | null;
   agentName: string | null;
   sources: SourceRef[] | null;
@@ -172,6 +175,7 @@ export function toAppMessage(row: AppMessageRow): AppMessage {
     role: row.role,
     text: row.displayText ?? row.content,
     createdAt: row.createdAt.toISOString(),
+    clientId: row.role === "user" ? (row.clientId ?? null) : null,
     agent: row.role === "assistant" && row.agentSlug ? { slug: row.agentSlug, name: row.agentName ?? row.agentSlug } : null,
     sources: row.sources ?? [],
     audio: row.audio ? { id: row.audio.id, durationMs: row.audio.durationMs, kind: row.audio.kind, transcript: row.audio.transcript } : null,
@@ -186,7 +190,7 @@ export function toAppMessage(row: AppMessageRow): AppMessage {
 }
 
 const MESSAGES = (sql: Sql) => sql`
-  select m.id, m.role, m.content, m.display_text, m.created_at, m.sources, m.audio, a.slug as agent_slug, a.name as agent_name,
+  select m.id, m.role, m.content, m.display_text, m.created_at, m.client_id, m.sources, m.audio, a.slug as agent_slug, a.name as agent_name,
          (select json_agg(json_build_object('id', t.id, 'text', t.summary, 'expiresAt', t.expires_at) order by t.created_at)
           from tool_confirmations t where t.message_id = m.id and t.status = 'pending' and t.expires_at > now()) as confirmations
   from messages m left join agents a on a.id = m.agent_id`;
@@ -199,16 +203,16 @@ export type AppMessagesPage = { messages: AppMessage[]; hasMore: boolean };
 
 /**
  * Verlauf, aufsteigend nach `id`. Ohne `after` die neuesten `limit` Nachrichten (vor `before`), mit `after` die nächsten
- * danach (für den regelmäßigen Abruf). `hasMore`: Es gibt ältere Nachrichten als diese Seite.
+ * danach (für den regelmäßigen Abruf). `hasMore` gilt in Blätterrichtung: ohne `after` gibt es ältere Nachrichten als
+ * diese Seite, mit `after` weitere neuere (dann mit `after` = letzte ID dieser Seite weiterholen).
  */
 export async function listAppMessages(sql: Sql, userId: string, p: { before?: string; after?: string; limit?: number } = {}): Promise<AppMessagesPage> {
   const limit = Math.min(Math.max(Math.trunc(p.limit ?? 50), 1), 200);
   const mine = inAppConversation(sql, userId);
   const before = p.before === undefined ? sql`` : sql`and m.id < ${p.before}`;
   if (p.after !== undefined) {
-    const rows = await sql<AppMessageRow[]>`${MESSAGES(sql)} where ${mine} and m.id > ${p.after} ${before} order by m.id limit ${limit}`;
-    const [older] = await sql<{ exists: boolean }[]>`select exists (select 1 from messages m where ${mine} and m.id <= ${p.after}) as exists`;
-    return { messages: rows.map(toAppMessage), hasMore: older?.exists ?? false };
+    const rows = await sql<AppMessageRow[]>`${MESSAGES(sql)} where ${mine} and m.id > ${p.after} ${before} order by m.id limit ${limit + 1}`;
+    return { messages: rows.slice(0, limit).map(toAppMessage), hasMore: rows.length > limit };
   }
   const rows = await sql<AppMessageRow[]>`${MESSAGES(sql)} where ${mine} ${before} order by m.id desc limit ${limit + 1}`;
   return { messages: rows.slice(0, limit).reverse().map(toAppMessage), hasMore: rows.length > limit };
@@ -321,6 +325,52 @@ export async function decideAppConfirmation(deps: RuntimeDeps, user: Pick<User, 
     if (stored) log.replyIds.push(stored.id);
   }
   return { notice: outcome.notice, settled: outcome.settled, replies: await appMessagesById(sql, log.replyIds) };
+}
+
+// ---- Gemeldete Antworten ------------------------------------------------------------------------------------
+
+/**
+ * Meldet eine Antwort der eigenen Unterhaltung als anstößig oder falsch (Google Play verlangt das für KI-Inhalte).
+ * Gespeichert wird eine Kopie von Antwort und Frage, damit die Meldung auch nach dem Löschen des Verlaufs lesbar bleibt.
+ * Eine zweite Meldung derselben Antwort ersetzt den Grund. `false`: Es gibt keine solche Antwort.
+ */
+export async function reportAppMessage(sql: Sql, userId: string, messageId: string, reason: string): Promise<boolean> {
+  const rows = await sql`
+    insert into message_reports (message_id, user_id, agent_id, channel, content, question, reason)
+    select m.id, ${userId}, m.agent_id, ${APP_CHANNEL}, m.content, q.question, ${reason}
+    from messages m
+    left join lateral (select coalesce(u.display_text, u.content) as question from messages u where u.id = m.reply_to) q on true
+    where ${inAppConversation(sql, userId)} and m.id = ${messageId} and m.role = 'assistant'
+    on conflict (message_id, user_id) do update set reason = excluded.reason, created_at = now()
+    returning id`;
+  return rows.length > 0;
+}
+
+export type MessageReport = {
+  id: string;
+  createdAt: Date;
+  messageId: string | null;
+  channel: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  content: string;
+  question: string | null;
+  reason: string;
+};
+
+/** Gemeldete Antworten für das Dashboard, neueste zuerst. */
+export const listMessageReports = (sql: Sql, limit = 200) => sql<MessageReport[]>`
+  select r.id, r.created_at, r.message_id::text as message_id, r.channel, r.user_id, u.display_name as user_name, u.email as user_email,
+         r.agent_id, a.name as agent_name, r.content, r.question, r.reason
+  from message_reports r join users u on u.id = r.user_id left join agents a on a.id = r.agent_id
+  order by r.created_at desc limit ${limit}`;
+
+/** Meldung als erledigt entfernen. `false`, wenn es sie nicht (mehr) gibt. */
+export async function deleteMessageReport(sql: Sql, id: string): Promise<boolean> {
+  return (await sql`delete from message_reports where id = ${id} returning id`).length > 0;
 }
 
 // ---- Audio ------------------------------------------------------------------------------------------------

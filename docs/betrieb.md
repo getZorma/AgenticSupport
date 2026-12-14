@@ -283,6 +283,8 @@ Die App für iOS und Android ist ein Kanal wie Telegram: Nutzer chatten mit den 
 
 Beim ersten Anmelden verknüpft sich die App automatisch mit dem Nutzer; ein Verknüpfungs-Code ist nicht nötig. Die Sitzung hält 90 Tage und verlängert sich bei Nutzung.
 
+**Gemeldete Antworten:** Hält eine Person in der App eine Antwort gedrückt, kann sie sie als anstößig oder falsch melden (Pflicht für KI-Apps bei Google Play). Die Meldungen stehen unter *Sprache & App › Gemeldete Antworten* mit Frage, Antwort, Agent und Grund. Anweisungen oder Wissen des Agenten anpassen und die Meldung dann als *Erledigt* markieren.
+
 **Geräte verwalten:** Unter *Nutzer & Gruppen › Bearbeiten* stehen die angemeldeten Geräte einer Person (Gerätename, Plattform, zuletzt aktiv). *Abmelden* beendet die Sitzung sofort, z. B. bei einem verlorenen Handy. Die Anmeldung ist wie beim Dashboard gegen häufiges Raten gesichert.
 
 **Erreichbarkeit:** Die App spricht direkt mit dem Server (`/api/app/v1`), nicht über Teams, Telegram oder Discord. Die Server-Adresse muss vom Handy aus erreichbar sein, entweder aus dem **Internet** oder über ein **VPN** (dann reicht ein interner Name). Im Firmen-WLAN allein funktioniert die App unterwegs nicht.

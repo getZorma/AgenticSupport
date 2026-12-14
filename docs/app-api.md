@@ -16,6 +16,7 @@ die Kanal-Identität `('app', users.id)`. Nachrichten laufen durch denselben Rou
 | `apps/server/src/routes/app.ts` | Endpunkte, Anmeldung per Bearer-Token, CORS, Fehlerformat, Uploads, Auslieferung mit `Range` |
 | `packages/core/src/app-channel.ts` | Sitzungen, Verlauf in der Form des Vertrags, Idempotenz über `clientId`, Audio-Ablage |
 | `packages/core/migrations/013_app_channel.sql` | Tabelle `app_sessions`, neue Spalten an `messages` und `tool_confirmations` |
+| `packages/core/migrations/014_message_reports.sql` | Tabelle `message_reports` (gemeldete Antworten) |
 
 ## Daten
 
@@ -32,6 +33,11 @@ Eine Zeile pro angemeldetem Gerät. Das Dashboard zeigt sie unter *Nutzer* und k
 | `audio` | Aufnahme zur Nutzernachricht: `{ id, kind, durationMs, transcript, mimeType, bytes, note? }` |
 | `display_text` | Text für die Anzeige, wenn er vom Inhalt fürs Modell abweicht („IT-Support, …“, Notiz zu einer Aufnahme) |
 | `sources` | Quellen der Antwort |
+
+**`message_reports`**: gemeldete Antworten (`POST /messages/:id/report`, Pflicht für KI-Inhalte bei Google Play). Kopie von
+Antwort (`content`) und Frage (`question`) zum Zeitpunkt der Meldung, `reason` (optional), Agent und Person. Eine Meldung je
+Antwort und Person, eine zweite ersetzt den Grund. Admins sehen sie im Dashboard unter *Sprache & App* und erledigen sie
+dort (`GET`/`DELETE /api/v1/message-reports`). Mit dem Konto verschwinden auch seine Meldungen.
 
 `tool_confirmations.message_id` verknüpft eine Bestätigungsanfrage mit der Antwort, unter der die App die Buttons zeigt.
 
@@ -76,9 +82,16 @@ Diktate (`POST /transcribe`) werden nirgends gespeichert.
 
 ## Erinnerungen
 
-Eine fällige Erinnerung schreibt der Worker wie üblich nach `messages`. Den Zustellauftrag für den Kanal `app` nimmt
-das Gateway nur entgegen und hakt ihn ab: Die App holt neue Nachrichten selbst mit `GET /messages?after=<id>`.
-Push-Benachrichtigungen gibt es nicht.
+Eine fällige Erinnerung schreibt der Worker wie üblich nach `messages`. Für den Kanal `app` stellt er keinen
+Zustellauftrag ein (ohne Gateway bliebe er liegen): Die App holt neue Nachrichten selbst mit `GET /messages?after=<id>`.
+Ältere Aufträge aus der Warteschlange hakt das Gateway ohne Zustellung ab. Push-Benachrichtigungen gibt es nicht.
+
+## Fehler der Sprach-Endpunkte
+
+Ist Spracherkennung bzw. Sprachausgabe nicht eingerichtet: 409 `speech_not_configured`. Antwortet der eingetragene
+Sprach-Endpunkt nicht oder mit einem Fehler: 502 `speech_failed` (Ursache im Server-Log, `[app] Spracherkennung
+fehlgeschlagen`). In beiden Fällen ist nichts gespeichert. Ein Diktat ohne erkannten Text ist kein Fehler
+(`{ "text": "" }`), eine Sprachnachricht ohne erkannten Text schon (422 `empty_transcript`).
 
 ## Tests
 

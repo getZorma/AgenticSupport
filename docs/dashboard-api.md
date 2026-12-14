@@ -126,6 +126,8 @@ SpeechSettings = {
 - `DELETE /users/:id` → 204 (eigener Account: 400)
 - `POST /users/:id/link-codes` → `{ code, expiresAt }` (8 Zeichen, 7 Tage gültig; der Nutzer schickt ihn dem Bot)
 - `DELETE /users/:id/identities/:channel` → 204 (Verknüpfung lösen)
+- `GET /message-reports` → `{ id, createdAt, messageId: string|null, channel: "app", userId, userName, userEmail, agentId, agentName, content /* gemeldete Antwort */, question: string|null, reason }[]` – in der App gemeldete Antworten, neueste zuerst (höchstens 200)
+- `DELETE /message-reports/:id` → 204 (Meldung erledigt; 404, wenn es sie nicht gibt)
 - `GET /users/:id/app-sessions` → `{ id, deviceName, platform: "ios"|"android"|"web", createdAt, lastSeenAt, expiresAt }[]` – angemeldete Geräte der Mobile App
 - `DELETE /users/:id/app-sessions/:sessionId` → 204 (Gerät abmelden; das Token der App ist sofort ungültig)
 - `DELETE /users/:id/m365` → 204 (Microsoft-Verknüpfung lösen und Microsoft-Sitzungen beenden; wird bei der nächsten Anmeldung über die E-Mail neu gesetzt)

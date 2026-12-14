@@ -2,9 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Button } from "@heroui/react";
-import { CheckCircle2, Mic, PlugZap, Volume2, XCircle } from "lucide-react";
-import { api, errorMessage, SECRET_MASK, type Settings, type SpeechSettings, type SpeechTestResult } from "../api.ts";
-import { ComboField, ConnectionOptions, CopyButton, ErrorBox, Field, Hint, hostIpError, Loading, NumberInput, PageHeader, SecretField, Section, SwitchField, withToast } from "../ui.tsx";
+import { Check, CheckCircle2, Flag, Mic, PlugZap, Volume2, XCircle } from "lucide-react";
+import { api, errorMessage, SECRET_MASK, type MessageReport, type Settings, type SpeechSettings, type SpeechTestResult } from "../api.ts";
+import { ComboField, ConfirmButton, ConnectionOptions, CopyButton, ErrorBox, Field, formatDate, Hint, hostIpError, Loading, NumberInput, PageHeader, SecretField, Section, SwitchField, tryToast, withToast } from "../ui.tsx";
 
 const STT_MODELS = ["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "Systran/faster-whisper-large-v3"];
 const TTS_MODELS = ["tts-1", "tts-1-hd", "gpt-4o-mini-tts", "kokoro"];
@@ -251,7 +251,73 @@ export function SpeechPage() {
           </Button>
         </div>
       </Section>
+
+      <MessageReports />
     </>
+  );
+}
+
+/**
+ * Antworten, die Nutzer in der App gemeldet haben (lange auf die Antwort drücken › „Antwort melden“). Google Play
+ * verlangt für KI-Inhalte eine Meldemöglichkeit; die Meldungen helfen, Anweisungen und Wissen der Agenten zu verbessern.
+ */
+function MessageReports() {
+  const qc = useQueryClient();
+  const reports = useQuery({ queryKey: ["message-reports"], queryFn: () => api.get<MessageReport[]>("/message-reports") });
+  const done = async (r: MessageReport) => {
+    if (await tryToast(() => api.del(`/message-reports/${r.id}`), "Meldung erledigt")) await qc.invalidateQueries({ queryKey: ["message-reports"] });
+  };
+
+  return (
+    <Section
+      title="Gemeldete Antworten"
+      description="Antworten, die Nutzer in der App als anstößig oder falsch gemeldet haben. Prüfe Anweisungen und Wissen des Agenten und markiere die Meldung danach als erledigt."
+    >
+      {reports.isPending ? (
+        <Loading />
+      ) : reports.isError ? (
+        <ErrorBox error={reports.error} />
+      ) : reports.data.length === 0 ? (
+        <p className="text-sm text-muted">Keine offenen Meldungen.</p>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {reports.data.map((r) => (
+            <li key={r.id} className="rounded-lg border border-border px-4 py-3 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2">
+                  <Flag className="mt-0.5 size-4 shrink-0 text-danger" strokeWidth={1.5} aria-hidden />
+                  <div className="min-w-0">
+                    <div className="font-medium">{r.reason ? `„${r.reason}“` : "Ohne Begründung"}</div>
+                    <div className="text-xs text-muted">
+                      {r.userName}
+                      {r.userEmail ? ` (${r.userEmail})` : ""} · {r.agentName ?? "ohne Agent"} · {formatDate(r.createdAt)}
+                    </div>
+                  </div>
+                </div>
+                <ConfirmButton
+                  title="Meldung erledigt?"
+                  body="Die Meldung verschwindet aus der Liste. Die Antwort selbst bleibt im Verlauf der Person."
+                  confirmLabel="Erledigt"
+                  onConfirm={() => done(r)}
+                >
+                  <Check className="size-4" /> Erledigt
+                </ConfirmButton>
+              </div>
+              {r.question && (
+                <div className="mt-3">
+                  <div className="text-xs text-muted">Frage</div>
+                  <p className="whitespace-pre-wrap break-words">{r.question}</p>
+                </div>
+              )}
+              <div className="mt-2">
+                <div className="text-xs text-muted">Gemeldete Antwort</div>
+                <p className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-surface-secondary px-3 py-2">{r.content}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
   );
 }
 

@@ -4,6 +4,8 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  deleteMessageReport,
+  listMessageReports,
   createLinkCode,
   deleteAppData,
   describeLlmError,
@@ -94,6 +96,13 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.get("/users/:id/app-sessions", async (c) => c.json(await listAppSessions(sql, c.req.param("id"))));
   api.delete("/users/:id/app-sessions/:sessionId", async (c) => {
     await revokeAppSessions(sql, c.req.param("id"), c.req.param("sessionId"));
+    return c.body(null, 204);
+  });
+  // Gemeldete Antworten aus der App (Seite „Sprache & App“); Löschen = erledigt
+  api.get("/message-reports", async (c) => c.json(await listMessageReports(sql)));
+  api.delete("/message-reports/:id", async (c) => {
+    const id = z.uuid().safeParse(c.req.param("id"));
+    if (!id.success || !(await deleteMessageReport(sql, id.data))) throw new HTTPException(404, { message: "Diese Meldung gibt es nicht (mehr)" });
     return c.body(null, 204);
   });
   api.post("/users/:id/link-codes", async (c) => c.json(await createLinkCode(sql, c.req.param("id")), 201));

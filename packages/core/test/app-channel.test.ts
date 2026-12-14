@@ -9,6 +9,7 @@ const row = (patch: Partial<AppMessageRow> = {}): AppMessageRow => ({
   content: "Hallo **Anna**",
   displayText: null,
   createdAt: new Date("2026-12-14T09:30:00.000Z"),
+  clientId: null,
   agentSlug: "assistent",
   agentName: "Assistent",
   sources: null,
@@ -23,6 +24,7 @@ test("Nachricht für die App: Form laut Vertrag", () => {
     role: "assistant",
     text: "Hallo **Anna**",
     createdAt: "2026-12-14T09:30:00.000Z",
+    clientId: null,
     agent: { slug: "assistent", name: "Assistent" },
     sources: [],
     audio: null,
@@ -36,8 +38,10 @@ test("Nachricht für die App: Form laut Vertrag", () => {
 
 test("Nutzernachricht: angezeigter Text, kein Agent, Audio ohne interne Angaben", () => {
   const audio = { id: "7f4df3d5-58a4-4c1a-9d5e-6a3b3a1f0c11", kind: "recording" as const, durationMs: 65_000, transcript: "Erstens …", mimeType: "audio/mp4", bytes: 1234, note: "Fass zusammen" };
-  const m = toAppMessage(row({ role: "user", content: "[Audioaufnahme, 01:05, automatisch transkribiert]\n…", displayText: "Fass zusammen", audio }));
-  assert.deepEqual([m.text, m.agent], ["Fass zusammen", null]);
+  const m = toAppMessage(row({ role: "user", content: "[Audioaufnahme, 01:05, automatisch transkribiert]\n…", displayText: "Fass zusammen", audio, clientId: "c-1" }));
+  assert.deepEqual([m.text, m.agent, m.clientId], ["Fass zusammen", null, "c-1"]);
+  // Die clientId gehört nur an Nutzernachrichten
+  assert.equal(toAppMessage(row({ clientId: "c-1" })).clientId, null);
   assert.deepEqual(m.audio, { id: audio.id, durationMs: 65_000, kind: "recording", transcript: "Erstens …" });
 });
 

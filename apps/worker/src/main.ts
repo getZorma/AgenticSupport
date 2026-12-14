@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+  APP_CHANNEL,
   claimDueReminders,
   createBoss,
   createLlm,
@@ -101,11 +102,15 @@ await boss.work(QUEUES.reminderTick, async () => {
 });
 await boss.schedule(QUEUES.reminderTick, "* * * * *");
 
-/** Erinnerung ausführen: Agent formuliert die Nachricht, das Gateway stellt sie zu. */
+/**
+ * Erinnerung ausführen: Agent formuliert die Nachricht, das Gateway stellt sie zu. Ausnahme Kanal `app`: Die Nachricht
+ * steht schon im Verlauf, die App holt sie selbst ab (`GET /api/app/v1/messages?after=…`) – ein Zustellauftrag bliebe
+ * ohne Gateway liegen.
+ */
 await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcurrency: 4 }, async ([job]) => {
   const delivery = await fireReminder(deps, job!.data);
   if (!delivery) return;
-  await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
+  if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
   console.log(`Erinnerung ${job!.data.reminderId} ausgelöst (${delivery.channel})`);
 });
 

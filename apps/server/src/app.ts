@@ -31,10 +31,14 @@ export type AppDeps = RuntimeDeps & {
   speech?: SpeechService;
 };
 
-/** Schlüssel des Aufrufers für die Bremse gegen Passwort-Raten (Adresse hinter dem Reverse Proxy, sonst die der Verbindung). */
+/**
+ * Schlüssel des Aufrufers für die Bremse gegen Passwort-Raten. Hinter einem Reverse Proxy zählt der letzte Eintrag
+ * von X-Forwarded-For (den hat der Proxy angehängt); die vorderen Einträge kann der Client frei setzen.
+ * Die Bremse pro Konto (unabhängig von der Adresse) fängt den Rest ab.
+ */
 export const clientKey = (c: Context): string => {
   try {
-    return c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || getConnInfo(c).remote.address || "?";
+    return c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() || getConnInfo(c).remote.address || "?";
   } catch {
     return "?";
   }

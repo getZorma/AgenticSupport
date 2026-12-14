@@ -46,7 +46,7 @@ speichert der Router zusätzlich Befehle (`/agents`, `/agent …`), Hinweise und
 Der Verlauf fürs Modell filtert auf `agent_id` und bleibt davon unberührt. Die Nutzernachricht wird sofort gespeichert
 und erst mit der Antwort dem Agenten zugeordnet; scheitert der Lauf, wird sie wieder entfernt.
 
-**Idempotenz.** Dieselbe `clientId` liefert 10 Minuten lang das gespeicherte Ergebnis. Läuft die erste Anfrage noch,
+**Idempotenz.** Dieselbe `clientId` liefert immer das gespeicherte Ergebnis (eindeutiger Index pro Unterhaltung, Migration 015). Läuft die erste Anfrage noch,
 antwortet der Server mit 409 `in_progress`. Laufende Anfragen merkt sich der Serverprozess im Speicher (auch während
 der Spracherkennung, bevor etwas gespeichert ist). Eine Nachricht, die ein beendeter Prozess unbeantwortet hinterlassen
 hat, wird bei der Wiederholung neu verarbeitet.

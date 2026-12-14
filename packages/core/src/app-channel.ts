@@ -20,8 +20,6 @@ import { hashPassword, sha256, verifyPassword } from "./secrets.ts";
 
 export const APP_CHANNEL = "app";
 export const APP_SESSION_DAYS = 90;
-/** So lange liefert dieselbe `clientId` das gespeicherte Ergebnis statt eines zweiten Laufs. */
-export const CLIENT_ID_WINDOW_MINUTES = 10;
 
 // ---- Anmeldung und Sitzungen -----------------------------------------------------------------------
 
@@ -253,26 +251,31 @@ const inFlight = new Set<string>();
 const PROCESS_STARTED = Date.now() - process.uptime() * 1000;
 
 /**
- * Führt `run` höchstens einmal je `clientId` aus: Eine Wiederholung innerhalb von 10 Minuten bekommt das gespeicherte
- * Ergebnis, während des Laufs einen `RequestInProgressError`. Grundlage ist die sofort gespeicherte Nutzernachricht
+ * Führt `run` höchstens einmal je `clientId` aus: Eine Wiederholung bekommt das gespeicherte Ergebnis (ohne zeitliche
+ * Grenze – die App kann „Erneut senden“ auch viel später antippen), während des Laufs einen `RequestInProgressError`. Grundlage ist die sofort gespeicherte Nutzernachricht
  * (`messages.client_id`) mit ihren Antworten (`messages.reply_to`).
  */
-export async function withClientId(sql: Sql, userId: string, clientId: string, run: () => Promise<AppSendResult>): Promise<AppSendResult> {
+export async function withClientId(
+  sql: Sql,
+  userId: string,
+  clientId: string,
+  run: () => Promise<AppSendResult>,
+  opts: { uploadDir?: string } = {},
+): Promise<AppSendResult> {
   const key = `${userId}:${clientId}`;
   if (inFlight.has(key)) throw new RequestInProgressError();
   inFlight.add(key);
   try {
-    return (await storedResult(sql, userId, clientId)) ?? (await run());
+    return (await storedResult(sql, userId, clientId, opts.uploadDir)) ?? (await run());
   } finally {
     inFlight.delete(key);
   }
 }
 
-async function storedResult(sql: Sql, userId: string, clientId: string): Promise<AppSendResult | undefined> {
+async function storedResult(sql: Sql, userId: string, clientId: string, uploadDir?: string): Promise<AppSendResult | undefined> {
   const [sent] = await sql<{ id: string; createdAt: Date }[]>`
     select m.id, m.created_at from messages m
     where ${inAppConversation(sql, userId)} and m.client_id = ${clientId} and m.role = 'user'
-      and m.created_at > now() - ${`${CLIENT_ID_WINDOW_MINUTES} minutes`}::interval
     order by m.id desc limit 1`;
   if (!sent) return undefined;
   const replies = await sql<{ id: string }[]>`select id from messages where reply_to = ${sent.id} order by id`;
@@ -280,7 +283,8 @@ async function storedResult(sql: Sql, userId: string, clientId: string): Promise
     // Gespeichert, aber unbeantwortet: Entweder arbeitet ein anderer Prozess noch daran – oder der Server wurde
     // mittendrin beendet. Dann ist die Nachricht verwaist und wird neu verarbeitet.
     if (sent.createdAt.getTime() >= PROCESS_STARTED) throw new RequestInProgressError();
-    await sql`delete from messages where id = ${sent.id}`;
+    const [orphan] = await sql<{ audio: MessageAudio | null }[]>`delete from messages where id = ${sent.id} returning audio`;
+    if (uploadDir && orphan?.audio) await rm(appAudioFile(uploadDir, orphan.audio), { force: true });
     return undefined;
   }
   const messages = await appMessagesById(sql, [sent.id, ...replies.map((r) => r.id)]);

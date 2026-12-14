@@ -455,7 +455,7 @@ test("Bestätigung: Buttons an der Antwort, Klick führt aus, „nein“ als Tex
   assert.equal(status?.status, "denied");
 });
 
-test("clientId: gilt 10 Minuten; eine verwaiste Nachricht (Server mittendrin beendet) wird neu verarbeitet", { skip }, async () => {
+test("clientId: gilt ohne Zeitgrenze; eine verwaiste Nachricht (Server mittendrin beendet) wird neu verarbeitet", { skip }, async () => {
   const token = await tokenFor(email.ben);
   const [conversation] = await sql<{ id: string }[]>`select id from conversations where channel = 'app' and external_id = ${ids.ben}`;
   const orphan = (clientId: string, age: string) =>
@@ -479,12 +479,13 @@ test("clientId: gilt 10 Minuten; eine verwaiste Nachricht (Server mittendrin bee
   assert.equal((await send(token, "Läuft noch", busy)).json.code, "in_progress");
   await sql`delete from messages where id = ${fresh!.id}`;
 
-  // Nach Ablauf der 10 Minuten zählt dieselbe clientId als neue Nachricht
-  const expired = randomUUID();
-  const first = (await send(token, "Noch einmal", expired)).json;
-  await sql`update messages set created_at = created_at - interval '11 minutes' where id = ${first.userMessage.id}`;
-  const second = (await send(token, "Noch einmal", expired)).json;
-  assert.notEqual(second.userMessage.id, first.userMessage.id);
+  // Auch viel später („Erneut senden“ nach Tagen) liefert dieselbe clientId das gespeicherte Ergebnis – kein zweiter Lauf
+  const later = randomUUID();
+  const first = (await send(token, "Noch einmal", later)).json;
+  await sql`update messages set created_at = created_at - interval '3 days' where id = ${first.userMessage.id}`;
+  const second = (await send(token, "Noch einmal", later)).json;
+  assert.equal(second.userMessage.id, first.userMessage.id);
+  assert.deepEqual(second.replies.map((r: { id: string }) => r.id), first.replies.map((r: { id: string }) => r.id));
 });
 
 test("Erinnerung landet im Verlauf und wird per Abruf geholt", { skip }, async () => {

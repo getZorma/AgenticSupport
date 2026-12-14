@@ -183,7 +183,8 @@ export function silentWav(seconds = 1, sampleRate = 16_000): Uint8Array {
  * Quellenmarker weg, Listen und Überschriften als Sätze, Tabellen zeilenweise „Spalte: Wert“.
  */
 export function speechToPlainText(markdown: string): string {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  // Obergrenze: Mehr liest niemand vor, und die Regexe unten sollen nie auf riesigen Eingaben laufen
+  const lines = markdown.slice(0, MAX_SPEECH_SOURCE_CHARS).replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -228,7 +229,24 @@ export function speechToPlainText(markdown: string): string {
     .trim();
 }
 
+/** Längste Markdown-Quelle für die Sprachausgabe (≈ 15–20 Minuten Sprache). */
+const MAX_SPEECH_SOURCE_CHARS = 50_000;
+/** Inline-Markdown wird in Stücken dieser Länge entschärft – einige Regexe sind sonst quadratisch in der Zeilenlänge. */
+const INLINE_CHUNK_CHARS = 1500;
+
 function inline(text: string): string {
+  if (text.length <= INLINE_CHUNK_CHARS) return inlineChunk(text);
+  const parts: string[] = [];
+  for (let rest = text; rest; ) {
+    let cut = rest.length <= INLINE_CHUNK_CHARS ? rest.length : rest.lastIndexOf(" ", INLINE_CHUNK_CHARS);
+    if (cut < INLINE_CHUNK_CHARS / 2) cut = Math.min(rest.length, INLINE_CHUNK_CHARS);
+    parts.push(inlineChunk(rest.slice(0, cut)));
+    rest = rest.slice(cut);
+  }
+  return parts.join(" ").trim();
+}
+
+function inlineChunk(text: string): string {
   return (
     text
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // Bild → Alternativtext

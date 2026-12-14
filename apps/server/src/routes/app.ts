@@ -146,6 +146,11 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
   const { sql, env } = deps;
   const speech = deps.speech ?? settingsSpeech(deps.settings);
   const limiter = new RateLimiter();
+  /** Fehlversuche pro Konto über alle Adressen hinweg (gegen verteiltes Raten bzw. gefälschte X-Forwarded-For). */
+  const accountLimiter = new RateLimiter(20, 15 * 60_000);
+  /** Gleichzeitige Passwortprüfungen (scrypt belastet den Threadpool). */
+  let loginsInFlight = 0;
+  const MAX_PARALLEL_LOGINS = 8;
   const api = new Hono<Vars>();
 
   api.onError((err, c) => {
@@ -194,10 +199,20 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
       }),
     );
     const key = `app-login:${clientKey(c)}:${b.username}`;
+    const accountKey = `app-account:${b.username}`;
     limiter.check(key);
-    const user = await verifyAppLogin(sql, b.username, b.password);
+    accountLimiter.check(accountKey);
+    if (loginsInFlight >= MAX_PARALLEL_LOGINS) throw new AppError(429, "rate_limited", "Gerade melden sich sehr viele an – bitte gleich noch einmal versuchen.");
+    loginsInFlight++;
+    let user: Awaited<ReturnType<typeof verifyAppLogin>>;
+    try {
+      user = await verifyAppLogin(sql, b.username, b.password);
+    } finally {
+      loginsInFlight--;
+    }
     if (!user) {
       limiter.fail(key);
+      accountLimiter.fail(accountKey);
       throw new AppError(401, "invalid_credentials", "Benutzername oder Passwort falsch.");
     }
     limiter.reset(key);
@@ -254,7 +269,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
       c,
       z.object({ text: z.string().max(20_000, "Die Nachricht ist zu lang").refine((t) => t.trim().length > 0, "Die Nachricht ist leer"), clientId }),
     );
-    return c.json(await withClientId(sql, user.id, b.clientId, () => sendAppMessage(deps, user, { text: b.text, clientId: b.clientId })));
+    return c.json(await withClientId(sql, user.id, b.clientId, () => sendAppMessage(deps, user, { text: b.text, clientId: b.clientId }), { uploadDir: env.UPLOAD_DIR }));
   });
 
   // Antwort melden (anstößig oder falsch) – landet im Dashboard unter „Sprache & App“
@@ -332,7 +347,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
         await rm(file, { force: true });
         throw err;
       }
-    });
+    }, { uploadDir: env.UPLOAD_DIR });
     return c.json(result);
   });
 

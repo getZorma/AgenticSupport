@@ -2,12 +2,13 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
+import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { BrandMark, Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
 import { OverviewPage } from "./pages/Overview.tsx";
 import { LlmPage } from "./pages/Llm.tsx";
+import { SpeechPage } from "./pages/Speech.tsx";
 import { ChannelsPage } from "./pages/Channels.tsx";
 import { AgentsPage } from "./pages/Agents.tsx";
 import { KnowledgePage } from "./pages/Knowledge.tsx";
@@ -69,6 +70,7 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
       { to: "/kanaele", label: "Kanäle", icon: MessagesSquare },
       { to: "/nutzer", label: "Nutzer & Gruppen", icon: Users },
       { to: "/ki", label: "KI-Modelle", icon: Cpu },
+      { to: "/sprache", label: "Sprache & App", icon: Mic },
     ],
   },
   {
@@ -153,6 +155,7 @@ function Shell({ user }: { user: string }) {
             <Route path="/kanaele" element={<ChannelsPage />} />
             <Route path="/nutzer" element={<UsersPage />} />
             <Route path="/ki" element={<LlmPage />} />
+            <Route path="/sprache" element={<SpeechPage />} />
             <Route path="/einstellungen" element={<SettingsPage />} />
             <Route path="/protokoll" element={<RunsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

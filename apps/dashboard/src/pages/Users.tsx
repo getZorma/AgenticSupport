@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Table, Tabs } from "@heroui/react";
-import { KeyRound, Pencil, Plus, Trash2, Unlink, UserPlus } from "lucide-react";
-import { api, CHANNEL_LABELS, type AuthState, type Group, type GroupMember, type User } from "../api.ts";
+import { KeyRound, LogOut, Pencil, Plus, Smartphone, Trash2, Unlink, UserPlus } from "lucide-react";
+import { api, CHANNEL_LABELS, type AppSession, type AuthState, type Group, type GroupMember, type User } from "../api.ts";
 import {
   ConfirmButton,
   CopyButton,
@@ -17,6 +17,7 @@ import {
   SLUG_RE,
   SwitchField,
   formatDate,
+  formatRelative,
   slugify,
   tryToast,
   withToast,
@@ -30,7 +31,7 @@ export function UsersPage() {
     <>
       <PageHeader
         title="Nutzer & Gruppen"
-        description="Wer mit den Agenten schreiben darf. Nutzer verknüpfen ihren Teams-, Discord- oder Telegram-Account einmalig über einen Code. Gruppen steuern, wer welches Wissen sieht."
+        description="Wer mit den Agenten schreiben darf. Nutzer verknüpfen ihren Teams-, Discord- oder Telegram-Account einmalig über einen Code. Für die Mobile App bekommen sie hier ein Passwort und melden sich mit ihrer E-Mail-Adresse an. Gruppen steuern, wer welches Wissen sieht."
       />
       <Tabs>
         <Tabs.ListContainer>
@@ -253,6 +254,13 @@ function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: 
   const [busy, setBusy] = useState(false);
   const emailError = email && !/^\S+@\S+\.\S+$/.test(email) ? "Ungültige E-Mail-Adresse" : admin && !email ? "Admins brauchen eine E-Mail zum Anmelden" : undefined;
   const pwError = password && password.length < 10 ? "Mindestens 10 Zeichen" : admin && !user.hasPassword && !password && !m365Login ? "Für die Anmeldung im Dashboard ein Passwort vergeben" : undefined;
+  const pwHint = user.hasPassword
+    ? "Leer lassen, um das bisherige Passwort zu behalten."
+    : admin && m365Login
+      ? "Optional – die Anmeldung mit Microsoft funktioniert auch ohne Passwort. Für die App wird es trotzdem gebraucht."
+      : admin
+        ? "Mindestens 10 Zeichen."
+        : "Mindestens 10 Zeichen. Damit meldet sich die Person in der App an. Ins Dashboard kommen nur Admins.";
 
   const save = async () => {
     setBusy(true);
@@ -296,23 +304,16 @@ function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: 
       <Field label="Name" value={displayName} onChange={setDisplayName} isRequired />
       <Field label="E-Mail" type="email" value={email} onChange={setEmail} error={emailError} />
       <SwitchField label="Admin" description="Darf sich im Dashboard anmelden und alles verwalten." isSelected={admin} onChange={setAdmin} isDisabled={isMe} />
-      {admin && (
-        <Field
-          label={user.hasPassword ? "Neues Passwort (optional)" : "Passwort fürs Dashboard"}
-          type="password"
-          value={password}
-          onChange={setPassword}
-          error={pwError}
-          autoComplete="new-password"
-          description={
-            user.hasPassword
-              ? "Leer lassen, um das bisherige Passwort zu behalten."
-              : m365Login
-                ? "Optional – die Anmeldung mit Microsoft funktioniert auch ohne Passwort."
-                : undefined
-          }
-        />
-      )}
+      <Field
+        label={user.hasPassword ? "Neues Passwort für App und Dashboard (optional)" : "Passwort für App und Dashboard"}
+        type="password"
+        value={password}
+        onChange={setPassword}
+        error={pwError}
+        autoComplete="new-password"
+        description={pwHint}
+      />
+      {!email.trim() && (password || user.hasPassword) && !admin && <p className="-mt-2 text-xs text-warning">Ohne E-Mail-Adresse kann sich die Person nicht in der App anmelden – sie ist der Benutzername.</p>}
       {admin && user.m365Linked && (
         <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm">
           <span>Microsoft-Konto verknüpft</span>
@@ -329,6 +330,7 @@ function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: 
           </ConfirmButton>
         </div>
       )}
+      <AppSessions user={user} />
       <div>
         <div className="mb-2 text-sm font-medium">Verknüpfte Chats</div>
         {user.identities.length === 0 ? (
@@ -356,6 +358,55 @@ function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: 
     </Dialog>
   );
 }
+
+/** Geräte, auf denen die Person in der App angemeldet ist. */
+function AppSessions({ user }: { user: User }) {
+  const qc = useQueryClient();
+  const key = ["users", user.id, "app-sessions"];
+  const sessions = useQuery({ queryKey: key, queryFn: () => api.get<AppSession[]>(`/users/${user.id}/app-sessions`) });
+  const logout = async (s: AppSession) => {
+    if (await tryToast(() => api.del(`/users/${user.id}/app-sessions/${s.id}`), "Gerät abgemeldet")) await qc.invalidateQueries({ queryKey: key });
+  };
+
+  return (
+    <div>
+      <div className="mb-2 text-sm font-medium">Angemeldete Geräte (App)</div>
+      {sessions.isPending ? (
+        <Loading />
+      ) : sessions.isError ? (
+        <ErrorBox error={sessions.error} />
+      ) : sessions.data.length === 0 ? (
+        <p className="text-sm text-muted">{user.hasPassword ? "Auf keinem Gerät angemeldet." : "Ohne Passwort kann sich die Person nicht in der App anmelden."}</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {sessions.data.map((s) => (
+            <li key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm">
+              <span className="flex min-w-0 items-start gap-2">
+                <Smartphone className="mt-0.5 size-4 shrink-0 text-muted" strokeWidth={1.5} aria-hidden />
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{s.deviceName || "Unbekanntes Gerät"}</span>
+                  <span className="block text-xs text-muted">
+                    {PLATFORM_LABELS[s.platform] ?? s.platform} · angemeldet {formatDate(s.createdAt)} · zuletzt aktiv {formatRelative(s.lastSeenAt)}
+                  </span>
+                </span>
+              </span>
+              <ConfirmButton
+                title="Gerät abmelden?"
+                body={`„${s.deviceName || "Dieses Gerät"}“ wird abgemeldet. ${user.displayName} muss sich in der App neu anmelden.`}
+                confirmLabel="Abmelden"
+                onConfirm={() => logout(s)}
+              >
+                <LogOut className="size-4" /> Abmelden
+              </ConfirmButton>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const PLATFORM_LABELS: Record<string, string> = { ios: "iOS", android: "Android", web: "Web" };
 
 // ---- Gruppen ------------------------------------------------------------------------------
 

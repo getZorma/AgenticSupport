@@ -3,7 +3,8 @@ import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope 
 import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
 import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
 import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
-import { answerByText } from "./confirmation-flow.ts";
+import { answerByText, linkConfirmations, type MessageLog } from "./confirmation-flow.ts";
+import type { Sql } from "./db.ts";
 import { parseDecisionText } from "./confirmations.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
@@ -66,10 +67,69 @@ const reply = (text: string, agent?: Agent): OutboundReply => ({
 
 const firstName = (name: string) => name.split(/\s+/)[0] ?? name;
 
-const CHANNEL_NAMES = { teams: "Teams", discord: "Discord", telegram: "Telegram", web: "das Web" } as const;
+const CHANNEL_NAMES = { teams: "Teams", discord: "Discord", telegram: "Telegram", web: "das Web", app: "die App" } as const;
+
+/** Audioaufnahme zu einer Nutzernachricht, wie sie in `messages.audio` steht. Die Datei liegt unter `<UPLOAD_DIR>/app-audio/<id>.<Endung>`. */
+export type MessageAudio = { id: string; kind: "voice" | "recording"; durationMs: number; transcript: string; mimeType: string; bytes: number; note?: string };
+
+/**
+ * Vollständiger Verlauf für Kanäle, die ihre Unterhaltung selbst anzeigen (App): Die Nutzernachricht wird sofort gespeichert,
+ * und auch Antworten ohne Agentenlauf (Befehle, Hinweise, Fehlertexte) landen in `messages` – mit `agent_id = null`,
+ * damit sie nicht in den Verlauf fürs Modell geraten (der filtert auf `agent_id`).
+ */
+export type RecordOptions = {
+  /** Angemeldete Person; der Aufrufer hat sie bereits geprüft. */
+  userId: string;
+  /** Idempotenz-Schlüssel der App, steht an der Nutzernachricht. */
+  clientId?: string;
+  audio?: MessageAudio;
+  /** Text für die Anzeige, falls er von `msg.text` abweicht (z. B. Notiz statt des aufbereiteten Transkripts). */
+  displayText?: string;
+};
+
+export type InboundResult = {
+  reply: OutboundReply;
+  /** Nur mit `record`: die gespeicherten Zeilen in `messages`. */
+  userMessageId?: string;
+  replyMessageIds: string[];
+};
 
 /** Zentrale Verarbeitung einer eingehenden Nachricht aus einem beliebigen Kanal. */
 export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Promise<OutboundReply> {
+  return route(deps, msg);
+}
+
+/** Wie `handleInbound`, liefert aber zusätzlich, was gespeichert wurde. Mit `record` wird der Verlauf vollständig geführt. */
+export async function processInbound(deps: RuntimeDeps, msg: InboundMessage, opts: { record?: RecordOptions } = {}): Promise<InboundResult> {
+  const { record } = opts;
+  if (!record) return { reply: await route(deps, msg), replyMessageIds: [] };
+  const { sql } = deps;
+  const conversationId = await upsertConversation(deps, msg);
+  const [row] = await sql<{ id: string }[]>`
+    insert into messages (conversation_id, user_id, role, content, client_id, audio, display_text)
+    values (${conversationId}, ${record.userId}, 'user', ${msg.text.trim()}, ${record.clientId ?? null},
+            ${record.audio ? sql.json(record.audio) : null}, ${record.displayText ?? null})
+    returning id`;
+  const log: MessageLog = { userMessageId: row!.id, replyIds: [] };
+  try {
+    const reply = await route(deps, msg, log);
+    if (log.replyIds.length === 0) {
+      // Antwort ohne Agentenlauf: nur für die Anzeige, nicht für das Modell
+      const [stored] = await sql<{ id: string }[]>`
+        insert into messages (conversation_id, user_id, role, content, reply_to)
+        values (${conversationId}, ${record.userId}, 'assistant', ${reply.text}, ${row!.id})
+        returning id`;
+      log.replyIds.push(stored!.id);
+    }
+    return { reply, userMessageId: row!.id, replyMessageIds: log.replyIds };
+  } catch (err) {
+    // Ohne Antwort gilt die Nachricht als nicht angekommen – die App kann sie mit derselben clientId erneut schicken
+    if (log.replyIds.length === 0) await sql`delete from messages where id = ${row!.id}`.catch(() => {});
+    throw err;
+  }
+}
+
+async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): Promise<OutboundReply> {
   const { sql } = deps;
   const settings = deps.settings.get();
   const command = parseCommand(msg.text);
@@ -82,6 +142,8 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
         ? msg.text.trim()
         : undefined;
   if (linkCode !== undefined) {
+    // In der App steht die Person durch die Anmeldung fest – ein Code darf sie nicht umhängen
+    if (msg.channel === "app") return reply("In der App bist du schon angemeldet, einen Zugangscode brauchst du hier nicht.");
     if (msg.conversationType !== "direct") return reply("Lass uns das lieber privat machen – schick mir den Code bitte als Direktnachricht.");
     const user = await redeemLinkCode(sql, {
       code: linkCode,
@@ -107,7 +169,7 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
   // „ja“/„nein“ auf eine offene Bestätigung (Kanäle ohne Buttons, oder wenn jemand lieber tippt)
   const decision = command.kind === "message" && !command.slug ? parseDecisionText(command.text) : undefined;
   if (decision) {
-    const answered = await answerByText(deps, msg, user, decision);
+    const answered = await answerByText(deps, msg, user, decision, log);
     if (answered) return answered;
   }
 
@@ -155,14 +217,28 @@ export async function handleInbound(deps: RuntimeDeps, msg: InboundMessage): Pro
       email: { userId: user.id, conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId, ...(msg.conversationType === "group" ? { group: true } : {}) },
     });
-    await sql.begin(async (tx) => {
-      await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
-      await tx`insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace) values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null})`;
+    const replyId = await sql.begin(async (tx) => {
+      if (log?.userMessageId) {
+        // Schon gespeicherte Nachricht (App) dem Agenten zuordnen – erst damit zählt sie zum Verlauf fürs Modell
+        await tx`
+          update messages set agent_id = ${agent.id}, content = ${text}, display_text = coalesce(display_text, nullif(content, ${text}))
+          where id = ${log.userMessageId}`;
+      } else {
+        await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
+      }
+      const [stored] = await tx<{ id: string }[]>`
+        insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+        values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
+                ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+        returning id`;
+      await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
       await tx`
         insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms)
         values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
                 ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
+      return stored!.id;
     });
+    log?.replyIds.push(replyId);
     return {
       text: out.text,
       messages: out.messages,
@@ -190,7 +266,7 @@ const agentLine = (a: Agent, bySlug = false) =>
 async function listAgents(deps: RuntimeDeps, user: User, msg: InboundMessage): Promise<OutboundReply> {
   const agents = await listUsableAgents(deps.sql, user.id);
   if (agents.length === 0) return reply("Gerade ist leider niemand für dich freigeschaltet. Sprich am besten deine Administration an.");
-  const current = await resolveAgent(deps, user, undefined, (await findBinding(deps, msg))?.agentId);
+  const current = await currentAgent(deps, user, msg);
   return reply(
     (current ? `Gerade schreibst du mit ${current.name}.\n\n` : "") +
       `Diese Assistenten sind für dich da:\n${agents.map((a) => agentLine(a)).join("\n")}\n\n` +
@@ -263,6 +339,10 @@ async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string 
   }
   return undefined;
 }
+
+/** Der Agent, der in diesem Chat ohne ausdrückliche Auswahl antwortet. */
+export const currentAgent = async (deps: RuntimeDeps, user: User, msg: Pick<InboundMessage, "channel" | "conversationId">): Promise<Agent | undefined> =>
+  resolveAgent(deps, user, undefined, (await findBinding(deps, msg))?.agentId);
 
 async function upsertConversation(deps: RuntimeDeps, msg: InboundMessage): Promise<string> {
   const [row] = await deps.sql<{ id: string }[]>`

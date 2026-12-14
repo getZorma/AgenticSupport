@@ -9,7 +9,7 @@ import { RunsTable } from "./Runs.tsx";
 const STEPS = [
   { key: "llm", title: "KI verbinden", text: "Den KI-Endpunkt eures Unternehmens eintragen und testen", to: "/ki" },
   { key: "knowledge", title: "Wissen hinzufügen", text: "Dokumente hochladen oder Wiki.js anbinden", to: "/wissen" },
-  { key: "channels", title: "Kanal verbinden", text: "Teams, Discord oder Telegram einrichten", to: "/kanaele" },
+  { key: "channels", title: "Kanal verbinden", text: "Teams, Discord, Telegram oder die Mobile App einrichten", to: "/kanaele" },
   { key: "users", title: "Nutzer einladen", text: "Nutzer anlegen und Verknüpfungs-Codes verteilen", to: "/nutzer" },
 ] as const;
 

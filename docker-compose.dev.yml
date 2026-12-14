@@ -2,6 +2,7 @@
 #   ./scripts/setup.sh                      # einmalig: .env erzeugen, Image bauen, Stack starten
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter „KI-Modelle“ eintragen: URL http://fake-llm:11500/v1, Modelle fake-chat / fake-embed
+# Unter „Sprache & App“ (ohne eigenen Endpunkt): Modelle fake-stt / fake-tts – liefern einen festen Text bzw. 1 s Stille
 # Mails der Agenten landen in Mailpit: http://localhost:8025 (Postfix liefert dorthin aus, nichts verlässt den Rechner)
 # Unter „Tools (MCP)“ lässt sich der Demo-Server http://fake-mcp:11600/mcp anbinden (Header: Authorization = Bearer dev-token)
 x-build: &build

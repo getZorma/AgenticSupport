@@ -7,6 +7,7 @@
 - **Docker muss nicht vorinstalliert sein.** Fehlt Docker oder das Compose-Plugin, installiert `setup.sh` beides über das offizielle Skript von get.docker.com und startet den Dienst. Ohne Internet muss Docker vorher manuell installiert werden.
 - Ein OpenAI-kompatibler KI-Endpunkt des Kunden mit einem **Chat-Modell** und einem **Embedding-Modell** (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI).
 - Für Teams zusätzlich: ein öffentlich erreichbarer HTTPS-Endpunkt (Reverse Proxy).
+- Für die Mobile App: das Dashboard unter einer HTTPS-Adresse, die die Handys erreichen (Internet oder VPN), siehe „Mobile App“. Für Sprachfunktionen ein Endpunkt mit Spracherkennung und/oder Sprachausgabe (siehe „Sprache“).
 
 ## 2. Installation
 
@@ -53,7 +54,7 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 | Pfad | Inhalt |
 |---|---|
 | `./data/postgres` | Datenbank inkl. Vektoren und Einstellungen |
-| `./data/uploads` | hochgeladene Originaldateien |
+| `./data/uploads` | hochgeladene Originaldateien; `app-audio/` Aufnahmen der Mobile App, `app-tts/` Zwischenspeicher der Sprachausgabe |
 | `./data/mail` | Warteschlange des Mail-Dienstes (noch nicht zugestellte E-Mails) |
 
 **Backup:** `./setup.sh backup` erstellt unter `./backups/<zeitstempel>/` einen Datenbank-Dump, ein Archiv der Uploads und eine Kopie der `.env`. Die Mail-Warteschlange wird nicht gesichert, sie enthält nur Mails, die gerade unterwegs sind. Ohne den `SECRET_KEY` aus der `.env` lassen sich gespeicherte Tokens nicht mehr entschlüsseln. Sie müssten dann im Dashboard neu eingetragen werden. Für regelmäßige Backups z. B. per Cron: `0 3 * * * cd /opt/zorma && ./setup.sh backup`. Alte Backups löscht das Skript nicht.
@@ -93,7 +94,8 @@ Außerdem im Dashboard:
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
-- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Dashboard-Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
+- **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
+- **Sprache & App:** Mobile App freischalten sowie Spracherkennung und Sprachausgabe einrichten (siehe „Mobile App“ und „Sprache“).
 
 ### Microsoft 365 (Teams und Anmeldung)
 
@@ -264,6 +266,55 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
 - Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
 
+### Mobile App
+
+Die App für iOS und Android ist ein Kanal wie Telegram: Nutzer chatten mit den Agenten, schicken Sprachnachrichten, diktieren und nehmen längere Besprechungen auf. Agenten, Wissen und Rechte sind dieselben wie in den anderen Kanälen. In der App gibt es nichts einzurichten, alles Fachliche steht im Dashboard.
+
+**Einrichten**
+1. Unter *Sprache & App* den Schalter **Mobile App erlauben** einschalten. Ausgeschaltet weist der Server alle Anmeldungen und laufenden Sitzungen der App ab.
+2. Unter *Nutzer & Gruppen* bei jeder Person, die die App nutzen soll, **E-Mail-Adresse und Passwort** eintragen (*Bearbeiten › Passwort für App und Dashboard*, mindestens 10 Zeichen). Das Passwort gilt für alle Rollen. Ins Dashboard kommen weiterhin nur Admins; normale Nutzer brauchen das Passwort nur für die App.
+3. Die Nutzer erhalten Server-Adresse, E-Mail und Passwort und melden sich in der App an:
+
+| Feld in der App | Eintrag |
+|---|---|
+| Server-Adresse | öffentliche Adresse des Dashboards, z. B. `https://agenthelper.firma.de` (die Seite *Sprache & App* zeigt sie zum Kopieren) |
+| Benutzername | E-Mail-Adresse des Nutzers (Groß-/Kleinschreibung egal) |
+| Passwort | das unter *Nutzer & Gruppen* vergebene Passwort |
+
+Beim ersten Anmelden verknüpft sich die App automatisch mit dem Nutzer; ein Verknüpfungs-Code ist nicht nötig. Die Sitzung hält 90 Tage und verlängert sich bei Nutzung.
+
+**Geräte verwalten:** Unter *Nutzer & Gruppen › Bearbeiten* stehen die angemeldeten Geräte einer Person (Gerätename, Plattform, zuletzt aktiv). *Abmelden* beendet die Sitzung sofort, z. B. bei einem verlorenen Handy. Die Anmeldung ist wie beim Dashboard gegen häufiges Raten gesichert.
+
+**Erreichbarkeit:** Die App spricht direkt mit dem Server (`/api/app/v1`), nicht über Teams, Telegram oder Discord. Die Server-Adresse muss vom Handy aus erreichbar sein, entweder aus dem **Internet** oder über ein **VPN** (dann reicht ein interner Name). Im Firmen-WLAN allein funktioniert die App unterwegs nicht.
+- **HTTPS ist dringend empfohlen.** Ohne HTTPS laufen Passwort, Chat und Audio unverschlüsselt durchs Netz, und iOS bzw. Android blockieren unverschlüsselte Verbindungen teilweise.
+- Dafür einen **Reverse Proxy** (nginx, Caddy, Traefik …) mit Zertifikat vor das Dashboard setzen und den Server nur lokal lauschen lassen (`ZORMA_HTTP_BIND=127.0.0.1:8080`, siehe §2). Der Proxy leitet die ganze Adresse an Port 8080 weiter. Das Dashboard und die App-Schnittstelle liegen unter derselben Adresse.
+- Der Proxy muss **lange Anfragen** zulassen: Eine Antwort des Agenten kann bis zu drei Minuten dauern, ein Audio-Upload ist bis zu 25 MB groß. Bei nginx z. B. `proxy_read_timeout 300s;` und `client_max_body_size 30m;`.
+- Wer das Dashboard nur intern anbieten will, kann den Pfad `/api/app/` getrennt veröffentlichen. Das Dashboard und alle Admin-Pfade (`/api/v1/`) sollten dann nicht aus dem Internet erreichbar sein.
+
+**Datenschutz**
+- Aufnahmen und Sprachnachrichten werden auf dem Server unter `./data/uploads/app-audio` gespeichert, damit sie in der App wieder abspielbar sind. Das gesprochene Vorlesen (Sprachausgabe) wird in `./data/uploads/app-tts` zwischengespeichert. Beides gehört zum Backup (`./setup.sh backup`) und ist nur für den jeweiligen Nutzer abrufbar.
+- Für die Umwandlung in Text geht das Audio an den **eingetragenen Sprach-Endpunkt** (der KI-Endpunkt aus *KI-Modelle* oder ein eigener unter *Sprache & App*). Zum Vorlesen geht der Antworttext dorthin. Bei einem externen Anbieter (z. B. OpenAI) verlassen Audio und Texte also das Firmennetz. Wer das nicht möchte, nutzt einen eigenen Dienst im Haus (siehe „Sprache“).
+- Der Chatverlauf der App liegt wie bei den anderen Kanälen in der Datenbank und erscheint im *Protokoll*.
+- Die Schnittstelle der App ist in [app-api.md](app-api.md) beschrieben.
+
+### Sprache
+
+Unter *Sprache & App* wird festgelegt, wie der Server Audio verarbeitet. Beides ist optional und unabhängig: Ohne Modell steht die jeweilige Funktion in der App nicht zur Verfügung.
+
+| Einstellung | Bedeutung |
+|---|---|
+| **Spracherkennung (Modell, Sprache)** | Wandelt Sprachnachrichten, Diktat und Aufnahmen in Text um (`/v1/audio/transcriptions`). Modell leer = aus. Sprache als Code (`de`), leer = automatisch erkennen. |
+| **Sprachausgabe (Modell, Stimme, Tempo)** | Liest Antworten vor (`/v1/audio/speech`). Modell leer = aus. Tempo 0,5 bis 2. Ergebnisse werden zwischengespeichert. |
+| **Maximale Länge einer Aufnahme** | Standard 60 Minuten. Zusätzlich gilt das Größenlimit des Sprachdienstes (OpenAI: 25 MB je Datei). |
+| **Eigener Endpunkt** | Optional. Leer = der KI-Endpunkt aus *KI-Modelle* (Adresse und API-Key). Mit eigener Adresse, API-Key und den erweiterten Verbindungsoptionen (interne IP, SSL-Fehler ignorieren, siehe „Interne Adressen“) nutzen beide Funktionen stattdessen diesen Dienst. |
+
+Der Endpunkt muss **OpenAI-kompatibel** sein. Beispiele:
+- **OpenAI:** Spracherkennung `whisper-1`, `gpt-4o-transcribe` oder `gpt-4o-mini-transcribe`; Sprachausgabe `tts-1`, `tts-1-hd` oder `gpt-4o-mini-tts`; Stimme z. B. `alloy`, `nova`, `onyx`. Der Endpunkt ist `https://api.openai.com/v1` mit einem API-Key.
+- **Im eigenen Haus:** z. B. [Speaches](https://github.com/speaches-ai/speaches) (Spracherkennung mit Whisper, auch Sprachausgabe) oder [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) (Sprachausgabe, Modell `kokoro`, Stimmen wie `af_heart`). Beide laufen als Docker-Container und bieten die OpenAI-Routen unter `/v1`. Modell- und Stimmnamen sind die des jeweiligen Dienstes. Ein Dienst im selben Docker-Netz ist über seinen Containernamen erreichbar, z. B. `http://speaches:8000/v1`.
+- Ein reiner **LLM-Endpunkt** (z. B. vLLM oder Ollama) bietet diese Routen meist nicht. Dann hier einen eigenen Sprach-Endpunkt eintragen.
+
+*Verbindung testen* schickt einen kurzen Beispielton an die Spracherkennung und lässt die Sprachausgabe einen Satz sprechen. Der Test nutzt die Werte aus dem Formular, auch ungespeicherte, und speichert nichts. Schlägt ein Teil fehl, zeigt der Test die Fehlermeldung des Endpunkts, z. B. bei falschem Modellnamen oder fehlenden Routen.
+
 ### Gesprächsstil: wie mit einem Menschen schreiben
 
 Agenten antworten im Chat-Stil eines hilfsbereiten Kollegen: kurz, ohne Überschriften und Floskeln, mit Rückfragen bei Unklarheiten. Längere Antworten kommen als **mehrere Nachrichten** (höchstens drei). Dazwischen erscheint „schreibt…“ mit einer zur Länge passenden Pause, abschaltbar unter *Einstellungen › Chat*. Quellen stehen **im Satz** als Link, z. B. „… Port 51820 ([VPN-Zugang](…))“, statt als Liste am Ende.
@@ -307,7 +358,7 @@ Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *P
 
 ## 5. Kanäle einrichten
 
-Alle drei Kanäle laufen im Dienst `gateway`. Aktiviert und konfiguriert werden sie im Dashboard unter **Kanäle**. Dort stehen die folgenden Schritte auch als Kurzanleitung.
+Die Chat-Kanäle Telegram, Discord und Teams laufen im Dienst `gateway`. Aktiviert und konfiguriert werden sie im Dashboard unter **Kanäle**. Dort stehen die folgenden Schritte auch als Kurzanleitung. Die Mobile App ist ein vierter Kanal, wird aber unter *Sprache & App* eingerichtet und läuft im normalen Server (siehe „Mobile App“ in §3).
 
 ### Telegram
 1. Bei [@BotFather](https://t.me/BotFather) mit `/newbot` einen Bot anlegen und den Token im Dashboard eintragen.

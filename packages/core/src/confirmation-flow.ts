@@ -10,6 +10,7 @@ import {
   type StoredConfirmation,
 } from "./confirmations.ts";
 import { splitIntoBubbles } from "./humanize.ts";
+import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { findUserByChannel } from "./identity.ts";
 import type { ChatMessage } from "./llm.ts";
@@ -27,6 +28,21 @@ const textReply = (text: string, agent?: Agent): OutboundReply => ({
   ...(agent ? { agent: { slug: agent.slug, name: agent.name } } : {}),
 });
 
+/**
+ * Was eine Verarbeitung in `messages` gespeichert hat. Kanäle, die ihren Verlauf selbst anzeigen (App), geben ein leeres
+ * Protokoll mit und bekommen so die IDs der gespeicherten Zeilen zurück.
+ */
+export type MessageLog = {
+  /** Schon gespeicherte Nutzernachricht, auf die geantwortet wird (`messages.reply_to`). */
+  userMessageId?: string;
+  replyIds: string[];
+};
+
+/** Verknüpft Bestätigungsanfragen mit der Antwort, unter der sie stehen. */
+export async function linkConfirmations(sql: Sql, messageId: string, confirmations: { id: string }[]): Promise<void> {
+  if (confirmations.length > 0) await sql`update tool_confirmations set message_id = ${messageId} where id in ${sql(confirmations.map((c) => c.id))}`;
+}
+
 const ALREADY: Record<Exclude<ConfirmationStatus, "pending">, [string, "approved" | "denied" | "expired"]> = {
   approved: ["Das wurde schon bestätigt.", "approved"],
   executed: ["Das wurde schon bestätigt.", "approved"],
@@ -37,7 +53,7 @@ const ALREADY: Record<Exclude<ConfirmationStatus, "pending">, [string, "approved
 
 const alreadyDecided = (status: Exclude<ConfirmationStatus, "pending">): ConfirmationOutcome => ({ notice: ALREADY[status][0], settled: ALREADY[status][1] });
 
-export async function decideConfirmation(deps: RuntimeDeps, answer: ConfirmationAnswer): Promise<ConfirmationOutcome> {
+export async function decideConfirmation(deps: RuntimeDeps, answer: ConfirmationAnswer, log?: MessageLog): Promise<ConfirmationOutcome> {
   const { sql } = deps;
   const store = deps.confirmations ?? sqlConfirmationStore(sql);
   const user = await findUserByChannel(sql, answer.channel, answer.channelUserId);
@@ -59,10 +75,10 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
   try {
     agent = await getAgentById(sql, c.agentId);
     if (answer.decision === "deny") {
-      const reply = await persistDecision(deps, c, DENIED_TEXT, toolCallTrace(c.functionName, c.arguments, DENIED_RESULT), agent);
+      const reply = await persistDecision(deps, c, DENIED_TEXT, toolCallTrace(c.functionName, c.arguments, DENIED_RESULT), agent, undefined, log);
       return { notice: "Abgebrochen.", settled: "denied", reply };
     }
-    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent) };
+    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, log) };
   } catch (err) {
     console.error("[confirmation]", err);
     await store.finish(c.id, "failed", err instanceof Error ? err.message : String(err)).catch(() => {});
@@ -72,7 +88,7 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
 }
 
 /** Führt den bestätigten Aufruf aus und lässt das Modell das Ergebnis berichten. */
-async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredConfirmation, user: User, agent: Agent | undefined): Promise<OutboundReply> {
+async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredConfirmation, user: User, agent: Agent | undefined, log?: MessageLog): Promise<OutboundReply> {
   const { sql } = deps;
   if (!agent || !agent.enabled || !(await canUseAgent(sql, user.id, agent.id))) {
     await store.finish(c.id, "failed", "Agent nicht mehr verfügbar");
@@ -115,17 +131,24 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
     // Das Tool lief, aber das Modell hat nicht geantwortet: das echte Ergebnis trotzdem zeigen und merken
     const r = executed!;
     const text = `${r.ok ? "✅ Ausgeführt." : "⚠️ Das Tool meldet einen Fehler."}\n\n${r.text.length > 1500 ? `${r.text.slice(0, 1500)}\n[gekürzt]` : r.text}`;
-    return persistDecision(deps, c, text, toolCallTrace(c.functionName, c.arguments, r.text), agent, { error: llmError, ms: Date.now() - started });
+    return persistDecision(deps, c, text, toolCallTrace(c.functionName, c.arguments, r.text), agent, { error: llmError, ms: Date.now() - started }, log);
   }
 
-  await sql.begin(async (tx) => {
-    await tx`insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace) values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null})`;
+  const messageId = await sql.begin(async (tx) => {
+    const [stored] = await tx<{ id: string }[]>`
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+      values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
+              ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+      returning id`;
+    await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
     await tx`
       insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms)
       values (${c.conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
               ${c.spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
     await tx`update conversations set last_message_at = now() where id = ${c.conversationId}`;
+    return stored!.id;
   });
+  log?.replyIds.push(messageId);
   return {
     text: out.text,
     messages: out.messages,
@@ -143,10 +166,14 @@ async function persistDecision(
   trace: ChatMessage[],
   agent: Agent | undefined,
   run?: { error: string | undefined; ms: number },
+  log?: MessageLog,
 ): Promise<OutboundReply> {
   const { sql } = deps;
-  await sql.begin(async (tx) => {
-    await tx`insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace) values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)})`;
+  const messageId = await sql.begin(async (tx) => {
+    const [stored] = await tx<{ id: string }[]>`
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, reply_to)
+      values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)}, ${log?.userMessageId ?? null})
+      returning id`;
     if (run) {
       await tx`
         insert into runs (conversation_id, agent_id, user_id, model, allowed_space_ids, tools, duration_ms, error)
@@ -154,7 +181,9 @@ async function persistDecision(
                 ${tx.json([{ name: c.toolName, server: c.serverSlug, ok: true, ms: 0 }])}, ${run.ms}, ${run.error ?? null})`;
     }
     await tx`update conversations set last_message_at = now() where id = ${c.conversationId}`;
+    return stored!.id;
   });
+  log?.replyIds.push(messageId);
   return textReply(text, agent);
 }
 
@@ -162,7 +191,13 @@ async function persistDecision(
  * Antwort „ja“/„nein“ als Text (Kanäle ohne Buttons, oder wenn jemand lieber tippt). Gilt nur für eine offene Bestätigung
  * dieser Person in diesem Chat; „nein“ bricht alle offenen ab. `undefined`: nichts offen – die Nachricht ist ein normaler Text.
  */
-export async function answerByText(deps: RuntimeDeps, msg: Pick<InboundMessage, "channel" | "channelUserId" | "conversationId">, user: User, decision: ConfirmationAnswer["decision"]): Promise<OutboundReply | undefined> {
+export async function answerByText(
+  deps: RuntimeDeps,
+  msg: Pick<InboundMessage, "channel" | "channelUserId" | "conversationId">,
+  user: User,
+  decision: ConfirmationAnswer["decision"],
+  log?: MessageLog,
+): Promise<OutboundReply | undefined> {
   const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
   const pending = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
   if (pending.length === 0) return undefined;
@@ -170,6 +205,6 @@ export async function answerByText(deps: RuntimeDeps, msg: Pick<InboundMessage, 
     return textReply("Es warten mehrere Bestätigungen. Bitte nutze die Buttons unter der jeweiligen Nachricht – oder antworte mit „nein“, um alle abzubrechen.");
   }
   let outcome: ConfirmationOutcome | undefined;
-  for (const c of pending) outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: c.id, decision });
+  for (const c of pending) outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: c.id, decision }, log);
   return outcome?.reply ?? textReply(outcome?.notice ?? "");
 }

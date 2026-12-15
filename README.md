@@ -38,6 +38,11 @@ curl -fsSLO https://github.com/getZorma/AgenticSupport/releases/latest/download/
 ./scripts/setup.sh
 ```
 
+## Mitarbeit
+
+`pnpm install` aktiviert die Git-Hooks aus `.githooks/` (`core.hooksPath`). Der `commit-msg`-Hook lehnt Commit-Messages
+mit Co-Author- oder „Generated with“-Zeilen und Werkzeughinweisen ab; im Ausnahmefall `git commit --no-verify`.
+
 ## Dokumentation
 
 - [Betriebshandbuch](docs/betrieb.md): Installation, Einrichtung im Dashboard, Kanäle

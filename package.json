@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.8.1",
   "engines": { "node": ">=26" },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"deploy/*/test/*.test.ts\"",
     "migrate": "node packages/core/src/cli/migrate.ts",

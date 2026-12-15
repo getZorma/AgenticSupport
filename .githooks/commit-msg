@@ -1,0 +1,21 @@
+#!/bin/sh
+# Lehnt Commit-Messages mit Co-Author-, „Generated with“- oder Werkzeug-Hinweisen ab (öffentliches Repo).
+# Aktiv über `git config core.hooksPath .githooks` (setzt `pnpm install` automatisch).
+# Im Ausnahmefall umgehen: git commit --no-verify
+
+# Kommentare und den Diff von `git commit -v` nicht prüfen
+msg=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1")
+
+w='(^|[^[:alnum:]])'
+e='([^[:alnum:]]|$)'
+hits=$(
+  printf '%s\n' "$msg" | grep -inE "co-authored-by|generated (with|by)|claude|anthropic|chatgpt|copilot|${w}t3${e}"
+  printf '%s\n' "$msg" | grep -nE "${w}(KI|AI)${e}"
+)
+
+if [ -n "$hits" ]; then
+  echo "commit-msg: Die Commit-Message enthält unerwünschte Hinweise:" >&2
+  printf '%s\n' "$hits" | sort -un | sed 's/^/  /' >&2
+  echo "Bitte entfernen (Ausnahme: git commit --no-verify)." >&2
+  exit 1
+fi

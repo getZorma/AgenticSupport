@@ -15,7 +15,7 @@
     "full": "AgentHelper beantwortet Fragen auf Basis der zentralen Wissensdatenbank. Befehle: /agents, /ask <agent> <frage>, /agent <name>, /link <code>."
   },
   "icons": { "color": "color.png", "outline": "outline.png" },
-  "accentColor": "#2563EB",
+  "accentColor": "#4F46E5",
   "bots": [
     {
       "botId": "{{CLIENT_ID}}",

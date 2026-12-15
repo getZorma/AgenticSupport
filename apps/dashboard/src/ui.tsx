@@ -475,14 +475,27 @@ export function DocStatusChip({ status }: { status: "pending" | "indexed" | "fai
   return <StatusDot tone={s.tone}>{s.label}</StatusDot>;
 }
 
-/** Flache Wortmarke: das ZA-Zeichen aus assets/icon.svg in einer Vollfarbe. */
+/** App-Icon aus assets/icon.svg (Sprechblase mit Sprachwellen, wie in der AgentHelper-App). */
 export function BrandMark({ size = 28 }: { size?: number }) {
   return (
-    <svg viewBox="0 0 64 64" width={size} height={size} role="img" aria-label="AgentHelper by Zorma" className="shrink-0">
-      <rect width="64" height="64" rx="14" fill="#059669" />
-      <text x="32" y="32" dy="0.35em" textAnchor="middle" fontFamily="inherit" fontSize="26" fontWeight="600" fill="#ffffff">
-        ZA
-      </text>
+    <svg viewBox="0 0 1024 1024" width={size} height={size} role="img" aria-label="AgentHelper by Zorma" className="shrink-0">
+      <defs>
+        <linearGradient id="brandmark-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#6366f1" />
+          <stop offset="1" stopColor="#4338ca" />
+        </linearGradient>
+      </defs>
+      <rect width="1024" height="1024" rx="230" fill="url(#brandmark-bg)" />
+      <g transform="translate(512 512) scale(1.2) translate(-512 -531)">
+        <path d="M360 262 H664 A128 128 0 0 1 792 390 V554 A128 128 0 0 1 664 682 H478 L318 800 C300 813 276 800 280 778 L300 676 A128 128 0 0 1 232 554 V390 A128 128 0 0 1 360 262 Z" fill="#ffffff" />
+        <g fill="#4f46e5">
+          <rect x="330" y="417" width="44" height="110" rx="22" />
+          <rect x="410" y="372" width="44" height="200" rx="22" />
+          <rect x="490" y="332" width="44" height="280" rx="22" />
+          <rect x="570" y="387" width="44" height="170" rx="22" />
+          <rect x="650" y="432" width="44" height="80" rx="22" />
+        </g>
+      </g>
     </svg>
   );
 }

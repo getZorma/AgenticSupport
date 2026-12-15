@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSql, fireReminder, hashPassword, McpToolbox, migrate, SecretBox, sha256, type ChatCompletion, type Llm, type Sql } from "@zorma/core";
@@ -111,7 +111,7 @@ before(async () => {
 
 after(async () => {
   if (!sql) return;
-  await sql`delete from conversations where external_id in ${sql(Object.values(ids))}`;
+  for (const id of Object.values(ids)) await sql`delete from conversations where external_id = ${id} or external_id like ${`${id}:%`}`;
   await sql`delete from users where email in ${sql(Object.values(email))}`;
   await sql`delete from agents where id in (${ids.agent}, ${ids.second})`;
   await sql`delete from mcp_servers where id = ${ids.server}`;
@@ -141,9 +141,11 @@ const audioForm = (fields: Record<string, string>, file: { bytes?: Uint8Array<Ar
   for (const [k, v] of Object.entries(fields)) form.set(k, v);
   return form;
 };
-const rows = (userId: string) => sql<{ id: string; role: string; content: string; agentId: string | null; clientId: string | null; displayText: string | null }[]>`
+/** Chat einer Person mit einem Agenten (`<users.id>:<agents.id>`), ohne Angabe mit dem Standard-Agenten. */
+const chatKey = (userId: string, agentId = ids.agent) => `${userId}:${agentId}`;
+const rows = (userId: string, agentId = ids.agent) => sql<{ id: string; role: string; content: string; agentId: string | null; clientId: string | null; displayText: string | null }[]>`
   select m.id, m.role, m.content, m.agent_id, m.client_id, m.display_text from messages m join conversations c on c.id = m.conversation_id
-  where c.channel = 'app' and c.external_id = ${userId} order by m.id`;
+  where c.channel = 'app' and c.external_id = ${chatKey(userId, agentId)} order by m.id`;
 
 // ---- Tests -----------------------------------------------------------------------------------------------
 test("Info ohne Anmeldung, CORS nur für die App-API, Fehlerformat", { skip }, async () => {
@@ -200,7 +202,7 @@ test("Profil und Agentenwahl", { skip }, async () => {
   assert.equal(me.status, 200);
   assert.deepEqual(me.json.user, { id: ids.anna, displayName: "Anna Muster", email: email.anna });
   assert.deepEqual(me.json.currentAgent, { slug: `a-${tag}`, name: `Assistent ${tag}`, description: "Testagent" });
-  assert.deepEqual(me.json.agents.find((a: any) => a.slug === `b-${tag}`), { slug: `b-${tag}`, name: `Buchhaltung ${tag}`, description: "Testagent", personal: false });
+  assert.deepEqual(me.json.agents.find((a: any) => a.slug === `b-${tag}`), { slug: `b-${tag}`, name: `Buchhaltung ${tag}`, description: "Testagent", personal: false, lastMessage: null });
   assert.deepEqual(me.json.features, speech.features());
 
   const switched = await call("POST", "/agent", { token, body: { slug: `b-${tag}` } });
@@ -261,10 +263,12 @@ test("Befehle und Fehlertexte stehen im Verlauf, aber nicht im Verlauf fürs Mod
   const link = await send(token, "/link ABCD2345");
   assert.match(link.json.replies[0].text, /schon angemeldet/);
 
-  // Agent per Namen ansprechen: Die App zeigt den Text wie getippt, das Modell bekommt ihn ohne Anrede
+  // Jeder Agent hat seinen eigenen Chat: Eine Anrede an einen anderen beantwortet trotzdem der Agent dieses Chats
   const named = await send(token, `Buchhaltung ${tag}, was kostet das?`);
   assert.equal(named.json.userMessage.text, `Buchhaltung ${tag}, was kostet das?`);
-  assert.deepEqual([named.json.replies[0].text, named.json.replies[0].agent.slug], ["Antwort: was kostet das?", `b-${tag}`]);
+  assert.deepEqual([named.json.replies[0].text, named.json.replies[0].agent.slug], [`Antwort: Buchhaltung ${tag}, was kostet das?`, `a-${tag}`]);
+  const other = await send(token, "/agent buchhaltung");
+  assert.match(other.json.replies[0].text, /Hier schreibst du immer mit Assistent/);
 
   await send(token, "Und jetzt?");
   const lastInput = llmInputs.at(-1)!;
@@ -276,7 +280,7 @@ test("Befehle und Fehlertexte stehen im Verlauf, aber nicht im Verlauf fürs Mod
     ["user", "/link ABCD2345", null],
     ["assistant", link.json.replies[0].text, null],
   ]);
-  assert.deepEqual([stored[4]!.content, stored[4]!.displayText, stored[4]!.agentId], ["was kostet das?", `Buchhaltung ${tag}, was kostet das?`, ids.second]);
+  assert.deepEqual([stored[4]!.content, stored[4]!.displayText, stored[4]!.agentId], [`Buchhaltung ${tag}, was kostet das?`, null, ids.agent]);
 
   // Fällt das Modell aus, bleibt nichts halb Gespeichertes zurück und dieselbe clientId darf es erneut versuchen
   const before = (await rows(ids.ben)).length;
@@ -315,6 +319,82 @@ test("Verlauf: aufsteigend, Seiten nach oben (before) und Abruf neuer Nachrichte
   // Fremde Unterhaltungen bleiben unsichtbar
   const annas = (await call("GET", "/messages?limit=200", { token: await tokenFor(email.anna) })).json.messages.map((m: any) => m.id);
   assert.ok(annas.every((id: string) => !allIds.includes(id)));
+});
+
+test("Jeder Agent hat seinen eigenen Chat: Verlauf, Modell-Verlauf, Vorschau in /me, Audio", { skip }, async () => {
+  const token = await tokenFor(email.ben);
+  const b = `b-${tag}`;
+  const own = (await call("GET", "/messages?limit=200", { token })).json.messages.map((m: any) => m.id) as string[];
+  assert.deepEqual((await call("GET", `/messages?agent=${b}`, { token })).json, { messages: [], hasMore: false });
+
+  const first = await call("POST", "/messages", { token, body: { text: "Was kostet das?", clientId: randomUUID(), agent: b } });
+  assert.deepEqual([first.status, first.json.replies[0].agent.slug, first.json.replies[0].text], [200, b, "Antwort: Was kostet das?"]);
+  assert.doesNotMatch(llmInputs.at(-1)!, /Und jetzt\?|Klappt das/, "das Modell sieht nur den Verlauf dieses Chats");
+  await call("POST", "/messages", { token, body: { text: "Und die Steuer?", clientId: randomUUID(), agent: b } });
+  assert.match(llmInputs.at(-1)!, /Was kostet das\?/);
+
+  const chatB = (await call("GET", `/messages?agent=${b}`, { token })).json.messages;
+  assert.deepEqual(chatB.map((m: any) => m.text), ["Was kostet das?", "Antwort: Was kostet das?", "Und die Steuer?", "Antwort: Und die Steuer?"]);
+  // Der Chat mit dem Standard-Agenten bleibt unberührt – mit und ohne Angabe des Agenten
+  assert.deepEqual((await call("GET", "/messages?limit=200", { token })).json.messages.map((m: any) => m.id), own);
+  assert.deepEqual((await call("GET", `/messages?limit=200&agent=a-${tag}`, { token })).json.messages.map((m: any) => m.id), own);
+  // Ohne Angabe gilt der aktuelle Agent (ältere App-Versionen kennen nur einen Chat)
+  await call("POST", "/agent", { token, body: { slug: b } });
+  assert.deepEqual((await call("GET", "/messages", { token })).json.messages.map((m: any) => m.id), chatB.map((m: any) => m.id));
+  await call("POST", "/agent", { token, body: { slug: null } });
+
+  // Vorschau: letzte Nachricht je Chat
+  const me = (await call("GET", "/me", { token })).json;
+  const preview = me.agents.find((a: any) => a.slug === b).lastMessage;
+  assert.deepEqual([preview.id, preview.role, preview.text], [chatB.at(-1).id, "assistant", "Antwort: Und die Steuer?"]);
+  assert.equal(me.agents.find((a: any) => a.slug === `a-${tag}`).lastMessage.id, own.at(-1));
+
+  // Sprachnachricht in den Chat mit B (Anna – ihr Konto wird am Ende samt Aufnahmen gelöscht)
+  const anna = await tokenFor(email.anna);
+  transcript = "Gilt das auch für Reisekosten?";
+  const voice = await call("POST", "/audio", { token: anna, form: audioForm({ kind: "voice", clientId: randomUUID(), durationMs: "1200", agent: b }) });
+  assert.deepEqual([voice.status, voice.json.replies[0].agent.slug], [200, b]);
+  assert.deepEqual((await call("GET", `/messages?agent=${b}`, { token: anna })).json.messages.map((m: any) => m.id), [voice.json.userMessage.id, voice.json.replies[0].id]);
+
+  // Unbekannter oder nicht freigegebener Agent
+  const unknown = await call("POST", "/messages", { token, body: { text: "Hallo", clientId: randomUUID(), agent: "gibt-es-nicht" } });
+  assert.deepEqual([unknown.status, unknown.json.code], [404, "not_found"]);
+  assert.equal((await call("GET", "/messages?agent=gibt-es-nicht", { token })).json.code, "not_found");
+  await sql`update agents set enabled = false where id = ${ids.second}`;
+  try {
+    assert.equal((await call("GET", `/messages?agent=${b}`, { token })).status, 404);
+  } finally {
+    await sql`update agents set enabled = true where id = ${ids.second}`;
+  }
+});
+
+test("Migration 016: gemeinsamer App-Verlauf wird auf die Agenten-Chats verteilt", { skip }, async () => {
+  const userId = ids.ohne;
+  const [legacy] = await sql<{ id: string }[]>`insert into conversations (channel, external_id, type) values ('app', ${userId}, 'direct') returning id`;
+  const add = async (role: string, content: string, agentId: string | null, replyTo: string | null = null) =>
+    (await sql<{ id: string }[]>`
+      insert into messages (conversation_id, user_id, role, content, agent_id, reply_to) values (${legacy!.id}, ${userId}, ${role}, ${content}, ${agentId}, ${replyTo}) returning id`)[0]!.id;
+  const q1 = await add("user", "Frage an A", ids.agent);
+  await add("assistant", "Antwort von A", ids.agent, q1);
+  const cmd = await add("user", "/agents", null);
+  await add("assistant", "Diese Assistenten …", null, cmd);
+  // Nutzernachricht ohne Agent (App), deren Antwort von B kommt
+  const q2 = await add("user", "Frage an B", null);
+  await add("assistant", "Antwort von B", ids.second, q2);
+  const [reminder] = await sql<{ id: string }[]>`
+    insert into reminders (user_id, agent_id, conversation_id, text, timezone, next_run_at) values (${userId}, ${ids.second}, ${legacy!.id}, 'Belege', 'Europe/Berlin', now() + interval '1 day') returning id`;
+
+  const source = await readFile(new URL("../../../packages/core/migrations/016_app_chat_per_agent.sql", import.meta.url), "utf8");
+  await sql.begin((tx) => tx.unsafe(source));
+
+  const chat = async (agentId: string) =>
+    (await sql<{ content: string }[]>`
+      select m.content from messages m join conversations c on c.id = m.conversation_id where c.channel = 'app' and c.external_id = ${`${userId}:${agentId}`} order by m.id`).map((m) => m.content);
+  assert.deepEqual(await chat(ids.agent), ["Frage an A", "Antwort von A", "/agents", "Diese Assistenten …"]);
+  assert.deepEqual(await chat(ids.second), ["Frage an B", "Antwort von B"]);
+  assert.equal((await sql`select 1 from messages where conversation_id = ${legacy!.id}`).length, 0);
+  const [moved] = await sql<{ externalId: string }[]>`select c.external_id from reminders r join conversations c on c.id = r.conversation_id where r.id = ${reminder!.id}`;
+  assert.equal(moved?.externalId, `${userId}:${ids.second}`);
 });
 
 test("Audio: Sprachnachricht, Aufnahme mit Notiz, Abruf mit Range, Fehlerfälle", { skip }, async () => {
@@ -457,7 +537,7 @@ test("Bestätigung: Buttons an der Antwort, Klick führt aus, „nein“ als Tex
 
 test("clientId: gilt ohne Zeitgrenze; eine verwaiste Nachricht (Server mittendrin beendet) wird neu verarbeitet", { skip }, async () => {
   const token = await tokenFor(email.ben);
-  const [conversation] = await sql<{ id: string }[]>`select id from conversations where channel = 'app' and external_id = ${ids.ben}`;
+  const [conversation] = await sql<{ id: string }[]>`select id from conversations where channel = 'app' and external_id = ${chatKey(ids.ben)}`;
   const orphan = (clientId: string, age: string) =>
     sql<{ id: string }[]>`
       insert into messages (conversation_id, user_id, role, content, client_id, created_at)
@@ -491,12 +571,12 @@ test("clientId: gilt ohne Zeitgrenze; eine verwaiste Nachricht (Server mittendri
 test("Erinnerung landet im Verlauf und wird per Abruf geholt", { skip }, async () => {
   const token = await tokenFor(email.anna);
   const last = (await call("GET", "/messages?limit=1", { token })).json.messages[0].id;
-  const [conversation] = await sql<{ id: string }[]>`select id from conversations where channel = 'app' and external_id = ${ids.anna}`;
+  const [conversation] = await sql<{ id: string }[]>`select id from conversations where channel = 'app' and external_id = ${chatKey(ids.anna)}`;
   const [reminder] = await sql<{ id: string }[]>`
     insert into reminders (user_id, agent_id, conversation_id, text, timezone, next_run_at) values (${ids.anna}, ${ids.agent}, ${conversation!.id}, 'Wasser trinken', 'Europe/Berlin', now())
     returning id`;
   const job = await fireReminder({ sql, llm, settings: { get: () => ({ llm: { chatModel: "m" }, chat: { historyMessages: 5, timezone: "Europe/Berlin" } }) } as never, loadToolbox: async () => new McpToolbox([], {}) }, { reminderId: reminder!.id, scheduledFor: new Date().toISOString() });
-  assert.deepEqual([job?.channel, job?.conversationId], ["app", ids.anna]);
+  assert.deepEqual([job?.channel, job?.conversationId], ["app", chatKey(ids.anna)]);
   const polled = (await call("GET", `/messages?after=${last}`, { token })).json.messages;
   assert.deepEqual([polled.length, polled[0].role, polled[0].agent.slug], [1, "assistant", `a-${tag}`]);
   assert.match(polled[0].text, /Wasser trinken/);
@@ -569,5 +649,5 @@ test("Sitzungen: Geräteliste im Dashboard, Widerruf, Abmelden, neues Passwort, 
   assert.equal((await adminCall("DELETE", `/users/${ids.anna}`)).status, 204);
   assert.equal((await call("GET", "/me", { token: anna })).status, 401);
   assert.deepEqual([await readdir(join(uploadDir, "app-audio")), await readdir(join(uploadDir, "app-tts"))], [[], []]);
-  assert.equal((await sql`select 1 from conversations where channel = 'app' and external_id = ${ids.anna}`).length, 0);
+  assert.equal((await sql`select 1 from conversations where channel = 'app' and (external_id = ${ids.anna} or external_id like ${`${ids.anna}:%`})`).length, 0);
 });

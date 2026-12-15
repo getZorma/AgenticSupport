@@ -176,9 +176,11 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
   if (command.kind === "agents") return listAgents(deps, user, msg);
   if (command.kind === "agent") return switchAgent(deps, user, msg, command.query);
 
-  let explicitSlug: string | undefined = command.slug;
+  const binding = await findBinding(deps, msg);
+  // Chat der App mit einem bestimmten Agenten: Hier antwortet immer dieser, andere spricht man in ihrem eigenen Chat an
+  let explicitSlug: string | undefined = binding?.pinned ? undefined : command.slug;
   let text = command.text;
-  if (!explicitSlug) {
+  if (!explicitSlug && !binding?.pinned) {
     // "IT-Support, wie …" – Agent per Namen ansprechen
     const byName = matchAgentByName(text, await listUsableAgents(sql, user.id));
     if (byName) {
@@ -188,11 +190,12 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
   }
   if (!text) return reply("Ja? Was kann ich für dich tun?");
 
-  const binding = await findBinding(deps, msg);
-  const agent = await resolveAgent(deps, user, explicitSlug, binding?.agentId);
+  const agent = await resolveAgent(deps, user, explicitSlug, binding);
   if (!agent) {
     return reply(
-      explicitSlug
+      binding?.pinned
+        ? "Dieser Assistent ist für dich leider nicht mehr erreichbar. Wähl oben einfach einen anderen aus."
+        : explicitSlug
         ? `„${explicitSlug}“ ist für dich leider nicht erreichbar. Mit /agents siehst du, wer da ist.`
         : "Gerade ist leider kein Assistent für dich freigeschaltet. Sprich am besten deine Administration an.",
     );
@@ -279,6 +282,10 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
   const { sql } = deps;
   if (!query) return listAgents(deps, user, msg);
   const binding = await findBinding(deps, msg);
+  if (binding?.pinned) {
+    const own = await getAgentById(sql, binding.agentId);
+    return reply(`Hier schreibst du immer mit ${own?.name ?? "diesem Assistenten"}. Zu einem anderen wechselst du oben über den Namen – jeder hat seinen eigenen Chat.`, own);
+  }
   const boundNote = async () => {
     const bound = binding ? await getAgentById(sql, binding.agentId) : undefined;
     return bound ? `\n\nHier im Kanal antwortet allerdings fest ${bound.name} – deine Auswahl gilt für deine anderen Chats.` : "";
@@ -306,9 +313,22 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
   }
 }
 
-export type ChannelBinding = { agentId: string; allowedSpaceIds: string[] };
+/** `pinned`: Chat der App mit genau diesem Agenten (aus der Unterhaltungs-ID, nicht aus `channel_bindings`). */
+export type ChannelBinding = { agentId: string; allowedSpaceIds: string[]; pinned?: boolean };
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const APP_AGENT_CHAT = new RegExp(`^${UUID}:(${UUID})$`, "i");
+
+/** In der App hat jede Person mit jedem Agenten einen eigenen Chat: Unterhaltung `<users.id>:<agents.id>`. */
+export const appAgentChatId = (userId: string, agentId: string) => `${userId}:${agentId}`;
+
+/** Fester Agent eines App-Chats – `undefined` bei anderen Kanälen und der früheren gemeinsamen Unterhaltung (`<users.id>`). */
+export const pinnedAppAgentId = (msg: Pick<InboundMessage, "channel" | "conversationId">): string | undefined =>
+  msg.channel === "app" ? APP_AGENT_CHAT.exec(msg.conversationId)?.[1]?.toLowerCase() : undefined;
 
 export async function findBinding(deps: Pick<RuntimeDeps, "sql">, msg: Pick<InboundMessage, "channel" | "conversationId">): Promise<ChannelBinding | undefined> {
+  const pinned = pinnedAppAgentId(msg);
+  if (pinned) return { agentId: pinned, allowedSpaceIds: [], pinned: true };
   const [binding] = await deps.sql<ChannelBinding[]>`
     select agent_id, allowed_space_ids from channel_bindings where channel = ${msg.channel} and conversation_id = ${msg.conversationId}`;
   return binding;
@@ -325,10 +345,13 @@ export async function conversationScope(
 }
 
 /** Reihenfolge: explizit (@agent, /ask) → Kanalbindung → Standard-Agent des Nutzers → globaler Standard-Agent. */
-async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string | undefined, boundAgentId: string | undefined): Promise<Agent | undefined> {
+async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string | undefined, binding: ChannelBinding | undefined): Promise<Agent | undefined> {
   const { sql } = deps;
   const usable = async (agent: Agent | undefined) => (agent && (await canUseAgent(sql, user.id, agent.id)) ? agent : undefined);
   if (explicitSlug) return usable(await getAgentBySlug(sql, explicitSlug));
+  // Fester Agent eines App-Chats: kein Ausweichen auf einen anderen
+  if (binding?.pinned) return usable(await getAgentById(sql, binding.agentId));
+  const boundAgentId = binding?.agentId;
   for (const candidate of [
     boundAgentId ? () => getAgentById(sql, boundAgentId) : undefined,
     user.defaultAgentId ? () => getAgentById(sql, user.defaultAgentId!) : undefined,
@@ -342,7 +365,7 @@ async function resolveAgent(deps: RuntimeDeps, user: User, explicitSlug: string 
 
 /** Der Agent, der in diesem Chat ohne ausdrückliche Auswahl antwortet. */
 export const currentAgent = async (deps: RuntimeDeps, user: User, msg: Pick<InboundMessage, "channel" | "conversationId">): Promise<Agent | undefined> =>
-  resolveAgent(deps, user, undefined, (await findBinding(deps, msg))?.agentId);
+  resolveAgent(deps, user, undefined, await findBinding(deps, msg));
 
 async function upsertConversation(deps: RuntimeDeps, msg: InboundMessage): Promise<string> {
   const [row] = await deps.sql<{ id: string }[]>`

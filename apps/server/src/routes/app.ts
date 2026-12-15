@@ -33,6 +33,7 @@ import {
   removeSpeechCache,
   reportAppMessage,
   RequestInProgressError,
+  resolveAppChat,
   revokeAppSessions,
   sendAppMessage,
   setAppAgent,
@@ -252,13 +253,25 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
   });
 
   // ---- Verlauf und Nachrichten ----------------------------------------------------------------------
+  /** Agent des Chats (`slug`); ohne Angabe der aktuelle Agent der Person (ältere App-Versionen kennen nur einen Chat). */
+  const agentSlug = z.string().trim().min(1).max(100).optional();
+  const chatFor = async (user: AppSession["user"], slug: string | undefined) => {
+    const chat = await resolveAppChat(deps, user, slug);
+    if (!chat) throw notFound("Diesen Assistenten gibt es für dich nicht (mehr).");
+    return chat;
+  };
+
   api.get("/messages", async (c) => {
     const q = z
-      .object({ before: messageId.optional(), after: messageId.optional(), limit: z.coerce.number().int().min(1).optional() })
+      .object({ agent: agentSlug, before: messageId.optional(), after: messageId.optional(), limit: z.coerce.number().int().min(1).optional() })
       .safeParse(c.req.query());
     if (!q.success) throw new AppError(400, "bad_request", z.prettifyError(q.error));
+    const { user } = c.get("session");
     const { before, after, limit } = q.data;
-    return c.json(await listAppMessages(sql, c.get("session").user.id, { ...(before ? { before } : {}), ...(after ? { after } : {}), ...(limit ? { limit } : {}) }));
+    const { agentId } = await chatFor(user, q.data.agent);
+    return c.json(
+      await listAppMessages(sql, user.id, { ...(agentId ? { agentId } : {}), ...(before ? { before } : {}), ...(after ? { after } : {}), ...(limit ? { limit } : {}) }),
+    );
   });
 
   const clientId = z.string().trim().min(1, "clientId fehlt").max(100);
@@ -267,9 +280,24 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
     const { user } = c.get("session");
     const b = await body(
       c,
-      z.object({ text: z.string().max(20_000, "Die Nachricht ist zu lang").refine((t) => t.trim().length > 0, "Die Nachricht ist leer"), clientId }),
+      z.object({
+        text: z.string().max(20_000, "Die Nachricht ist zu lang").refine((t) => t.trim().length > 0, "Die Nachricht ist leer"),
+        clientId,
+        agent: agentSlug,
+      }),
     );
-    return c.json(await withClientId(sql, user.id, b.clientId, () => sendAppMessage(deps, user, { text: b.text, clientId: b.clientId }), { uploadDir: env.UPLOAD_DIR }));
+    return c.json(
+      await withClientId(
+        sql,
+        user.id,
+        b.clientId,
+        async () => {
+          const { agentId } = await chatFor(user, b.agent);
+          return sendAppMessage(deps, user, { text: b.text, clientId: b.clientId, ...(agentId ? { agentId } : {}) });
+        },
+        { uploadDir: env.UPLOAD_DIR },
+      ),
+    );
   });
 
   // Antwort melden (anstößig oder falsch) – landet im Dashboard unter „Sprache & App“
@@ -313,6 +341,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
   const audioFields = z.object({
     kind: z.enum(["voice", "recording"]),
     clientId,
+    agent: agentSlug,
     durationMs: z.coerce.number().int().min(0),
     note: z.string().trim().max(2000).optional(),
   });
@@ -320,7 +349,13 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
   api.post("/audio", uploadLimit, async (c) => {
     const { user } = c.get("session");
     const form = await c.req.parseBody();
-    const fields = audioFields.safeParse({ kind: form.kind, clientId: form.clientId, durationMs: form.durationMs, ...(typeof form.note === "string" ? { note: form.note } : {}) });
+    const fields = audioFields.safeParse({
+      kind: form.kind,
+      clientId: form.clientId,
+      durationMs: form.durationMs,
+      ...(typeof form.agent === "string" && form.agent !== "" ? { agent: form.agent } : {}),
+      ...(typeof form.note === "string" ? { note: form.note } : {}),
+    });
     if (!fields.success) throw new AppError(400, "bad_request", z.prettifyError(fields.error));
     const { kind, durationMs } = fields.data;
     const note = kind === "recording" ? fields.data.note || undefined : undefined;
@@ -329,6 +364,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
     if (durationMs > (maxAudioSeconds + 5) * 1000) throw new AppError(413, "audio_too_large", `Die Aufnahme ist zu lang (höchstens ${Math.round(maxAudioSeconds / 60)} Minuten).`);
 
     const result = await withClientId(sql, user.id, fields.data.clientId, async () => {
+      const { agentId } = await chatFor(user, fields.data.agent);
       const stored = { id: randomUUID(), kind, durationMs, mimeType: upload.mimeType, bytes: upload.data.byteLength };
       const file = appAudioFile(env.UPLOAD_DIR, stored);
       await mkdir(appAudioDir(env.UPLOAD_DIR), { recursive: true });
@@ -339,6 +375,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
         const audio: MessageAudio = { ...stored, transcript, ...(note ? { note } : {}) };
         return await sendAppMessage(deps, user, {
           clientId: fields.data.clientId,
+          ...(agentId ? { agentId } : {}),
           audio,
           // Sprachnachricht: wie getippt. Aufnahme: gekennzeichnetes Transkript für den Agenten, in der App steht die Notiz bzw. das Transkript.
           ...(kind === "voice" ? { text: transcript } : { text: recordingMessage({ durationMs, transcript, ...(note ? { note } : {}) }), displayText: note ?? transcript }),

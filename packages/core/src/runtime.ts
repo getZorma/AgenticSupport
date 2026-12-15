@@ -109,9 +109,44 @@ const REPLAYED_TRACES = 2;
 const MAX_TRACE_RESULT_CHARS = 4000;
 export const clipTraceResult = (result: string): string => (result.length > MAX_TRACE_RESULT_CHARS ? `${result.slice(0, MAX_TRACE_RESULT_CHARS)}\n[gekürzt]` : result);
 
+const newToolCallId = () => `call_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+
+/**
+ * Manche Modelle (z. B. DeepSeek) liefern Tool-Aufrufe ohne oder mit doppelter ID. Unverändert zurückgeschickt lehnt
+ * die API den nächsten Zug ab („tool messages must include a non-empty string tool_call_id“) – daher eigene ID vergeben.
+ */
+export function withToolCallIds<T extends { id: string }>(calls: T[]): T[] {
+  const seen = new Set<string>();
+  return calls.map((c) => {
+    const id = c.id && !seen.has(c.id) ? c.id : newToolCallId();
+    seen.add(id);
+    return id === c.id ? c : { ...c, id };
+  });
+}
+
+/** Gespeicherte Tool-Verläufe aus der Zeit vor `withToolCallIds` reparieren; was sich nicht zuordnen lässt, fällt weg. */
+function repairTrace(trace: ChatMessage[]): ChatMessage[] {
+  const pending: string[] = [];
+  const out: ChatMessage[] = [];
+  for (const m of trace) {
+    if (m.role === "assistant" && m.tool_calls?.length) {
+      const calls = withToolCallIds(m.tool_calls);
+      calls.forEach((c, i) => c !== m.tool_calls![i] && pending.push(c.id));
+      out.push({ ...m, tool_calls: calls });
+    } else if (m.role === "tool" && !m.tool_call_id) {
+      const id = pending.shift();
+      if (!id) return [];
+      out.push({ ...m, tool_call_id: id });
+    } else {
+      out.push(m);
+    }
+  }
+  return pending.length > 0 ? [] : out;
+}
+
 /** Tool-Aufruf samt Ergebnis, wie er im Gesprächsverlauf gespeichert wird. */
 export function toolCallTrace(functionName: string, args: Record<string, unknown>, result: string): ChatMessage[] {
-  const id = `call_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  const id = newToolCallId();
   return [
     { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: functionName, arguments: JSON.stringify(args) } }] },
     { role: "tool", tool_call_id: id, content: clipTraceResult(result) },
@@ -126,7 +161,7 @@ export function toolCallTrace(functionName: string, args: Record<string, unknown
 export function historyMessages(history: HistoryMessage[]): ChatMessage[] {
   const withTrace = history.flatMap((m, i) => (m.role === "assistant" && m.toolTrace?.length ? [i] : []));
   const replay = new Set(withTrace.slice(-REPLAYED_TRACES));
-  return history.flatMap((m, i): ChatMessage[] => [...(replay.has(i) ? (m.toolTrace ?? []) : []), { role: m.role, content: m.content }]);
+  return history.flatMap((m, i): ChatMessage[] => [...(replay.has(i) ? repairTrace(m.toolTrace ?? []) : []), { role: m.role, content: m.content }]);
 }
 
 /**
@@ -337,7 +372,7 @@ async function runLoop(
     const msg = completion.choices[0]?.message;
     if (!msg) throw new Error("Leere Antwort vom Sprachmodell");
 
-    const calls = (msg.tool_calls ?? []).filter((c) => c.type === "function");
+    const calls = withToolCallIds((msg.tool_calls ?? []).filter((c) => c.type === "function"));
     if (calls.length === 0 || step >= MAX_TOOL_STEPS) {
       if (msg.content && leakedToolCallMarkup(msg.content)) {
         // Der Tool-Aufruf kam als Text statt strukturiert an und wurde nicht ausgeführt: einmal neu anstoßen

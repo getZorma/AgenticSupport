@@ -21,6 +21,8 @@ import {
   probeChat,
   probeEmbedding,
   QUEUES,
+  speechSettingsSchema,
+  testSpeech,
   type Sql,
 } from "@zorma/core";
 import { body, type AppDeps, type Enqueue } from "../app.ts";
@@ -44,7 +46,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   const view = () => {
     const s = store.get();
-    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, index: s.index };
+    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, speech: store.masked("speech"), index: s.index };
   };
 
   api.get("/settings", (c) => c.json(view()));
@@ -150,6 +152,24 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     const b = await body(c, assistSettingsSchema);
     await store.save("assist", b);
     return c.json({ settings: view() });
+  });
+
+  // ---- Sprache & App -------------------------------------------------------------------
+  const speechSchema = speechSettingsSchema.extend({
+    baseUrl: z.union([z.literal(""), z.url("Bitte eine vollständige URL angeben, z. B. http://speaches:8000/v1")]).default(""),
+  });
+
+  api.put("/settings/speech", async (c) => {
+    const b = await body(c, speechSchema);
+    await store.save("speech", b);
+    return c.json({ settings: view() });
+  });
+
+  /** Testet die Formularwerte, ohne zu speichern; maskierter API-Key = bisheriger Wert. */
+  api.post("/settings/speech/test", async (c) => {
+    const b = await body(c, speechSchema);
+    const s = store.get();
+    return c.json(await testSpeech({ llm: s.llm, speech: { ...b, apiKey: keepSecret(b.apiKey, s.speech.apiKey) } }));
   });
 
   api.get("/models", async (c) => {

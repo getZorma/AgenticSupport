@@ -43,4 +43,5 @@ curl -fsSLO https://github.com/getZorma/AgenticSupport/releases/latest/download/
 - [Betriebshandbuch](docs/betrieb.md): Installation, Einrichtung im Dashboard, Kanäle
 - [Architekturkonzept](docs/architektur-konzept.md)
 - [Dashboard-API](docs/dashboard-api.md)
+- [App-API](docs/app-api.md): Schnittstelle der Mobile-App (Kanal „App“)
 - [Recherche bestehender Agent-Frameworks](docs/recherche-agent-frameworks.md)

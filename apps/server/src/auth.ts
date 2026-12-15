@@ -106,6 +106,7 @@ export function requireAdmin(sql: Sql, store: SettingsStore, adminToken: string 
 
 /** Einfache Bremse gegen Passwort-Raten: höchstens `max` Fehlversuche pro Schlüssel und Zeitfenster. */
 export class RateLimiter {
+  static readonly MAX_KEYS = 10_000;
   #hits = new Map<string, { count: number; until: number }>();
   readonly max: number;
   readonly windowMs: number;
@@ -122,9 +123,16 @@ export class RateLimiter {
   }
 
   fail(key: string): void {
+    const now = Date.now();
     const entry = this.#hits.get(key);
-    if (!entry || entry.until < Date.now()) this.#hits.set(key, { count: 1, until: Date.now() + this.windowMs });
-    else entry.count++;
+    if (!entry || entry.until < now) {
+      // Abgelaufene Einträge entfernen und die Größe begrenzen – wechselnde Schlüssel dürfen den Speicher nicht füllen
+      if (this.#hits.size >= RateLimiter.MAX_KEYS) {
+        for (const [k, e] of this.#hits) if (e.until < now) this.#hits.delete(k);
+        if (this.#hits.size >= RateLimiter.MAX_KEYS) this.#hits.delete(this.#hits.keys().next().value!);
+      }
+      this.#hits.set(key, { count: 1, until: now + this.windowMs });
+    } else entry.count++;
   }
 
   reset(key: string): void {

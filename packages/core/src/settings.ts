@@ -73,6 +73,35 @@ export const assistSettingsSchema = z.object({
   model: z.string().trim().default(""),
 });
 
+/**
+ * Spracherkennung (STT) und Sprachausgabe (TTS) für die App – über OpenAI-kompatible Endpunkte
+ * (`/v1/audio/transcriptions`, `/v1/audio/speech`). Ohne eigenen Endpunkt gilt der KI-Endpunkt aus `llm`.
+ */
+export const speechSettingsSchema = z.object({
+  /** App-Kanal (Mobile-App) erlaubt. */
+  appEnabled: z.boolean().default(true),
+  /** Modell für die Spracherkennung, z. B. "whisper-1". Leer = Spracherkennung aus. */
+  sttModel: z.string().trim().default(""),
+  /** Sprache der Aufnahmen (ISO-639-1). Leer = automatisch erkennen. */
+  sttLanguage: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .refine((v) => v === "" || /^[a-z]{2}$/.test(v), "Bitte einen zweistelligen Sprachcode angeben, z. B. de")
+    .default("de"),
+  /** Modell für die Sprachausgabe, z. B. "tts-1". Leer = Sprachausgabe aus. */
+  ttsModel: z.string().trim().default(""),
+  ttsVoice: z.string().trim().default("alloy"),
+  ttsSpeed: z.number().min(0.5, "Das Tempo muss zwischen 0,5 und 2 liegen").max(2, "Das Tempo muss zwischen 0,5 und 2 liegen").default(1),
+  /** Höchstlänge einer Aufnahme. */
+  maxAudioMinutes: z.number().int().min(1, "Mindestens 1 Minute").max(180, "Höchstens 180 Minuten").default(60),
+  /** Eigener Endpunkt; leer = KI-Endpunkt aus „KI-Modelle“. */
+  baseUrl: z.string().trim().default(""),
+  apiKey: z.string().default(""),
+  hostIp: hostIpSchema,
+  ignoreTlsErrors: ignoreTlsErrorsSchema,
+});
+
 /** Zustand des aufgebauten Suchindex (vom System verwaltet, nicht direkt editierbar). */
 export type IndexState = { model: string; dimensions: number; textSearch: string };
 
@@ -84,6 +113,7 @@ export type DiscordSettings = z.infer<typeof discordSettingsSchema>;
 export type TeamsSettings = z.infer<typeof teamsSettingsSchema>;
 export type MailSettings = z.infer<typeof mailSettingsSchema>;
 export type AssistSettings = z.infer<typeof assistSettingsSchema>;
+export type SpeechSettings = z.infer<typeof speechSettingsSchema>;
 
 export type Settings = {
   llm: LlmSettings;
@@ -92,6 +122,7 @@ export type Settings = {
   mail: MailSettings;
   assist: AssistSettings;
   m365: M365Settings;
+  speech: SpeechSettings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
   index: IndexState | null;
 };
@@ -104,6 +135,7 @@ const SECTIONS = {
   mail: { key: "mail", schema: mailSettingsSchema, secrets: [] },
   assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
   m365: { key: "m365", schema: m365SettingsSchema, secrets: ["clientSecret"] },
+  speech: { key: "speech", schema: speechSettingsSchema, secrets: ["apiKey"] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
   teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: [] },
@@ -211,6 +243,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     mail: load("mail"),
     assist: load("assist"),
     m365: load("m365"),
+    speech: load("speech"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },
     index: index?.dimensions ? index : null,
   };

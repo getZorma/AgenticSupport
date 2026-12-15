@@ -4,7 +4,8 @@
  * und geben die Antwort des Servers wieder aus.
  */
 
-export type Channel = "teams" | "discord" | "telegram" | "web";
+/** `app` ist die Mobile-App: kein Adapter im Gateway, sondern direkt im Server (`/api/app/v1`). */
+export type Channel = "teams" | "discord" | "telegram" | "web" | "app";
 
 export type InboundMessage = {
   channel: Channel;

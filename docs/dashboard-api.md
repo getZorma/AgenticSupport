@@ -48,6 +48,7 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
   chat: { defaultAgent: string /*Agent-Slug*/; historyMessages: number; humanTyping: boolean; timezone: string /*IANA, Standard "Europe/Berlin"*/ },
   mail: MailSettings,
   assist: { model: string },  // Modell des Prompt-Assistenten, leer = Standard-Chat-Modell
+  speech: SpeechSettings,     // Mobile App, Spracherkennung und Sprachausgabe (siehe unten)
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
 }
 MailSettings = {
@@ -67,6 +68,8 @@ MailSettings = {
 | `PUT /settings/knowledge` | wie `settings.knowledge` | `{ settings, reindex }` (Sprachwechsel baut die Volltextsuche neu auf) |
 | `PUT /settings/chat` | wie `settings.chat` | `{ settings }` |
 | `PUT /settings/assist` | `{ model: string }` | `{ settings }` |
+| `PUT /settings/speech` | wie `settings.speech` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext |
+| `POST /settings/speech/test` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: { ok, error?, sample? } \| null, tts: { ok, error?, bytes? } \| null }` – `null`, wenn das jeweilige Modell leer ist; `sample` = erkannter Text eines Beispieltons, `bytes` = Größe des erzeugten Audios. Speichert nichts. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 | `GET /settings/m365` | – | `M365` (siehe unten) |
 | `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |
@@ -77,6 +80,20 @@ MailSettings = {
 M365 = { tenantId: string; clientId: string; clientSecret: string /*maskiert*/; loginEnabled: boolean;
          dashboardUrl: string /* leer = Adresse der Anfrage */; redirectUri: string; configured: boolean;
          loginActive: boolean; teamsEnabled: boolean; linkedAdmins: number }
+```
+
+```ts
+SpeechSettings = {
+  appEnabled: boolean,       // Mobile App erlaubt, Standard true. Aus: Anmeldung und alle Sitzungen der App werden abgewiesen (403 app_disabled)
+  sttModel: string,          // z. B. "whisper-1", "gpt-4o-transcribe"; leer = Spracherkennung aus
+  sttLanguage: string,       // ISO-639-1, Standard "de"; leer = automatisch
+  ttsModel: string,          // z. B. "tts-1", "gpt-4o-mini-tts"; leer = Sprachausgabe aus
+  ttsVoice: string,          // z. B. "alloy"
+  ttsSpeed: number,          // 0.5–2, Standard 1
+  maxAudioMinutes: number,   // Standard 60
+  // optionaler eigener Endpunkt (OpenAI-kompatibel: /audio/transcriptions, /audio/speech); leer = KI-Endpunkt aus settings.llm
+  baseUrl: string, apiKey: string /*maskiert*/, hostIp: string, ignoreTlsErrors: boolean
+}
 ```
 
 ## Kanäle
@@ -105,15 +122,25 @@ M365 = { tenantId: string; clientId: string; clientSecret: string /*maskiert*/; 
 
 - `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId}[], groups: {id, name}[], createdAt }[]`
 - `POST /users` `{ displayName, email?, role? }` → User
-- `PATCH /users/:id` `{ displayName?, email?, role?, password? /* setzt Dashboard-Passwort */ }` → User
+- `PATCH /users/:id` `{ displayName?, email?, role?, password? /* setzt das Passwort für Dashboard (nur Admins) und App (alle Nutzer), mind. 10 Zeichen */ }` → User
 - `DELETE /users/:id` → 204 (eigener Account: 400)
 - `POST /users/:id/link-codes` → `{ code, expiresAt }` (8 Zeichen, 7 Tage gültig; der Nutzer schickt ihn dem Bot)
 - `DELETE /users/:id/identities/:channel` → 204 (Verknüpfung lösen)
+- `GET /message-reports` → `{ id, createdAt, messageId: string|null, channel: "app", userId, userName, userEmail, agentId, agentName, content /* gemeldete Antwort */, question: string|null, reason }[]` – in der App gemeldete Antworten, neueste zuerst (höchstens 200)
+- `DELETE /message-reports/:id` → 204 (Meldung erledigt; 404, wenn es sie nicht gibt)
+- `GET /users/:id/app-sessions` → `{ id, deviceName, platform: "ios"|"android"|"web", createdAt, lastSeenAt, expiresAt }[]` – angemeldete Geräte der Mobile App
+- `DELETE /users/:id/app-sessions/:sessionId` → 204 (Gerät abmelden; das Token der App ist sofort ungültig)
 - `DELETE /users/:id/m365` → 204 (Microsoft-Verknüpfung lösen und Microsoft-Sitzungen beenden; wird bei der nächsten Anmeldung über die E-Mail neu gesetzt)
 - `GET /groups` → `{ id, slug, name, members: number }[]`
 - `POST /groups` `{ slug, name }`, `PATCH /groups/:id` `{ name }`, `DELETE /groups/:id`
 - `GET /groups/:id/members` → `{ id, displayName, email }[]`
 - `POST /groups/:id/members` `{ userId }`, `DELETE /groups/:id/members/:userId`
+
+**Kanal `app`:** Die Mobile App ist ein weiterer Kanal. `identities[].channel` und `Conversation.channel`/`Reminder.channel` können `"app"` sein (Anzeigename „App“). Die Kanal-Identität `('app', <userId>)` legt der Server beim ersten Login in der App an. Die App hat keinen Eintrag in `GET /channels` und keinen Gateway-Status.
+
+## Mobile App (App-API)
+
+Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittstelle unter `/api/app/v1` (Bearer-Token statt Cookie, eigene Sitzungen pro Gerät): Anmeldung mit E-Mail und Passwort, Chat, Sprachnachrichten, Aufnahmen, Diktat, Vorlesen, Bestätigungen. Der Vertrag steht in [app-api.md](app-api.md). Eingerichtet wird alles über `settings.speech` und die Nutzer-Routen oben.
 
 ## Wissen
 

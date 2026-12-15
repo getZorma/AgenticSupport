@@ -14,6 +14,7 @@ import { registerMcpRoutes } from "./routes/mcp.ts";
 import { registerMailRoutes } from "./routes/mail.ts";
 import { registerUpdateRoutes } from "./routes/update.ts";
 import { registerM365AuthRoutes, registerM365SettingsRoutes } from "./routes/m365.ts";
+import { registerAppRoutes, type SpeechService } from "./routes/app.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
 
@@ -26,6 +27,21 @@ export type AppDeps = RuntimeDeps & {
   updates?: { checker: UpdateChecker; updater: UpdaterClient };
   /** Einmal-Code für die Ersteinrichtung (wird beim Start erzeugt und geloggt). */
   setupCode: { get(): string | null; clear(): void };
+  /** Spracherkennung und Sprachausgabe der App-API. Standard: die Endpunkte aus den Einstellungen; Tests setzen einen Ersatz ein. */
+  speech?: SpeechService;
+};
+
+/**
+ * Schlüssel des Aufrufers für die Bremse gegen Passwort-Raten. Hinter einem Reverse Proxy zählt der letzte Eintrag
+ * von X-Forwarded-For (den hat der Proxy angehängt); die vorderen Einträge kann der Client frei setzen.
+ * Die Bremse pro Konto (unabhängig von der Adresse) fängt den Rest ab.
+ */
+export const clientKey = (c: Context): string => {
+  try {
+    return c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() || getConnInfo(c).remote.address || "?";
+  } catch {
+    return "?";
+  }
 };
 
 export async function body<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T>> {
@@ -68,7 +84,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // ---- Gateway → Kern ------------------------------------------------------------
   const inboundSchema = z.object({
-    channel: z.enum(["teams", "discord", "telegram", "web"]),
+    channel: z.enum(["teams", "discord", "telegram", "web", "app"]),
     channelUserId: z.string().min(1),
     channelUserName: z.string().optional(),
     conversationId: z.string().min(1),
@@ -88,7 +104,7 @@ export function createApp(deps: AppDeps): Hono {
     const b = await body(
       c,
       z.object({
-        channel: z.enum(["teams", "discord", "telegram", "web"]),
+        channel: z.enum(["teams", "discord", "telegram", "web", "app"]),
         channelUserId: z.string().min(1),
         conversationId: z.string().min(1),
         decision: z.enum(["approve", "deny"]),
@@ -97,16 +113,12 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(await decideConfirmation(deps, { ...b, confirmationId: c.req.param("id") } as ConfirmationAnswer));
   });
 
+  // ---- Mobile-App (Kanal „app“) -------------------------------------------------------
+  registerAppRoutes(app, deps);
+
   // ---- Anmeldung -------------------------------------------------------------------
   const api = new Hono<AuthVars>();
   const limiter = new RateLimiter();
-  const clientKey = (c: Context) => {
-    try {
-      return c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || getConnInfo(c).remote.address || "?";
-    } catch {
-      return "?";
-    }
-  };
 
   api.get("/auth/state", async (c) =>
     c.json({ setupRequired: await setupRequired(sql), user: await sessionUser(c, sql, deps.settings), m365Login: m365LoginActive(deps.settings) }),

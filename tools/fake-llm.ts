@@ -1,7 +1,11 @@
 /**
  * Minimaler OpenAI-kompatibler Fake-Endpunkt für Entwicklung und Tests – ohne echtes Modell.
  *  - /v1/embeddings: deterministische Bag-of-Words-Hash-Vektoren (ähnliche Texte → ähnliche Vektoren)
- *  - /v1/chat/completions: ruft bei verfügbarem Tool einmal search_knowledge auf und zitiert danach Auszug [1]
+ *  - /v1/chat/completions: ruft bei verfügbarem Tool einmal search_knowledge auf und zitiert danach Auszug [1];
+ *    „Erinnere mich in N Minuten …“ legt eine einmalige Erinnerung an, sonst „erinner…“ werktags um 8 Uhr
+ *  - /v1/audio/transcriptions (multipart): immer „Das ist eine Testaufnahme.“ (JSON bzw. Klartext bei response_format=text)
+ *  - /v1/audio/speech: ein gültiges MP3 mit ~1 s Stille (audio/mpeg)
+ * Modelle: fake-chat, fake-embed, fake-stt, fake-tts (die Modellnamen werden nicht geprüft)
  * Start: node tools/fake-llm.ts  (PORT, FAKE_DIMENSIONS)
  */
 import { createServer } from "node:http";
@@ -33,10 +37,23 @@ function usableTools(tools: Tool[], text: string): Tool[] {
   return tools.filter((t) => !isReminderTool(t) && !isEmailTool(t));
 }
 
+/** Zeitpunkt als „JJJJ-MM-TTTHH:MM“ in Ortszeit Europe/Berlin (Format des Tools reminder_create). */
+function localMinute(ms: number): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(ms)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
 /** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
 function pickTool(tools: Tool[], text: string): { name: string; arguments: string } {
-  // „Erinnere mich …“ → werktags um 8 Uhr, damit sich der Ablauf ohne echtes Modell ausprobieren lässt
+  // „Erinnere mich in 2 Minuten …“ → einmalig zur nächsten vollen Minute danach (Ortszeit Europe/Berlin),
+  // sonst werktags um 8 Uhr – damit sich der Ablauf ohne echtes Modell ausprobieren lässt
   if (tools.some((t) => t.function.name === "reminder_create")) {
+    const minutes = /in (\d+) minute/i.exec(text)?.[1];
+    if (minutes) return { name: "reminder_create", arguments: JSON.stringify({ text, at: localMinute(Date.now() + (Number(minutes) + 1) * 60_000) }) };
     return { name: "reminder_create", arguments: JSON.stringify({ text, cron: "0 8 * * 1-5" }) };
   }
   // „Schick eine Mail an test@example.com …“ → Mail an die erste Adresse im Text (sonst test@example.com)
@@ -59,7 +76,9 @@ function pickTool(tools: Tool[], text: string): { name: string; arguments: strin
 function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const messages = body.messages;
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
-  const usedTool = messages.some((m) => m.role === "tool");
+  // Nur Tool-Ergebnisse dieses Zugs zählen – ältere stehen ggf. im Verlauf (Tool-Spuren früherer Antworten)
+  const turn = messages.slice(messages.findLastIndex((m) => m.role === "user") + 1);
+  const usedTool = turn.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
   const tools = usableTools(body.tools ?? [], lastUser);
   if (messages[0]?.content?.startsWith("Du schreibst Anweisungen")) {
@@ -67,9 +86,9 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
     message = { role: "assistant", content: "Du hilfst bei Fragen rund um [Themengebiet].\n\n- Bei Störungen verweist du auf [Link zum Ticketsystem].\n- Passwörter setzt du nie selbst zurück." };
   } else if (tools.length && !usedTool) {
     message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
-  } else if (usedTool && !messages.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
+  } else if (usedTool && !turn.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben
-    const result = [...messages].reverse().find((m) => m.role === "tool")?.content ?? "";
+    const result = [...turn].reverse().find((m) => m.role === "tool")?.content ?? "";
     message = { role: "assistant", content: `Erledigt: ${result.slice(0, 300)}` };
   } else {
     const context = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && m.content?.includes("[1]"))?.content;
@@ -88,19 +107,50 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   };
 }
 
+const TRANSCRIPT = "Das ist eine Testaufnahme.";
+
+/** ~1 s Stille als MP3: MPEG-1 Layer III, 32 kbit/s, 44,1 kHz, mono; Rahmen ohne Audiodaten = Stille. */
+const SILENT_MP3 = (() => {
+  const frameLen = Math.floor((144 * 32_000) / 44_100); // 104 Byte
+  const frame = Buffer.alloc(frameLen);
+  frame.set([0xff, 0xfb, 0x10, 0xc0]);
+  return Buffer.concat(Array.from({ length: 39 }, () => frame)); // 39 × 1152 Samples ≈ 1,02 s
+})();
+
+/** Liest ein Textfeld aus einem multipart/form-data-Body (reicht für den Fake). */
+function formField(raw: Buffer, name: string): string | undefined {
+  const m = new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)\\r\\n`).exec(raw.toString("latin1"));
+  return m?.[1];
+}
+
 createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
-  const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+  const raw = Buffer.concat(chunks);
+  const isJson = (req.headers["content-type"] ?? "").includes("json");
+  const body = raw.length && isJson ? JSON.parse(raw.toString()) : {};
   const send = (status: number, data: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(data));
   };
+  if (req.url?.endsWith("/audio/transcriptions")) {
+    if (!/name="file"/.test(raw.toString("latin1"))) return send(400, { error: { message: "file fehlt" } });
+    if (formField(raw, "response_format") === "text") {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      return res.end(`${TRANSCRIPT}\n`);
+    }
+    return send(200, { text: TRANSCRIPT });
+  }
+  if (req.url?.endsWith("/audio/speech")) {
+    if (!body.input) return send(400, { error: { message: "input fehlt" } });
+    res.writeHead(200, { "content-type": "audio/mpeg", "content-length": SILENT_MP3.length });
+    return res.end(SILENT_MP3);
+  }
   if (req.url?.endsWith("/embeddings")) {
     const input: string[] = Array.isArray(body.input) ? body.input : [body.input];
     return send(200, { object: "list", model: body.model, data: input.map((t, index) => ({ object: "embedding", index, embedding: embed(t) })), usage: { prompt_tokens: 0, total_tokens: 0 } });
   }
   if (req.url?.endsWith("/chat/completions")) return send(200, chat(body));
-  if (req.url?.endsWith("/models")) return send(200, { object: "list", data: [{ id: "fake-chat", object: "model" }, { id: "fake-embed", object: "model" }] });
+  if (req.url?.endsWith("/models")) return send(200, { object: "list", data: ["fake-chat", "fake-embed", "fake-stt", "fake-tts"].map((id) => ({ id, object: "model" })) });
   send(404, { error: { message: "not found" } });
 }).listen(PORT, () => console.log(`Fake-LLM auf http://0.0.0.0:${PORT}/v1 (${DIMS} Dimensionen)`));

@@ -130,6 +130,8 @@ await Promise.all(CHANNELS.map(reconcile));
 const boss = await createBoss(env, { worker: false });
 await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
   const { channel, reminderId } = job!.data;
+  // App: Die Nachricht steht bereits im Verlauf (`messages`), die App holt sie beim nächsten Abruf selbst ab
+  if (channel === "app") return;
   try {
     if (channel === "web") throw new Error("Im Web-Chat kann der Bot nicht von sich aus schreiben");
     const running = slots[channel]?.running;

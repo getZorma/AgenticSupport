@@ -107,7 +107,9 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
 
   await sql.begin(async (tx) => {
     // Nur die Antwort landet im Verlauf – so kann die Person direkt darauf eingehen („danke, erledigt“)
-    await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${r.conversationId}, ${agent.id}, ${r.userId}, 'assistant', ${reply.text})`;
+    await tx`
+      insert into messages (conversation_id, agent_id, user_id, role, content, sources)
+      values (${r.conversationId}, ${agent.id}, ${r.userId}, 'assistant', ${reply.text}, ${reply.sources.length > 0 ? tx.json(reply.sources) : null})`;
     await tx`
       insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms, error)
       values (${r.conversationId}, ${agent.id}, ${r.userId}, ${run?.model ?? (agent.model || deps.settings.get().llm.chatModel || "?")},

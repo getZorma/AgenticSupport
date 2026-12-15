@@ -4,7 +4,10 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  deleteMessageReport,
+  listMessageReports,
   createLinkCode,
+  deleteAppData,
   describeLlmError,
   effectiveSpaceIds,
   generateInstructions,
@@ -12,10 +15,12 @@ import {
   nextCronRun,
   hashPassword,
   keepSecret,
+  listAppSessions,
   maskSecret,
   optionalEmailInputSchema,
   optionalSenderNameSchema,
   resolveAgentEmail,
+  revokeAppSessions,
   EmailInputError,
   promptAssistInputSchema,
   QUEUES,
@@ -28,7 +33,7 @@ import { body, patchSchema, removeSpaceFiles, type AppDeps } from "../app.ts";
 import type { AuthVars } from "../auth.ts";
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "nur Kleinbuchstaben, Ziffern und Bindestriche");
-const channelEnum = z.enum(["teams", "discord", "telegram", "web"]);
+const channelEnum = z.enum(["teams", "discord", "telegram", "web", "app"]);
 
 export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   const { sql, env, settings: store } = deps;
@@ -73,6 +78,8 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
       if (changed.length) await sql`delete from sessions where user_id = ${id} and method = 'm365'`;
     }
     if (Object.keys(fields).length) await sql`update users set ${sql(fields)} where id = ${id}`;
+    // Neues Passwort → alle Geräte der App müssen sich neu anmelden
+    if (b.password) await revokeAppSessions(sql, id);
     if (b.role === "user") await sql`delete from sessions where user_id = ${id}`;
     const [row] = await userSelect(sql`where u.id = ${id}`);
     if (!row) throw new HTTPException(404, { message: "Nutzer nicht gefunden" });
@@ -80,7 +87,22 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   });
   api.delete("/users/:id", async (c) => {
     if (c.get("me")?.id === c.req.param("id")) throw new HTTPException(400, { message: "Du kannst dein eigenes Konto nicht löschen" });
+    // Die App-Sitzungen verschwinden mit dem Konto; Unterhaltung und Aufnahmen der App werden mit entfernt
+    await deleteAppData(sql, env.UPLOAD_DIR, c.req.param("id"));
     await sql`delete from users where id = ${c.req.param("id")}`;
+    return c.body(null, 204);
+  });
+  // Geräte, auf denen die Person in der App angemeldet ist
+  api.get("/users/:id/app-sessions", async (c) => c.json(await listAppSessions(sql, c.req.param("id"))));
+  api.delete("/users/:id/app-sessions/:sessionId", async (c) => {
+    await revokeAppSessions(sql, c.req.param("id"), c.req.param("sessionId"));
+    return c.body(null, 204);
+  });
+  // Gemeldete Antworten aus der App (Seite „Sprache & App“); Löschen = erledigt
+  api.get("/message-reports", async (c) => c.json(await listMessageReports(sql)));
+  api.delete("/message-reports/:id", async (c) => {
+    const id = z.uuid().safeParse(c.req.param("id"));
+    if (!id.success || !(await deleteMessageReport(sql, id.data))) throw new HTTPException(404, { message: "Diese Meldung gibt es nicht (mehr)" });
     return c.body(null, 204);
   });
   api.post("/users/:id/link-codes", async (c) => c.json(await createLinkCode(sql, c.req.param("id")), 201));

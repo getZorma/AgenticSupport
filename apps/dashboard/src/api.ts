@@ -60,6 +60,8 @@ export type Me = { id: string; displayName: string; email: string };
 export type AuthState = { setupRequired: boolean; user: Me | null; m365Login: boolean };
 
 export type ChannelName = "telegram" | "discord" | "teams";
+/** Kanäle, in denen Unterhaltungen stattfinden – „app“ und „web“ haben keinen Gateway-Status. */
+export type ConversationChannel = ChannelName | "app" | "web";
 export type ChannelState = "off" | "starting" | "running" | "error";
 export type ChannelStatus = {
   channel: ChannelName;
@@ -115,12 +117,47 @@ export type MailSettings = {
   footer: string; // {name} = Agentenname, leer = keine Fußzeile
 };
 export type AssistSettings = { model: string }; // leer = Standard-Chat-Modell
+export type SpeechSettings = {
+  appEnabled: boolean;
+  sttModel: string; // leer = Spracherkennung aus
+  sttLanguage: string; // ISO-639-1, leer = automatisch
+  ttsModel: string; // leer = Sprachausgabe aus
+  ttsVoice: string;
+  ttsSpeed: number; // 0.5–2
+  maxAudioMinutes: number;
+  // optionaler eigener Endpunkt; leer = KI-Endpunkt aus „KI-Modelle“
+  baseUrl: string;
+  apiKey: string; // maskiert
+  hostIp: string;
+  ignoreTlsErrors: boolean;
+};
+export type SpeechTestResult = {
+  stt: { ok: boolean; error?: string; sample?: string } | null;
+  tts: { ok: boolean; error?: string; bytes?: number } | null;
+};
+/** Gemeldete Antwort aus der Mobile App (Kopie von Antwort und Frage zum Zeitpunkt der Meldung). */
+export type MessageReport = {
+  id: string;
+  createdAt: string;
+  messageId: string | null;
+  channel: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  content: string;
+  question: string | null;
+  reason: string;
+};
+export type AppSession = { id: string; deviceName: string; platform: string; createdAt: string; lastSeenAt: string | null; expiresAt: string };
 export type Settings = {
   llm: LlmSettings;
   knowledge: KnowledgeSettings;
   chat: ChatSettings;
   mail: MailSettings;
   assist: AssistSettings;
+  speech: SpeechSettings;
   index: { model: string; dimensions: number; textSearch: string } | null;
 };
 export type LlmTestResult = {
@@ -172,7 +209,7 @@ export type M365LoginTest = {
 
 export type Conversation = {
   id: string;
-  channel: ChannelName | "web";
+  channel: ConversationChannel;
   externalId: string;
   type: "direct" | "group";
   title: string | null;
@@ -262,7 +299,7 @@ export type Reminder = {
   userName: string;
   agentId: string;
   agentName: string;
-  channel: ChannelName | "web";
+  channel: ConversationChannel;
   conversationType: "direct" | "group";
   conversationTitle: string | null;
 };
@@ -351,7 +388,7 @@ export type McpTestResult =
 
 export const UPLOAD_EXTENSIONS = [".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".html", ".htm", ".pdf", ".docx"];
 
-export const CHANNEL_LABELS: Record<string, string> = { telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", web: "Web" };
+export const CHANNEL_LABELS: Record<string, string> = { telegram: "Telegram", discord: "Discord", teams: "Microsoft Teams", app: "App", web: "Web" };
 
 // ---- Updates ------------------------------------------------------------------
 

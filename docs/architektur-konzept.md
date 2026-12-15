@@ -151,6 +151,12 @@ Ausgehend unterstützen die Adapter Text bzw. Markdown, Streaming oder Zwischens
 
 Pro Kanal gilt **ein Bot pro Plattform, der viele Agenten bedient**, unterschieden per Erwähnung, Command oder Kanalbindung. Optional bekommen besonders wichtige globale Agenten einen eigenen Bot-Account, z. B. einen eigenen Telegram-Bot „AgentHelper IT“.
 
+### Kanal App
+
+Die Mobile-App (iOS, Android) ist ein weiterer Kanal, aber ohne Adapter im Gateway: Sie spricht direkt mit dem Server (`/api/app/v1`). Nutzer melden sich mit E-Mail und Passwort an und bekommen ein Bearer-Token (`app_sessions`, gespeichert nur als Hash). Pro Person gibt es eine Unterhaltung (`channel = 'app'`, `external_id = users.id`), die wie ein Direktchat durch den Router läuft. Agentenwahl, Rechte und Bestätigungen funktionieren wie in den anderen Kanälen.
+
+Zwei Dinge sind anders. Die App zeigt ihren Verlauf selbst an, deshalb stehen für diesen Kanal auch Befehle und Hinweise ohne Agentenlauf in `messages` (mit `agent_id = null`, also außerhalb des Verlaufs fürs Modell). Und sie bringt Sprache mit: Sprachnachrichten und längere Aufnahmen werden auf dem Server transkribiert und als Text an den Agenten gegeben, Antworten lassen sich vorlesen. Beides läuft über OpenAI-kompatible Endpunkte (`/v1/audio/transcriptions`, `/v1/audio/speech`), eingerichtet im Dashboard. Vom Bot ausgehende Nachrichten (Erinnerungen) holt die App per Abruf; das Gateway stellt für diesen Kanal nichts zu. Details: [app-api.md](app-api.md).
+
 ### Menschliches Gesprächsgefühl (kanalübergreifend)
 
 Die Logik liegt im Kern (`humanize.ts`), damit sich alle Plattformen gleich anfühlen:

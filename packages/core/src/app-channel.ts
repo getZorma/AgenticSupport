@@ -1,7 +1,9 @@
 /**
  * Kanal „App“ (Mobile-App). Anders als Telegram, Discord und Teams hängt die App nicht am Gateway, sondern spricht direkt
- * mit dem Server (`/api/app/v1`, Vertrag: docs/app-api.md). Fachlich bleibt sie ein Kanal: Pro Person gibt es eine
- * Unterhaltung (`conversations.channel = 'app'`, `external_id = users.id`), Nachrichten laufen durch denselben Router.
+ * mit dem Server (`/api/app/v1`, Vertrag: docs/app-api.md). Fachlich bleibt sie ein Kanal: Pro Person und Agent gibt es
+ * einen eigenen Chat (`conversations.channel = 'app'`, `external_id = <users.id>:<agents.id>`, Agent fest), Nachrichten
+ * laufen durch denselben Router. Die frühere gemeinsame Unterhaltung (`external_id = users.id`) bleibt nur für Personen
+ * ohne erreichbaren Agenten; Migration 016 hat ihren Verlauf auf die Agenten-Chats verteilt.
  * Hier liegt, was nur die App braucht: Sitzungen, der anzeigbare Verlauf und die Idempotenz über die `clientId`.
  */
 import { randomBytes } from "node:crypto";
@@ -14,7 +16,7 @@ import { decideConfirmation, type MessageLog } from "./confirmation-flow.ts";
 import { APPROVE_LABEL, DENY_LABEL } from "./confirmations.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
-import { currentAgent, processInbound, type MessageAudio } from "./router.ts";
+import { appAgentChatId, currentAgent, processInbound, type MessageAudio } from "./router.ts";
 import type { RuntimeDeps } from "./runtime.ts";
 import { hashPassword, sha256, verifyPassword } from "./secrets.ts";
 
@@ -99,31 +101,73 @@ export async function ensureAppIdentity(sql: Sql, user: Pick<User, "id" | "displ
 
 export type AppUser = { id: string; displayName: string; email: string };
 export type AppAgent = { slug: string; name: string; description: string };
-export type AppProfile = { user: AppUser; currentAgent: AppAgent | null; agents: (AppAgent & { personal: boolean })[] };
+/** Letzte Nachricht im Chat mit einem Agenten (Vorschau in der Agentenwahl; `id` für „ungelesen“ in der App). */
+export type AppLastMessage = { id: string; role: "user" | "assistant"; text: string; createdAt: string };
+export type AppProfile = {
+  user: AppUser;
+  currentAgent: AppAgent | null;
+  agents: (AppAgent & { personal: boolean; lastMessage: AppLastMessage | null })[];
+};
 
 export const toAppUser = (u: Pick<User, "id" | "displayName" | "email">): AppUser => ({ id: u.id, displayName: u.displayName, email: u.email ?? "" });
 const toAppAgent = (a: Agent): AppAgent => ({ slug: a.slug, name: a.name, description: a.description });
 
-/** Die Unterhaltung der Person in der App – als Nachricht für den Router. */
-export const appInbound = (user: Pick<User, "id" | "displayName">, text: string): InboundMessage => ({
+/** ID der Unterhaltung: Chat mit dem Agenten bzw. ohne Agent die frühere gemeinsame Unterhaltung. */
+export const appConversationKey = (userId: string, agentId: string | undefined) => (agentId ? appAgentChatId(userId, agentId) : userId);
+
+/** Ein Chat der Person in der App – als Nachricht für den Router. Mit `agentId` antwortet dort immer dieser Agent. */
+export const appInbound = (user: Pick<User, "id" | "displayName">, text: string, agentId?: string): InboundMessage => ({
   channel: APP_CHANNEL,
   channelUserId: user.id,
   channelUserName: user.displayName,
-  conversationId: user.id,
+  conversationId: appConversationKey(user.id, agentId),
   conversationType: "direct",
   text,
 });
+
+const PREVIEW_CHARS = 200;
 
 export async function appProfile(deps: RuntimeDeps, userId: string): Promise<AppProfile | undefined> {
   const { sql } = deps;
   const [user] = await sql<User[]>`select ${USER_COLUMNS(sql)} from users u where u.id = ${userId}`;
   if (!user) return undefined;
-  const [current, agents] = await Promise.all([currentAgent(deps, user, appInbound(user, "")), listUsableAgents(sql, user.id)]);
+  const [current, agents, last] = await Promise.all([
+    currentAgent(deps, user, appInbound(user, "")),
+    listUsableAgents(sql, user.id),
+    sql<{ externalId: string; id: string; role: "user" | "assistant"; text: string; createdAt: Date }[]>`
+      select c.external_id, m.id, m.role, left(coalesce(m.display_text, m.content), ${PREVIEW_CHARS}) as text, m.created_at
+      from conversations c
+      join lateral (select * from messages m where m.conversation_id = c.id order by m.id desc limit 1) m on true
+      where c.channel = ${APP_CHANNEL} and c.external_id like ${`${user.id}:%`}`,
+  ]);
+  const lastByAgent = new Map(last.map((r) => [r.externalId.slice(user.id.length + 1).toLowerCase(), r]));
   return {
     user: toAppUser(user),
     currentAgent: current ? toAppAgent(current) : null,
-    agents: agents.map((a) => ({ ...toAppAgent(a), personal: a.visibility === "personal" })),
+    agents: agents.map((a) => {
+      const m = lastByAgent.get(a.id.toLowerCase());
+      return {
+        ...toAppAgent(a),
+        personal: a.visibility === "personal",
+        lastMessage: m ? { id: String(m.id), role: m.role, text: m.text, createdAt: m.createdAt.toISOString() } : null,
+      };
+    }),
   };
+}
+
+/**
+ * Welcher Chat gemeint ist: mit `slug` der Chat mit diesem Agenten (`undefined`, wenn die Person ihn nicht nutzen darf),
+ * ohne den Chat mit dem aktuellen Agenten der Person (ältere App-Versionen kennen nur einen Chat). Ist gar kein Agent
+ * erreichbar, bleibt es bei der früheren gemeinsamen Unterhaltung (`agentId` fehlt).
+ */
+export async function resolveAppChat(deps: RuntimeDeps, user: User, slug: string | undefined): Promise<{ agentId?: string } | undefined> {
+  const { sql } = deps;
+  if (slug !== undefined) {
+    const agent = await getAgentBySlug(sql, slug);
+    return agent && (await canUseAgent(sql, user.id, agent.id)) ? { agentId: agent.id } : undefined;
+  }
+  const current = await currentAgent(deps, user, appInbound(user, ""));
+  return current ? { agentId: current.id } : {};
 }
 
 /** Wie `/agent <name>`: legt den Standard-Agenten der Person fest, `null` = zurück zum Standard. `false`: Agent nicht erreichbar. */
@@ -193,9 +237,13 @@ const MESSAGES = (sql: Sql) => sql`
           from tool_confirmations t where t.message_id = m.id and t.status = 'pending' and t.expires_at > now()) as confirmations
   from messages m left join agents a on a.id = m.agent_id`;
 
-/** Bedingung „gehört zur App-Unterhaltung dieser Person“. Ohne Unterhaltung trifft sie nichts. */
+/** Bedingung „gehört zu einem App-Chat dieser Person“ (egal mit welchem Agenten). Ohne Unterhaltung trifft sie nichts. */
 const inAppConversation = (sql: Sql, userId: string) =>
-  sql`m.conversation_id = (select id from conversations where channel = ${APP_CHANNEL} and external_id = ${userId})`;
+  sql`m.conversation_id in (select id from conversations where channel = ${APP_CHANNEL} and ${ownAppConversations(sql, userId)})`;
+const ownAppConversations = (sql: Sql, userId: string) => sql`(external_id = ${userId} or external_id like ${`${userId}:%`})`;
+/** Bedingung „gehört zu genau diesem Chat“. */
+const inAppChat = (sql: Sql, userId: string, agentId: string | undefined) =>
+  sql`m.conversation_id = (select id from conversations where channel = ${APP_CHANNEL} and external_id = ${appConversationKey(userId, agentId)})`;
 
 export type AppMessagesPage = { messages: AppMessage[]; hasMore: boolean };
 
@@ -204,9 +252,13 @@ export type AppMessagesPage = { messages: AppMessage[]; hasMore: boolean };
  * danach (für den regelmäßigen Abruf). `hasMore` gilt in Blätterrichtung: ohne `after` gibt es ältere Nachrichten als
  * diese Seite, mit `after` weitere neuere (dann mit `after` = letzte ID dieser Seite weiterholen).
  */
-export async function listAppMessages(sql: Sql, userId: string, p: { before?: string; after?: string; limit?: number } = {}): Promise<AppMessagesPage> {
+export async function listAppMessages(
+  sql: Sql,
+  userId: string,
+  p: { agentId?: string; before?: string; after?: string; limit?: number } = {},
+): Promise<AppMessagesPage> {
   const limit = Math.min(Math.max(Math.trunc(p.limit ?? 50), 1), 200);
-  const mine = inAppConversation(sql, userId);
+  const mine = inAppChat(sql, userId, p.agentId);
   const before = p.before === undefined ? sql`` : sql`and m.id < ${p.before}`;
   if (p.after !== undefined) {
     const rows = await sql<AppMessageRow[]>`${MESSAGES(sql)} where ${mine} and m.id > ${p.after} ${before} order by m.id limit ${limit + 1}`;
@@ -295,10 +347,10 @@ async function storedResult(sql: Sql, userId: string, clientId: string, uploadDi
 export async function sendAppMessage(
   deps: RuntimeDeps,
   user: Pick<User, "id" | "displayName">,
-  input: { text: string; clientId: string; audio?: MessageAudio; displayText?: string },
+  input: { text: string; clientId: string; agentId?: string; audio?: MessageAudio; displayText?: string },
 ): Promise<AppSendResult> {
   await ensureAppIdentity(deps.sql, user);
-  const result = await processInbound(deps, appInbound(user, input.text), {
+  const result = await processInbound(deps, appInbound(user, input.text, input.agentId), {
     record: {
       userId: user.id,
       clientId: input.clientId,
@@ -318,13 +370,18 @@ export type AppConfirmationResult = { notice: string; settled: "approved" | "den
 export async function decideAppConfirmation(deps: RuntimeDeps, user: Pick<User, "id" | "displayName">, confirmationId: string, decision: ConfirmationDecision): Promise<AppConfirmationResult> {
   const { sql } = deps;
   await ensureAppIdentity(sql, user);
+  // Die Anfrage steht in einem der Chats der Person – in welchem, weiß nur die Anfrage selbst
+  const [chat] = await sql<{ externalId: string }[]>`
+    select c.external_id from tool_confirmations t join conversations c on c.id = t.conversation_id
+    where t.id = ${confirmationId} and c.channel = ${APP_CHANNEL} and ${ownAppConversations(sql, user.id)}`;
+  const conversationId = chat?.externalId ?? user.id;
   const log: MessageLog = { replyIds: [] };
-  const outcome = await decideConfirmation(deps, { channel: APP_CHANNEL, channelUserId: user.id, conversationId: user.id, confirmationId, decision }, log);
-  if (outcome.reply && log.replyIds.length === 0) {
+  const outcome = await decideConfirmation(deps, { channel: APP_CHANNEL, channelUserId: user.id, conversationId, confirmationId, decision }, log);
+  if (outcome.reply && log.replyIds.length === 0 && chat) {
     // Antwort ohne Agentenlauf (z. B. Assistent nicht mehr erreichbar): gehört trotzdem in den Verlauf
     const [stored] = await sql<{ id: string }[]>`
       insert into messages (conversation_id, user_id, role, content)
-      select id, ${user.id}, 'assistant', ${outcome.reply.text} from conversations where channel = ${APP_CHANNEL} and external_id = ${user.id}
+      select id, ${user.id}, 'assistant', ${outcome.reply.text} from conversations where channel = ${APP_CHANNEL} and external_id = ${conversationId}
       returning id`;
     if (stored) log.replyIds.push(stored.id);
   }
@@ -435,11 +492,11 @@ export function recordingMessage(p: { durationMs: number; transcript: string; no
   ].join("\n");
 }
 
-/** Löscht die App-Unterhaltung einer Person samt Aufnahmen und vorgelesenen Antworten (wenn ihr Konto gelöscht wird). */
+/** Löscht die App-Chats einer Person samt Aufnahmen und vorgelesenen Antworten (wenn ihr Konto gelöscht wird). */
 export async function deleteAppData(sql: Sql, uploadDir: string, userId: string): Promise<void> {
   const rows = await sql<{ id: string; audio: MessageAudio | null }[]>`
     delete from messages m where ${inAppConversation(sql, userId)} returning m.id, m.audio`;
-  await sql`delete from conversations where channel = ${APP_CHANNEL} and external_id = ${userId}`;
+  await sql`delete from conversations where channel = ${APP_CHANNEL} and ${ownAppConversations(sql, userId)}`;
   await Promise.all(rows.flatMap((r) => (r.audio ? [rm(appAudioFile(uploadDir, r.audio), { force: true })] : [])));
   await removeSpeechCache(uploadDir, new Set(rows.map((r) => String(r.id))));
 }

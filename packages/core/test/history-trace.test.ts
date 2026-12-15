@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { historyMessages, type HistoryMessage } from "../src/index.ts";
+import { historyMessages, withToolCallIds, type HistoryMessage } from "../src/index.ts";
 
 const trace = (n: number) => [
   { role: "assistant" as const, content: null, tool_calls: [{ id: `c${n}`, type: "function" as const, function: { name: "pve__stop", arguments: "{}" } }] },
@@ -28,4 +28,29 @@ test("historyMessages: ohne Verlauf unverändert", () => {
     { role: "user", content: "hi" },
     { role: "assistant", content: "hallo" },
   ]);
+});
+
+test("withToolCallIds: leere und doppelte IDs werden ersetzt, gültige bleiben", () => {
+  const call = (id: string) => ({ id, type: "function" as const, function: { name: "x", arguments: "{}" } });
+  const out = withToolCallIds([call("a"), call(""), call("a")]);
+  assert.equal(out[0]?.id, "a");
+  assert.match(out[1]!.id, /^call_\w+$/);
+  assert.match(out[2]!.id, /^call_\w+$/);
+  assert.notEqual(out[1]!.id, out[2]!.id);
+});
+
+test("historyMessages: gespeicherter Verlauf ohne Tool-Call-ID bekommt passende IDs", () => {
+  const broken = [
+    { role: "assistant" as const, content: null, tool_calls: [{ id: "", type: "function" as const, function: { name: "pve__stop", arguments: "{}" } }] },
+    { role: "tool" as const, tool_call_id: "", content: "token" },
+  ];
+  const out = historyMessages([{ role: "assistant", content: "ok", toolTrace: broken }]);
+  const id = (out[0] as { tool_calls: { id: string }[] }).tool_calls[0]!.id;
+  assert.ok(id);
+  assert.deepEqual(out[1], { role: "tool", tool_call_id: id, content: "token" });
+});
+
+test("historyMessages: Tool-Ergebnis ohne zuordenbaren Aufruf lässt den Verlauf weg", () => {
+  const out = historyMessages([{ role: "assistant", content: "ok", toolTrace: [{ role: "tool", tool_call_id: "", content: "x" }] }]);
+  assert.deepEqual(out, [{ role: "assistant", content: "ok" }]);
 });

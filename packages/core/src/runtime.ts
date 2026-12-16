@@ -3,10 +3,30 @@ import type { ConfirmationRequest, SourceRef } from "@zorma/channel-sdk";
 import type { Agent } from "./agents.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Sql } from "./db.ts";
-import type { ChatMessage, ChatTool, Llm } from "./llm.ts";
+import type { ChatCompletion, ChatMessage, ChatTool, Llm } from "./llm.ts";
 import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
 import { inlineCitations, splitIntoBubbles } from "./humanize.ts";
 import { loadAgentToolbox, type McpToolbox, type ToolCallLog } from "./mcp.ts";
+import { sqlComputerStore } from "./computers.ts";
+import {
+  COMPUTER_GRANTED_RESULT,
+  COMPUTER_MAX_CALLS_PER_STEP,
+  COMPUTER_RUN_BUDGET_MS,
+  COMPUTER_SERVER,
+  COMPUTER_TOOL_NAMES,
+  COMPUTER_UNCONFIRMABLE_RESULT,
+  COMPUTER_USE_GRANT,
+  COMPUTER_WAITING_RESULT,
+  COMPUTER_KEEP_SCREENSHOTS,
+  computerConfirmationSummary,
+  computerPrompt,
+  ComputerSession,
+  computerToolsFor,
+  isScreenshotMessage,
+  trimScreenshots,
+  type ComputerDeps,
+  type ComputerPromptInfo,
+} from "./computer-use.ts";
 import {
   confirmationRequest,
   confirmationSummary,
@@ -84,10 +104,12 @@ export type RuntimeDeps = {
   loadToolbox?: (agent: Agent, reserved: string[]) => Promise<McpToolbox>;
   /** Austauschbar für Tests; Standard: Tabelle `tool_confirmations`. */
   confirmations?: ConfirmationStore;
+  /** Computer-Use; ohne diese Angabe bekommt kein Agent die Tools `computer_*`. */
+  computers?: ComputerDeps;
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES];
 
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
@@ -103,6 +125,8 @@ export async function loadHistory(sql: Sql, conversationId: string, agentId: str
 }
 
 const MAX_TOOL_STEPS = 8;
+/** Wie im Systemprompt, wenn weder Lauf noch Einstellungen eine Zeitzone nennen. */
+const DEFAULT_TIME_ZONE = "Europe/Berlin";
 /** Nur die Tool-Verläufe der letzten Antworten werden erneut mitgeschickt (Token-Budget). */
 const REPLAYED_TRACES = 2;
 /** Längere Tool-Ergebnisse werden im gespeicherten Verlauf gekürzt. */
@@ -225,9 +249,16 @@ export function buildSystemPrompt(
   agent: Agent,
   userName: string,
   now = new Date(),
-  opts: { hasTools?: boolean; confirmTools?: boolean; reminders?: boolean; email?: { address: string; userEmail: string | null; scheduled?: boolean; senderName?: string }; timeZone?: string } = {},
+  opts: {
+    hasTools?: boolean;
+    confirmTools?: boolean;
+    reminders?: boolean;
+    email?: { address: string; userEmail: string | null; scheduled?: boolean; senderName?: string };
+    computer?: ComputerPromptInfo;
+    timeZone?: string;
+  } = {},
 ): string {
-  const timeZone = opts.timeZone ?? "Europe/Berlin";
+  const timeZone = opts.timeZone ?? DEFAULT_TIME_ZONE;
   const firstName = userName.split(/\s+/)[0] ?? userName;
   const du = agent.addressForm === "du";
   return [
@@ -268,6 +299,7 @@ export function buildSystemPrompt(
       ].join("\n"),
     opts.reminders && reminderPrompt(),
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
+    opts.computer && computerPrompt(opts.computer),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
     .filter(Boolean)
@@ -275,6 +307,7 @@ export function buildSystemPrompt(
 }
 
 export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunOutput> {
+  const startedAt = Date.now();
   const { agent } = input;
   const canSearch = agent.retrievalMode !== "off" && input.spaceIds.length > 0;
   const searchTools = agent.retrievalMode === "tool" && canSearch ? [SEARCH_TOOL] : [];
@@ -282,22 +315,62 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const reminderTools = reminders ? [...REMINDER_TOOLS] : [];
   const sender = agent.email && deps.mailer ? { id: agent.id, name: emailSenderName(agent), email: agent.email } : undefined;
   const email = sender ? { sender, origin: input.email ?? { userId: null, conversationId: null, userEmail: null } } : undefined;
+  const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
+  // Computer-Use: nur mit deps.computers und einem zugewiesenen, aktiven Computer
+  let session: ComputerSession | undefined;
+  if (deps.computers && agent.computerId) {
+    const store = deps.computers.store ?? sqlComputerStore(deps.sql, deps.settings.secrets);
+    const computer = await store.get(agent.computerId);
+    // Zeitzone des Desktops stets aus den Einstellungen, nicht aus dem Lauf: Eine abweichende Zeitzone (z. B. einer älteren
+    // Erinnerung) würde die Spezifikation ändern, und der Manager würde den Container samt offener Seiten neu erstellen
+    if (computer?.enabled) session = new ComputerSession({ computers: deps.computers, store, timeZone: deps.settings.get().chat?.timezone ?? DEFAULT_TIME_ZONE }, computer);
+  }
+  const computerTools = session ? computerToolsFor(session.computer) : [];
   const reserved = reservedToolNames();
-  const toolbox = await toolboxLoader(deps)(agent, reserved);
   try {
-    return await runLoop(deps, input, { canSearch, tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...toolbox.definitions()], toolbox, reminders, email });
+    const toolbox = await toolboxLoader(deps)(agent, reserved);
+    try {
+      return await runLoop(deps, input, {
+        canSearch,
+        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...computerTools, ...toolbox.definitions()],
+        toolbox,
+        reminders,
+        email,
+        computer: session,
+        timeZone,
+        startedAt,
+      });
+    } finally {
+      await toolbox.close();
+    }
   } finally {
-    await toolbox.close();
+    await session?.close();
   }
 }
 
 async function runLoop(
   deps: RuntimeDeps,
   input: RunInput,
-  ctx: { canSearch: boolean; tools: ChatTool[]; toolbox: McpToolbox; reminders: ReminderContext | undefined; email: { sender: EmailSender; origin: EmailContext } | undefined },
+  ctx: {
+    canSearch: boolean;
+    tools: ChatTool[];
+    toolbox: McpToolbox;
+    reminders: ReminderContext | undefined;
+    email: { sender: EmailSender; origin: EmailContext } | undefined;
+    /** Computer dieses Laufs (Computer-Use), sonst undefined. */
+    computer: ComputerSession | undefined;
+    timeZone: string | undefined;
+    /** Beginn des Laufs (Date.now()) für das Zeitbudget mit Computer. */
+    startedAt: number;
+  },
 ): Promise<RunOutput> {
   const { agent } = input;
-  const { toolbox } = ctx;
+  const { toolbox, computer: session, timeZone } = ctx;
+  const maxSteps = session ? session.computer.maxSteps : MAX_TOOL_STEPS;
+  const requesterFirstName = input.userName.split(/\s+/)[0] ?? input.userName;
+  // Die Person hat die Nutzung des Computers für diese Anfrage freigegeben (Fortsetzung nach der Bestätigung)
+  let computerGranted = false;
+  let limitNoted = false;
   const model = agent.model || deps.settings.get().llm.chatModel;
   const sources = new SourceRegistry();
   const usage = { prompt: 0, completion: 0 };
@@ -311,17 +384,48 @@ async function runLoop(
   let markupNudged = false;
   const toolTrace: ChatMessage[] = [];
 
-  const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: toolbox.hasConfirmedTools && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: toolbox.hasConfirmedTools && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
 
   const grants: ApprovalGrant[] = [];
-  if (input.resume) {
+  if (input.resume && isComputerResume(input.resume)) {
+    // Bestätigte Nutzung des Computers bzw. bestätigter Shell-Befehl. Nichts davon kommt in toolTrace.
+    const { resume } = input;
+    let result: string;
+    let ok = false;
+    let screenshot = false;
+    if (!session) {
+      result = "Der Computer ist nicht mehr verfügbar (entfernt oder deaktiviert). Es wurde nichts ausgeführt.";
+      log.push({ name: resume.functionName, server: COMPUTER_SERVER, ok: false, ms: 0 });
+    } else {
+      computerGranted = true;
+      const r =
+        resume.expect.toolName === COMPUTER_USE_GRANT
+          ? // Der gehaltene Aufruf läuft nicht: Der Bildschirm kann sich seitdem geändert haben
+            await session.call("computer_screenshot", "{}")
+          : await session.call("computer_exec", JSON.stringify(resume.arguments));
+      ok = r.ok;
+      screenshot = r.screenshot;
+      result = resume.expect.toolName === COMPUTER_USE_GRANT && r.ok ? COMPUTER_GRANTED_RESULT : r.text;
+      log.push(session.log.at(-1)!);
+    }
+    toolCalls++;
+    await resume.onExecuted?.({ text: result, ok });
+    messages.push(...toolCallTrace(resume.functionName, resume.arguments, result));
+    const shot = screenshot ? await session?.screenshotMessage() : undefined;
+    if (shot) messages.push(shot);
+    messages.push({
+      role: "system",
+      content: session
+        ? "Die Person hat die Nutzung des Computers für diese Anfrage per Button freigegeben. Führe die Aufgabe aus dem Gespräch jetzt aus und berichte ehrlich, was der Bildschirm zeigt."
+        : "Die Person hat die Nutzung des Computers per Button bestätigt, aber der Computer ist nicht mehr verfügbar. Das Ergebnis steht oben. Sag der Person ehrlich, dass nichts ausgeführt wurde.",
+    });
+  } else if (input.resume) {
     // Nach der Bestätigung führt das Programm den gehaltenen Aufruf aus; das Modell sieht nur das echte Ergebnis
     const { resume } = input;
     const ref = toolbox.ref(resume.functionName);
@@ -361,22 +465,46 @@ async function runLoop(
   const tools = ctx.tools.length > 0 ? ctx.tools : undefined;
 
   for (let step = 0; ; step++) {
-    const completion = await deps.llm.chat({
-      model,
-      messages,
-      tools: step < MAX_TOOL_STEPS ? tools : undefined,
-      temperature: agent.temperature,
-    });
+    // Mit Computer zusätzlich ein Zeitbudget: Die Kanal-Adapter warten höchstens 180 s auf eine Antwort
+    const canUseTools = step < maxSteps && !(session && Date.now() - ctx.startedAt >= COMPUTER_RUN_BUDGET_MS);
+    if (!canUseTools && session?.used && !limitNoted) {
+      limitNoted = true;
+      messages.push({
+        role: "system",
+        content:
+          "Das Schritt- bzw. Zeitlimit für diese Anfrage ist erreicht. Du kannst den Computer jetzt nicht weiter bedienen. " +
+          "Fasse kurz zusammen, was erledigt ist und was noch offen ist. Die Person kann dich bitten weiterzumachen.",
+      });
+    }
+    let completion: ChatCompletion;
+    try {
+      completion = await deps.llm.chat({
+        model,
+        messages,
+        tools: canUseTools ? tools : undefined,
+        temperature: agent.temperature,
+      });
+    } catch (err) {
+      // Anmeldung, Rate-Limit, Zeitlimit und Serverfehler haben nichts mit dem Bild zu tun
+      const status = (err as { status?: unknown } | null)?.status;
+      const unrelated = typeof status === "number" && (status >= 500 || [401, 403, 408, 429].includes(status));
+      if (unrelated || !messages.some(isScreenshotMessage)) throw err;
+      throw new Error(
+        "Computer-Use: Das Modell hat den Screenshot nicht angenommen. Der Agent braucht ein Modell mit Bildeingabe (Vision) und Tool-Calling. " +
+          `Ursprünglicher Fehler: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      );
+    }
     usage.prompt += completion.usage?.prompt_tokens ?? 0;
     usage.completion += completion.usage?.completion_tokens ?? 0;
     const msg = completion.choices[0]?.message;
     if (!msg) throw new Error("Leere Antwort vom Sprachmodell");
 
     const calls = withToolCallIds((msg.tool_calls ?? []).filter((c) => c.type === "function"));
-    if (calls.length === 0 || step >= MAX_TOOL_STEPS) {
+    if (calls.length === 0 || !canUseTools) {
       if (msg.content && leakedToolCallMarkup(msg.content)) {
         // Der Tool-Aufruf kam als Text statt strukturiert an und wurde nicht ausgeführt: einmal neu anstoßen
-        if (!markupNudged && step < MAX_TOOL_STEPS) {
+        if (!markupNudged && canUseTools) {
           markupNudged = true;
           messages.push({
             role: "system",
@@ -391,7 +519,7 @@ async function runLoop(
       let raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
       if (ctx.email && deps.mailer && emailsDelivered === 0 && claimsEmailSent(raw)) {
         // Das Modell meldet einen Versand, den es nicht gab: einmal korrigieren lassen, sonst ehrlich kennzeichnen
-        if (!emailNudged && step < MAX_TOOL_STEPS) {
+        if (!emailNudged && canUseTools) {
           emailNudged = true;
           messages.push({ role: "assistant", content: raw });
           messages.push({
@@ -423,6 +551,9 @@ async function runLoop(
     messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: calls });
     const traced = calls.filter((c) => toolbox.has(c.function.name));
     if (traced.length > 0) toolTrace.push({ role: "assistant", content: null, tool_calls: traced });
+    let computerCalls = 0;
+    let grantRequested = false;
+    let wantScreenshot = false;
     for (const call of calls) {
       toolCalls++;
       let result: string;
@@ -453,6 +584,54 @@ async function runLoop(
         if (ok) emailsDelivered++;
         else lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
+      } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
+        const fn = call.function.name;
+        const args = parseArguments(call.function.arguments);
+        const { computer } = session;
+        const holdExec = fn === "computer_exec" && computer.allowShell && computer.requireConfirmation && typeof args?.command === "string";
+        const holdUse = fn !== "computer_exec" && computer.requireConfirmation && !computerGranted && !!args;
+        if (++computerCalls > COMPUTER_MAX_CALLS_PER_STEP) {
+          result = `Nicht ausgeführt: höchstens ${COMPUTER_MAX_CALLS_PER_STEP} Computer-Aktionen pro Zug. Sieh dir erst den Bildschirm an.`;
+          log.push({ name: fn, server: COMPUTER_SERVER, ok: false, ms: 0 });
+        } else if ((holdExec || holdUse) && !input.confirm) {
+          result = COMPUTER_UNCONFIRMABLE_RESULT;
+          log.push({ name: fn, server: COMPUTER_SERVER, ok: false, ms: 0, confirm: "blocked" });
+        } else if (holdUse && grantRequested) {
+          result = COMPUTER_WAITING_RESULT;
+        } else if ((holdExec || holdUse) && input.confirm && args) {
+          // Freigabe pro Anfrage (erster Aufruf) bzw. jeder Shell-Befehl einzeln
+          const summary = computerConfirmationSummary({
+            kind: holdExec ? "exec" : "use",
+            computerName: computer.name,
+            agentName: agent.name,
+            ...(holdExec ? { command: String(args.command) } : {}),
+            requesterFirstName,
+            ...(input.confirm.group ? { group: true } : {}),
+          });
+          const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+          const { id, expiresAt } = await store.create({
+            userId: input.confirm.userId,
+            conversationId: input.confirm.conversationId,
+            agentId: agent.id,
+            spaceIds: input.spaceIds,
+            serverId: null,
+            serverSlug: COMPUTER_SERVER,
+            toolName: holdExec ? "computer_exec" : COMPUTER_USE_GRANT,
+            functionName: fn,
+            toolCallId: call.id,
+            arguments: args,
+            summary,
+          });
+          if (holdUse) grantRequested = true;
+          held.push({ id, summary, expiresAt });
+          result = PENDING_RESULT;
+          log.push({ name: fn, server: COMPUTER_SERVER, ok: true, ms: 0, confirm: "pending" });
+        } else {
+          const r = await session.call(fn, call.function.arguments);
+          result = r.text;
+          if (r.screenshot) wantScreenshot = true;
+          log.push(session.log.at(-1)!);
+        }
       } else if (toolbox.has(call.function.name)) {
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
@@ -464,7 +643,7 @@ async function runLoop(
             result = UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
-            const summary = confirmationSummary({ ref, args, requesterFirstName: input.userName.split(/\s+/)[0] ?? input.userName, ...(input.confirm.group ? { group: true } : {}) });
+            const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
             const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
             const { id, expiresAt } = await store.create({
               userId: input.confirm.userId,
@@ -511,7 +690,24 @@ async function runLoop(
         confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt)),
       };
     }
+    if (session && wantScreenshot) {
+      // Tool-Nachrichten sind reiner Text: Der Bildschirm kommt als eine user-Nachricht nach allen Tool-Ergebnissen des Zugs
+      const shot = await session.screenshotMessage();
+      if (shot) messages.push(shot);
+      // Die Tool-Ergebnisse kündigen ein Bild an: ehrlich sagen, wenn keines kommt
+      else messages.push({ role: "system", content: "Der Screenshot des Computers konnte gerade nicht erstellt werden. Ruf computer_screenshot auf, bevor du weitermachst." });
+      trimScreenshots(messages, COMPUTER_KEEP_SCREENSHOTS);
+    }
   }
+}
+
+/** Fortsetzung nach der Bestätigung einer Computer-Nutzung bzw. eines Shell-Befehls (§7.6). */
+function isComputerResume(resume: ResumeCall): boolean {
+  return (
+    resume.expect.serverId === null &&
+    (resume.expect.toolName === COMPUTER_USE_GRANT || resume.expect.toolName === "computer_exec") &&
+    COMPUTER_TOOL_NAMES.includes(resume.functionName)
+  );
 }
 
 /** Tool-Argumente als Objekt – `undefined`, wenn das Modell kein gültiges JSON-Objekt geliefert hat (dann führt nichts aus). */

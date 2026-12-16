@@ -154,7 +154,7 @@ test("withFooter ersetzt {name} und lässt leere Fußzeilen weg", () => {
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: "it@firma.de", emailSenderName: null,
+  email: "it@firma.de", emailSenderName: null, computerId: null,
 };
 
 test("buildSystemPrompt nennt Adresse und Tool nur mit email-Option", () => {

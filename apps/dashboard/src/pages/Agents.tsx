@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
-import { Bot, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
-import { api, errorMessage, type Agent, type AgentInput, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
+import { Bot, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
+import { api, errorMessage, type Agent, type AgentInput, type Computer, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
   ConfirmButton,
@@ -58,6 +58,7 @@ const emptyAgent: AgentInput = {
   emailSenderName: null,
   spaceIds: [],
   mcpServerIds: [],
+  computerId: null,
 };
 
 export function AgentsPage() {
@@ -67,6 +68,7 @@ export function AgentsPage() {
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => api.get<Group[]>("/groups") });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
   const mcpServers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => api.get<McpServer[]>("/mcp-servers") });
+  const computers = useQuery({ queryKey: ["computers"], queryFn: () => api.get<Computer[]>("/computers") });
   const [editing, setEditing] = useState<Agent | "new">();
   const [trying, setTrying] = useState<Agent>();
   const qc = useQueryClient();
@@ -135,6 +137,12 @@ export function AgentsPage() {
                       {a.mcpServerIds.length} MCP-Server
                     </Chip>
                   )}
+                  {a.computerId && (
+                    <Chip size="sm" variant="soft">
+                      <Laptop className="size-3" aria-hidden />
+                      Computer
+                    </Chip>
+                  )}
                   {a.email && (
                     <Chip size="sm" variant="soft">
                       <Mail className="size-3" aria-hidden />
@@ -175,6 +183,7 @@ export function AgentsPage() {
           users={users.data ?? []}
           groups={groups.data ?? []}
           mcpServers={mcpServers.data ?? []}
+          computers={computers.data ?? []}
           existingSlugs={(agents.data ?? []).map((a) => a.slug)}
           onClose={() => setEditing(undefined)}
         />
@@ -190,6 +199,7 @@ function AgentDialog({
   users,
   groups,
   mcpServers,
+  computers,
   existingSlugs,
   onClose,
 }: {
@@ -198,6 +208,7 @@ function AgentDialog({
   users: User[];
   groups: Group[];
   mcpServers: McpServer[];
+  computers: Computer[];
   existingSlugs: string[];
   onClose: () => void;
 }) {
@@ -205,7 +216,7 @@ function AgentDialog({
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
   const senderDomain = settings.data?.mail.senderDomain ?? "";
   const models = useQuery({ queryKey: ["models"], queryFn: () => api.get<{ models: string[] }>("/models"), retry: false, staleTime: 60_000 });
-  const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent } : { ...emptyAgent }));
+  const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent, computerId: agent.computerId ?? null } : { ...emptyAgent }));
   const [slugTouched, setSlugTouched] = useState(!!agent);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<AgentInput>) => setForm((f) => ({ ...f, ...patch }));
@@ -261,6 +272,7 @@ function AgentDialog({
     if (ok) {
       await qc.invalidateQueries({ queryKey: ["agents"] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
+      void qc.invalidateQueries({ queryKey: ["computers"] });
       onClose();
     }
   };
@@ -463,9 +475,46 @@ function AgentDialog({
               )}
             </>
           )}
+          <ComputerSelect computers={computers} agentId={agent?.id} value={form.computerId} onChange={(computerId) => set({ computerId })} />
         </Tabs.Panel>
       </Tabs>
     </Dialog>
+  );
+}
+
+/** Auswahl des Computers (Computer-Use). Anderen Agenten zugewiesene Computer sind ausgegraut. */
+function ComputerSelect({ computers, agentId, value, onChange }: { computers: Computer[]; agentId?: string; value: string | null; onChange: (v: string | null) => void }) {
+  if (computers.length === 0 && !value)
+    return (
+      <Hint>
+        Noch keine Computer angelegt. Unter <strong>Computer</strong> legst du einen Linux-Desktop mit Browser an, den der Agent danach selbst bedienen kann.
+      </Hint>
+    );
+  const selected = computers.find((c) => c.id === value);
+  return (
+    <>
+      <SelectField
+        label="Computer"
+        value={value ?? "none"}
+        onChange={(v) => onChange(v === "none" ? null : v)}
+        options={[
+          { id: "none", label: "Kein Computer" },
+          ...computers.map((c) => {
+            const taken = !!c.agentId && c.agentId !== agentId;
+            return {
+              id: c.id,
+              label: c.name,
+              description: taken ? `Gehört ${c.agentName ?? "einem anderen Agenten"}` : c.enabled ? undefined : "Deaktiviert",
+              disabled: taken,
+            };
+          }),
+        ]}
+        description="Der Agent bedient diesen Computer selbst. Braucht ein Modell mit Bildeingabe und Tool-Calling."
+      />
+      {selected && !selected.requireConfirmation && (
+        <Hint tone="warning">Dieser Computer ist ohne Bestätigung eingestellt: Der Agent bedient ihn, ohne dass die fragende Person es vorher freigibt.</Hint>
+      )}
+    </>
   );
 }
 

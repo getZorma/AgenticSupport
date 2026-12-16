@@ -15,7 +15,8 @@
 #
 #  Optionen:
 #    --port <port|ip:port>      Port des Dashboards bei der Erstinstallation (Standard 8080)
-#    --images <datei.tar.gz>    Images aus einer Datei laden statt aus der Registry (ohne Internet)
+#    --images <datei.tar.gz>    Images aus einer Datei laden statt aus der Registry (ohne Internet); mehrfach möglich,
+#                               mit --computers zusätzlich zorma-computer-images-<version>.tar.gz
 #    --image <name:tag>         Anderes Image verwenden, z. B. aus einer eigenen Registry
 #    --mail-hostname <fqdn>     Hostname des Mail-Dienstes für den E-Mail-Versand der Agenten (Standard: hostname -f);
 #                               sollte zum PTR-Eintrag der öffentlichen IP passen
@@ -24,6 +25,9 @@
 #    --mail-relay-user <name>   Benutzer für den Relayhost (das Passwort wird abgefragt)
 #    --no-updater               Dienst "updater" abschalten (Updates dann nur per ./setup.sh update, nicht im Dashboard);
 #                               --updater schaltet ihn wieder ein. Er hat Zugriff auf Docker, siehe docs/betrieb.md
+#    --computers                Dienst "computers" einschalten: Agenten können eigene Linux-Desktops bedienen (Computer-Use).
+#                               Er hat Zugriff auf Docker, siehe docs/betrieb.md; --no-computers schaltet ihn wieder ab
+#                               und entfernt die Computer-Container (die Volumes bleiben)
 #
 #  setup.sh erzeugt docker-compose.yml und .env selbst. Beide muss niemand bearbeiten – alles
 #  Weitere (KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer) wird im Dashboard eingerichtet.
@@ -43,8 +47,8 @@ say() { printf '• %s\n' "$*"; }
 die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 
 # --- Argumente ----------------------------------------------------------------
-cmd=install; port=""; images_archive=""; image_override=""; restore_from=""; logs_service=""
-mail_hostname=""; mail_relay=""; mail_relay_user=""; updater_mode=""
+cmd=install; port=""; images_archives=(); image_override=""; restore_from=""; logs_service=""
+mail_hostname=""; mail_relay=""; mail_relay_user=""; updater_mode=""; computers_mode=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     install) cmd=install ;;
@@ -53,19 +57,21 @@ while [[ $# -gt 0 ]]; do
     restore) cmd=restore; restore_from=${2:-}; shift || true ;;
     logs) cmd=logs; [[ ${2:-} && ${2:0:1} != - ]] && { logs_service=$2; shift; } ;;
     --port) port=${2:?--port braucht einen Wert}; shift ;;
-    --images) images_archive=${2:?--images braucht eine Datei}; shift ;;
+    --images) images_archives+=("${2:?--images braucht eine Datei}"); shift ;;
     --image) image_override=${2:?--image braucht einen Wert}; shift ;;
     --mail-hostname) mail_hostname=${2:?--mail-hostname braucht einen Wert}; shift ;;
     --mail-relay) mail_relay=${2:?--mail-relay braucht einen Wert (host:port oder none)}; shift ;;
     --mail-relay-user) mail_relay_user=${2:?--mail-relay-user braucht einen Wert}; shift ;;
     --updater) updater_mode=on ;;
     --no-updater) updater_mode=off ;;
+    --computers) computers_mode=on ;;
+    --no-computers) computers_mode=off ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unbekannte Option: $1 (Hilfe: ./setup.sh --help)" ;;
   esac
   shift
 done
-[[ -n $images_archive ]] && images_archive=$(realpath "$images_archive")
+for i in "${!images_archives[@]}"; do images_archives[i]=$(realpath "${images_archives[i]}"); done
 [[ -n $restore_from ]] && restore_from=$(realpath "$restore_from")
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -94,6 +100,18 @@ env_set() {
   cat "$tmp" > .env
   rm -f "$tmp"
 }
+# COMPOSE_PROFILES ist eine kommagetrennte Liste (updater, computers). profile_set schaltet einen Eintrag ein oder aus
+# und lässt die übrigen unverändert.
+profile_set() {
+  local name=$1 state=$2 p items=() out=()
+  IFS=',' read -r -a items <<< "$(env_get COMPOSE_PROFILES)"
+  for p in ${items[@]+"${items[@]}"}; do
+    [[ -n $p && $p != "$name" ]] && out+=("$p")
+  done
+  [[ $state == on ]] && out+=("$name")
+  env_set COMPOSE_PROFILES "$(IFS=,; echo "${out[*]-}")"
+}
+profile_on() { [[ ",$(env_get COMPOSE_PROFILES)," == *",$1,"* ]]; }
 # Ist der Benutzer (noch) nicht in der Gruppe docker, läuft Docker über sudo
 DOCKER_SUDO=0
 docker() { if [[ $DOCKER_SUDO == 1 ]]; then sudo docker "$@"; else command docker "$@"; fi; }
@@ -110,7 +128,7 @@ as_root() {
 # Installiert Docker Engine und Compose-Plugin mit dem offiziellen Skript von get.docker.com
 install_docker() {
   say "Docker ist nicht (vollständig) installiert – wird jetzt über https://get.docker.com installiert …"
-  [[ -n $images_archive ]] && say "Hinweis: Dafür braucht der Server Internet. Ohne Internet Docker vorher manuell installieren."
+  [[ ${#images_archives[@]} -gt 0 ]] && say "Hinweis: Dafür braucht der Server Internet. Ohne Internet Docker vorher manuell installieren."
   command -v curl > /dev/null || die "curl fehlt – bitte installieren (z. B. apt install curl) und setup.sh erneut ausführen."
   local tmp
   tmp=$(mktemp)
@@ -225,11 +243,57 @@ configure_updater() {
   env_set ZORMA_UPDATER_IMAGE "$updater_image"
   if [[ $EMBEDDED == 1 && $ZORMA_RELEASE_URL != @@* ]]; then env_set ZORMA_RELEASE_URL "$ZORMA_RELEASE_URL"; fi
   if [[ $updater_mode == on ]]; then
-    env_set COMPOSE_PROFILES updater
+    profile_set updater on
   elif [[ $updater_mode == off ]]; then
-    env_set COMPOSE_PROFILES ""
+    profile_set updater off
   elif [[ $fresh == 1 && $EMBEDDED == 1 ]]; then
-    env_set COMPOSE_PROFILES updater
+    profile_set updater on
+  fi
+}
+
+# Abschnitt der .env für Computer-Use (Dienst "computers" und Desktop-Image, siehe docs/computer-use.md)
+computers_env_block() {
+  cat << 'EOF'
+
+# Computer für Agenten (Dienst "computers" mit Zugriff auf Docker). Ein-/Ausschalten: ./setup.sh --computers / --no-computers
+# ZORMA_COMPUTERS_IMAGE ist der Manager, ZORMA_COMPUTER_IMAGE der Linux-Desktop, den er pro Computer startet.
+ZORMA_COMPUTERS_IMAGE=
+ZORMA_COMPUTER_IMAGE=
+# Obergrenzen (Standardwerte): Anzahl Computer, CPU-Kerne und RAM in MB pro Computer
+# ZORMA_COMPUTERS_MAX=5
+# ZORMA_COMPUTERS_MAX_CPUS=4
+# ZORMA_COMPUTERS_MAX_MEMORY_MB=8192
+EOF
+}
+
+# Computer-Use: standardmäßig aus, auch bei Neuinstallationen – danach gilt die Wahl des Admins.
+# Die Image-Variablen stehen immer in der .env, weil Compose die Datei unabhängig vom Profil auswertet.
+configure_computers() {
+  if [[ $computers_mode == on ]]; then
+    [[ -S /var/run/docker.sock ]] || die "Computer-Use braucht den Docker-Socket /var/run/docker.sock, er ist auf diesem Host nicht vorhanden."
+  fi
+  grep -q '^ZORMA_COMPUTERS_IMAGE=' .env || computers_env_block >> .env
+  env_set ZORMA_COMPUTERS_IMAGE "$computers_image"
+  env_set ZORMA_COMPUTER_IMAGE "$computer_image"
+  if [[ $computers_mode == on ]]; then
+    profile_set computers on
+  elif [[ $computers_mode == off ]]; then
+    profile_set computers off
+  fi
+}
+
+# Computer abschalten: Manager und alle Computer-Container entfernen. Die Volumes (Browser-Profile, Anmeldungen) bleiben.
+stop_computers() {
+  local ids=()
+  compose --profile computers rm -sf computers > /dev/null 2>&1 || true
+  mapfile -t ids < <(docker ps -aq --filter label=zorma.computer)
+  if [[ ${#ids[@]} -gt 0 ]]; then
+    docker rm -f "${ids[@]}" > /dev/null
+    say "Computer-Container entfernt."
+  fi
+  if [[ -n $(docker volume ls -q --filter label=zorma.computer) ]]; then
+    say "Die Daten der Computer (Volumes) bleiben erhalten. Auflisten: docker volume ls -q --filter label=zorma.computer"
+    say "Löschen: docker volume rm \$(docker volume ls -q --filter label=zorma.computer)"
   fi
 }
 
@@ -245,6 +309,7 @@ upgrade_env() {
   env_set ZORMA_MAIL_IMAGE "$mail_image"
   grep -q '^MAIL_HOSTNAME=' .env || mail_env_block >> .env
   configure_updater
+  configure_computers
 }
 
 # Mail-Hostname und Relayhost aus den Optionen bzw. mit Standardwerten in die .env übernehmen
@@ -310,9 +375,12 @@ all_images_present() {
 
 # --- Images -------------------------------------------------------------------------
 provide_images() {
-  if [[ -n $images_archive ]]; then
-    say "Images werden aus $(basename "$images_archive") geladen …"
-    docker load -i "$images_archive" > /dev/null
+  local archive
+  if [[ ${#images_archives[@]} -gt 0 ]]; then
+    for archive in "${images_archives[@]}"; do
+      say "Images werden aus $(basename "$archive") geladen …"
+      docker load -i "$archive" > /dev/null
+    done
   elif [[ $EMBEDDED == 0 ]]; then
     say "Image wird aus dem Quellcode gebaut (beim ersten Mal dauert das einige Minuten) …"
     docker build -q -t "$image" . > /dev/null
@@ -323,7 +391,26 @@ provide_images() {
     say "Images sind bereits vorhanden ($image)."
   else
     say "Images werden geladen ($image) …"
-    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen und neben dem App- und dem -mail-Image auch das -updater-Image bereitstellen (oder --no-updater verwenden), ohne Internet die Option --images verwenden."
+    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen und neben dem App- und dem -mail-Image auch das -updater-Image bereitstellen (oder --no-updater verwenden), mit --computers zusätzlich -computers und -computer (oder --no-computers verwenden), ohne Internet die Option --images verwenden."
+  fi
+  provide_computer_images
+}
+
+# Das Desktop-Image gehört zu keinem Compose-Dienst (der Manager erstellt die Container), compose pull holt es also nicht.
+# Das Manager-Image kommt wie mail und updater über Compose bzw. aus dem Quellcode.
+provide_computer_images() {
+  profile_on computers || return 0
+  if [[ $EMBEDDED == 0 && ${#images_archives[@]} -eq 0 ]]; then
+    say "Computer-Images werden aus dem Quellcode gebaut (das Desktop-Image dauert beim ersten Mal einige Minuten) …"
+    docker build -q -t "$computers_image" deploy/computers > /dev/null
+    docker build -q -t "$computer_image" deploy/computer > /dev/null
+  elif docker image inspect "$computer_image" > /dev/null 2>&1; then
+    say "Computer-Image ist bereits vorhanden ($computer_image)."
+  elif [[ ${#images_archives[@]} -gt 0 ]]; then
+    die "Das Computer-Image $computer_image fehlt in den angegebenen Dateien. Zusätzlich zorma-computer-images-${image##*:}.tar.gz mit --images angeben (oder --no-computers verwenden)."
+  else
+    say "Computer-Image wird geladen ($computer_image, rund 400 MB) …"
+    docker pull -q "$computer_image" > /dev/null || die "Das Computer-Image $computer_image konnte nicht geladen werden. Bei einer eigenen Registry das Image ...-computer bereitstellen, ohne Internet die Option --images mit zorma-computer-images-${image##*:}.tar.gz verwenden (oder --no-computers verwenden)."
   fi
 }
 
@@ -355,6 +442,7 @@ backup() {
   mkdir -p "$target"
   chmod 700 backups "$target"
   compose exec -T postgres pg_dump -U zorma -d zorma -Fc > "$target/zorma.dump"
+  # Die Volumes der Computer (Browser-Profile, Anmeldungen) sind bewusst nicht Teil des Backups.
   [[ $mode == full ]] && tar -czf "$target/uploads.tar.gz" -C data uploads
   cp .env "$target/env.backup" # enthält SECRET_KEY – ohne ihn sind gespeicherte Tokens nicht lesbar
   say "Backup unter $dir/$target"
@@ -406,6 +494,9 @@ install() {
   mail_image="${image}-mail"
   # Updater für Updates aus dem Dashboard: ebenfalls gleiche Registry und Version, Tag mit Suffix -updater
   updater_image="${image}-updater"
+  # Computer für Agenten: Manager (Dienst "computers", Suffix -computers) und Linux-Desktop (Suffix -computer)
+  computers_image="${image}-computers"
+  computer_image="${image}-computer"
 
   if [[ $first == 1 ]]; then
     say "Neue Installation in $dir"
@@ -425,6 +516,7 @@ install() {
   write_compose
   upgrade_env
   configure_mail "$first"
+  [[ $computers_mode == off ]] && stop_computers
   prepare_dirs
   provide_images
   say "Dienste werden gestartet …"
@@ -451,6 +543,14 @@ install() {
   echo "  Backup:  ./setup.sh backup"
   echo
   print_mail_hints
+  if profile_on computers; then print_computers_hints; fi
+}
+
+# Hinweis zum Einrichten der Computer (nur bei aktivem Profil)
+print_computers_hints() {
+  echo "  Computer für Agenten: im Dashboard unter \"Computer\" einen Desktop anlegen und im Agenten (Reiter Tools) zuweisen."
+  echo "  Der Dienst hat Zugriff auf Docker; Hinweise zur Absicherung und Firewall: docs/betrieb.md. Abschalten: ./setup.sh --no-computers"
+  echo
 }
 
 # Hinweise zu den DNS-Einträgen, die der E-Mail-Versand der Agenten für die Zustellbarkeit braucht
@@ -492,7 +592,7 @@ self_update() {
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
   rm -f "$tmp"  # exec führt den EXIT-Trap nicht aus
-  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater}
+  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater} ${computers_mode:+--$([[ $computers_mode == on ]] || echo no-)computers}
 }
 
 case $cmd in

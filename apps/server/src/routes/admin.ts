@@ -318,6 +318,8 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     emailSenderName: optionalSenderNameSchema.default(null),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
+    /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten. */
+    computerId: z.uuid().nullable().default(null),
   });
   const ownerCheck = (b: { visibility?: string; ownerUserId?: string | null; ownerGroupId?: string | null }) => {
     if (b.visibility === "personal" && !b.ownerUserId) throw new HTTPException(400, { message: "Persönliche Agenten brauchen eine Besitzerin bzw. einen Besitzer" });
@@ -343,6 +345,13 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const [taken] = await sql<{ id: string }[]>`select id from agents where email = ${email} and (${agentId}::uuid is null or id <> ${agentId}::uuid) limit 1`;
     if (taken) throw new HTTPException(409, { message: "Diese E-Mail-Adresse hat schon ein anderer Agent" });
   };
+  /** Ein Computer gehört höchstens einem Agenten. Unbekannte Computer fängt der Fremdschlüssel ab (400). */
+  const checkComputerFree = async (computerId: string | null | undefined, agentId: string | null) => {
+    if (!computerId) return;
+    const [taken] = await sql<{ name: string }[]>`
+      select name from agents where computer_id = ${computerId} and (${agentId}::uuid is null or id <> ${agentId}::uuid) limit 1`;
+    if (taken) throw new HTTPException(409, { message: `Dieser Computer ist schon dem Agenten ${taken.name} zugewiesen` });
+  };
   const selectAgents = (where = sql``) => sql`
     select a.*,
            coalesce((select array_agg(x.space_id) from agent_spaces x where x.agent_id = a.id), '{}') as space_ids,
@@ -356,11 +365,12 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const owners = ownerCheck(b);
     b.email = resolveEmail(b.email)!;
     await checkEmailFree(b.email, null);
+    await checkComputerFree(b.computerId, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email}, ${b.emailSenderName})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
@@ -378,6 +388,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
     if (fields.email !== undefined) fields.email = resolveEmail(fields.email)!;
     await checkEmailFree(fields.email, id);
+    await checkComputerFree(fields.computerId, id);
     if (fields.visibility !== undefined || fields.ownerUserId !== undefined || fields.ownerGroupId !== undefined) {
       Object.assign(fields, ownerCheck({ ...current, ...fields }));
     }

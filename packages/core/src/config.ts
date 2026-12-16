@@ -28,6 +28,10 @@ const envSchema = z.object({
   ZORMA_RELEASE_URL: z.string().optional(),
   /** Dienst `updater`, der Updates aus dem Dashboard ausführt. */
   UPDATER_URL: z.string().default("http://updater:8090"),
+  /** Dienst `computers` (Manager der Desktop-Container für Computer-Use). */
+  COMPUTERS_URL: z.string().default("http://computers:8091"),
+  /** Feste Steuer-API eines Fake-Computers (Entwicklung); dann wird der Manager nicht benutzt. */
+  COMPUTER_DEV_URL: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

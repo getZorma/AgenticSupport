@@ -110,7 +110,7 @@ Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
 - Interne Tools: `kb.search`, `kb.propose`, `memory.*`, `agent.delegate`
 - **MCP** als Standard für externe Tools (HTTPS-MCP-Server), zusätzlich OpenAPI-Import.
 - Credentials liegen verschlüsselt im Kern. Pro Tool gibt es Berechtigungen, die festlegen, welcher Agent und welche Rolle ein Tool nutzen dürfen.
-- Optional später: eine Code- bzw. Browser-Sandbox (E2B, Docker) nach dem Vorbild von Rakazo.
+- **Computer-Use (Browser-Sandbox, umgesetzt):** Ein Agent kann einen eigenen Linux-Desktop in einem Docker-Container bedienen (Tools `computer_*`: Screenshot, Klick, Tippen, Tasten, Scrollen, optional Shell). Siehe unten und [computer-use.md](computer-use.md). Eine reine Code-Sandbox (E2B o. Ä.) steht weiter aus.
 
 ### 2.8 Routinen
 Zeitgesteuerte oder ereignisgesteuerte Läufe (Cron, Webhook), z. B. eine tägliche Zusammenfassung in einen Teams-Kanal. Sie laufen über dieselbe Runtime mit einer Service-Identität.
@@ -206,6 +206,16 @@ Bei **Wiki.js** wird per GraphQL-API (API-Key) synchronisiert. Neue und geänder
 | `worker` | Indexierung, Wiki.js-Sync (Cron) | `./data/uploads` |
 | `gateway` | Telegram, Discord und Teams in einem Prozess. Welche Kanäle laufen, wird im Dashboard festgelegt | – |
 | `mail` | Postfix für ausgehende E-Mails der Agenten (eigenes Image aus `deploy/mail`, Tag `<Version>-mail`) | `./data/mail` |
+| `updater` | Updates aus dem Dashboard (Image aus `deploy/updater`, Tag `<Version>-updater`). Zugriff auf den Docker-Socket, Profil `updater` | – |
+| `computers` | Manager für Computer-Use (Image aus `deploy/computers`, Tag `<Version>-computers`). Zugriff auf den Docker-Socket, Profil `computers`, standardmäßig aus. Erstellt die Desktop-Container `zorma-computer-<id>` (Image `deploy/computer`, Tag `<Version>-computer`, Netz `zorma_computers`, Volume je Computer) | Docker-Volumes `zorma-computer-<id>-home` |
+
+**Computer-Use.** Im Dashboard angelegte **Computer** (`computers`, Migration 017) sind Linux-Desktops (Xvfb, Openbox, Firefox ESR), die je höchstens einem Agenten gehören (`agents.computer_id`, eindeutig). Weil der Docker-Socket faktisch Root bedeutet, bekommt ihn weder `server` noch `worker`, sondern ein eigener Dienst `computers` (Manager, Profil `computers`, standardmäßig aus, `./setup.sh --computers`). Er erstellt, startet und stoppt die Desktop-Container (Image `…-computer`, kein Compose-Dienst) aus einer festen, eng geprüften Menge an Anfragen (Anmeldung mit `INTERNAL_API_TOKEN`) und ist ohne Datenbank und ohne Zustand. Die Desktop-Container hängen nur im Netz `zorma_computers`, in dem außer ihnen nur `server` und `worker` sind. Im Container läuft eine kleine Steuer-API (Node, Port 8700, Token pro Computer): Screenshot (JPEG, höchstens 1280 Pixel breit), Aktionen über xdotool, optional `/exec`, und die Durchreichung der VNC-Verbindung.
+
+- **Ablauf:** Die Runtime (`computer-use.ts`) bietet dem Modell bei einem Agenten mit aktivem Computer die Tools `computer_*` an. Beim ersten Aufruf belegt sie den Computer (Lease mit Ablaufzeit und Heartbeat in der Tabelle `computers`, damit Server und Worker nicht gleichzeitig zugreifen), lässt den Manager den Container starten und wartet auf die Steuer-API. Nach jedem Zug mit Aktionen hängt sie **einen** Screenshot als `user`-Nachricht mit Bild an den Verlauf. Nur die letzten drei bleiben, ältere werden durch einen Platzhalter ersetzt. **Bilddaten werden nirgends gespeichert** (weder in `messages` noch in `runs` oder `tool_confirmations`); das Modell braucht Bildeingabe und Tool-Calling. Jede Aktion steht als `ToolCallLog` mit `server: "computer"` im Protokoll.
+- **Leerlauf:** Gestoppt wird nach einer einstellbaren Zeit durch einen Timer im **Server**, der Nutzung und offene Live-Ansichten kennt. Container und Volume (Browser-Profil) bleiben, *Zurücksetzen* löscht beides.
+- **Live-Ansicht:** Das Dashboard zeigt den Desktop per noVNC. Der Server reicht den WebSocket (`/api/v1/computers/<id>/vnc`) nach Prüfung von Admin-Sitzung und `Origin` mit dem Token des Computers an dessen Steuer-API durch, ohne Cookies weiterzugeben. Es gibt pro Computer einen Port und ein Token, kein VNC-Passwort.
+- **Bestätigung:** Mit der Einstellung `require_confirmation` (Standard an) gibt die Person die Nutzung **pro Anfrage** frei, Shell-Befehle einzeln. Die bestehende Mechanik (`tool_confirmations`, Server-Slug `computer`) bleibt unverändert. In automatischen Läufen ist der Computer dann gesperrt.
+- **Sicherheit:** Der Computer gilt als nicht vertrauenswürdig (Prompt-Injection über Bildschirminhalte ist nicht vollständig vermeidbar). Gegenmaßnahmen: gehärteter Container (keine Capabilities, nur lesbares Dateisystem, UID 1000, Limits), Manager mit festem Image und Obergrenzen, Token pro Computer verschlüsselt, Schritt- und Zeitlimit (150 s wegen der 180 s der Kanal-Adapter), Protokoll, Live-Ansicht. Ausgehender Verkehr der Computer (Internet, Kundennetz, Docker-Host) ist **nicht gefiltert**. Die Betriebsdoku empfiehlt eine Firewall (`DOCKER-USER`). Ein Allowlist-Proxy ist offen.
 
 **E-Mail-Versand.** Ein Agent kann eine eigene Absenderadresse (`agents.email`, eindeutig) bekommen. Dann erhält er das eingebaute Tool `email_send`, das wie die Erinnerungs-Tools in der Tool-Schleife der Runtime behandelt wird. Server und Worker übergeben die Mail per SMTP (`SMTP_URL`, Standard `smtp://mail:25`) an den Dienst `mail`. Postfix stellt direkt an die Mailserver der Empfänger zu, optional über einen Relayhost. Er nimmt nur Verbindungen aus dem Docker-Netz an und veröffentlicht keinen Port. Seine Konfiguration entsteht beim Start vollständig aus Umgebungsvariablen, denn der Installer liefert keine weiteren Dateien mit. Jeder Versuch wird in `emails` protokolliert, auch von AgentHelper blockierte. Gegen Missbrauch (Prompt-Injection, Datenabfluss) gibt es Limits pro Agent, eine optionale Allowlist für Empfänger-Domains, höchstens 5 Mails pro Anfrage und eine KI-Fußzeile.
 
@@ -237,6 +247,10 @@ packages/
   channel-sdk/       # Nachrichtenformat und Client für Adapter → Server
 deploy/
   mail/              # Postfix-Image (Alpine) für den E-Mail-Versand, Konfiguration über Umgebungsvariablen
+  updater/           # Updater-Dienst für Updates aus dem Dashboard
+  computers/         # Manager-Dienst für Computer-Use (Docker-Socket, erstellt die Desktop-Container)
+  computer/          # Image des Desktop-Containers: Xvfb, Openbox, Firefox, Steuer-API (Node)
+tools/               # Fakes für Entwicklung und Tests: fake-llm, fake-mcp, fake-computer
 ```
 
 ## 6. Abgrenzung zu bestehenden Lösungen

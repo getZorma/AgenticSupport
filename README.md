@@ -10,6 +10,7 @@ KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über
 - **Tools über MCP:** Externe Systeme (Ticketsystem, CRM, Kalender …) werden als MCP-Server angebunden. Pro Server wird festgelegt, welche Tools freigegeben sind, pro Agent, welche Server er nutzen darf.
 - **E-Mail-Versand:** Agenten mit eigener Adresse verschicken auf Wunsch E-Mails (nur Text, nur ausgehend) über einen mitgelieferten Postfix-Dienst, optional über einen Relay. Limits, Empfänger-Allowlist, KI-Fußzeile und ein Protokoll im Dashboard begrenzen den Missbrauch.
 - **Updates im Dashboard:** Neue Versionen werden unter Einstellungen › Updates angezeigt und mit einem Klick installiert (Datenbank-Backup, neue Images, Neustart). Dafür läuft ein schlanker Updater-Dienst mit Docker-Zugriff, abschaltbar mit `./setup.sh --no-updater`.
+- **Computer-Use (optional):** Agenten können einen eigenen Linux-Desktop mit Browser bedienen: Sie sehen den Bildschirm, klicken und tippen. Die Computer laufen als abgeschottete Container und werden im Dashboard angelegt und Agenten zugewiesen. Standardmäßig aus, einschalten mit `./setup.sh --computers`. Dafür läuft ein zweiter Dienst mit Docker-Zugriff, siehe [Betriebshandbuch](docs/betrieb.md#computer-für-agenten-computer-use) und [Spezifikation](docs/computer-use.md).
 - **Wissensquellen:** Datei-Upload (Markdown, Text, HTML, PDF, DOCX) und Wiki.js, indexiert in Postgres mit pgvector. Die Suche kombiniert Vektor- und Volltextsuche, Antworten kommen mit Quellenangaben.
 
 ## Struktur
@@ -24,8 +25,11 @@ packages/core          Domänenlogik, DB-Migrationen, Wissen, Rechte, Router
 packages/channel-sdk   Nachrichtenformat und Client für die Adapter
 deploy/mail            Postfix-Image für den E-Mail-Versand der Agenten
 deploy/updater         Updater-Dienst für Updates aus dem Dashboard
+deploy/computers       Manager-Dienst für Computer-Use (erstellt die Desktop-Container, nur mit Profil „computers“)
+deploy/computer        Image des Desktop-Containers (Xvfb, Firefox, Steuer-API) für Computer-Use
 tools/fake-llm.ts      OpenAI-kompatibler Fake für Entwicklung und Tests
 tools/fake-mcp.ts      Demo-MCP-Server für Entwicklung und Tests
+tools/fake-computer.ts Fake-Computer (Steuer-API ohne Desktop) für Entwicklung und Tests
 ```
 
 ## Schnellstart
@@ -48,5 +52,6 @@ mit Co-Author- oder „Generated with“-Zeilen und Werkzeughinweisen ab; im Aus
 - [Betriebshandbuch](docs/betrieb.md): Installation, Einrichtung im Dashboard, Kanäle
 - [Architekturkonzept](docs/architektur-konzept.md)
 - [Dashboard-API](docs/dashboard-api.md)
+- [Computer-Use](docs/computer-use.md): Spezifikation für Computer, die Agenten bedienen
 - [App-API](docs/app-api.md): Schnittstelle der Mobile-App (Kanal „App“)
 - [Recherche bestehender Agent-Frameworks](docs/recherche-agent-frameworks.md)

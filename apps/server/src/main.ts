@@ -1,11 +1,28 @@
 import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
+import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { APP_VERSION, createBoss, createDeliveryTracker, createLlm, createSmtpMailer, createSql, createUpdateChecker, createUpdaterClient, loadEnv, migrate, sendJob, SettingsStore } from "@zorma/core";
+import {
+  APP_VERSION,
+  createBoss,
+  createComputerDeps,
+  createComputerIdleSweeper,
+  createDeliveryTracker,
+  createLlm,
+  createSmtpMailer,
+  createSql,
+  createUpdateChecker,
+  createUpdaterClient,
+  loadEnv,
+  migrate,
+  sendJob,
+  SettingsStore,
+} from "@zorma/core";
 import { createApp } from "./app.ts";
 import { setupRequired } from "./auth.ts";
 import { importLegacyEnv } from "./legacy-env.ts";
+import { attachVncProxy } from "./vnc-proxy.ts";
 
 const env = loadEnv();
 const sql = createSql(env);
@@ -31,6 +48,9 @@ const mailDelivery = createDeliveryTracker({
 });
 mailDelivery.start();
 
+// Computer-Use: Manager der Desktop-Container (bzw. Fake-Computer in der Entwicklung)
+const computers = createComputerDeps(env);
+
 const dashboardDir = env.DASHBOARD_DIR ?? fileURLToPath(new URL("../../dashboard/dist/", import.meta.url));
 const app = createApp({
   sql,
@@ -43,6 +63,7 @@ const app = createApp({
     checker: createUpdateChecker({ current: APP_VERSION, releaseUrl: env.ZORMA_RELEASE_URL }),
     updater: createUpdaterClient({ url: env.UPDATER_URL, token: env.INTERNAL_API_TOKEN }),
   },
+  computers,
   enqueue: (queue, data) => sendJob(boss, queue, data),
   setupCode: { get: () => setupCode, clear: () => void (setupCode = null) },
 });
@@ -51,7 +72,19 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: "0.0.0.0" }, 
   console.log(`AgentHelper-Server lauscht auf Port ${info.port}${existsSync(dashboardDir) ? " (mit Dashboard)" : ""}`),
 );
 
+// Live-Ansicht der Computer (WebSocket) und Leerlauf-Stopp; Computer mit offener Live-Ansicht laufen weiter
+const vnc = attachVncProxy(server as Server, { sql, settings, computers });
+const computerSweeper = createComputerIdleSweeper({
+  sql,
+  manager: computers.manager,
+  isViewed: (id) => vnc.viewers(id) > 0,
+  onError: (err) => console.warn("[computer] Leerlauf-Prüfung fehlgeschlagen:", err instanceof Error ? err.message : err),
+});
+computerSweeper.start();
+
 const shutdown = async () => {
+  computerSweeper.stop();
+  vnc.close();
   server.close();
   mailDelivery.stop();
   await boss.stop({ graceful: true });

@@ -48,7 +48,11 @@ export async function destroySession(c: Context, sql: Sql): Promise<void> {
  * Microsoft-Sitzungen eine eingeschaltete Microsoft-Anmeldung.
  */
 export async function sessionUser(c: Context, sql: Sql, store: SettingsStore): Promise<Me | null> {
-  const token = getCookie(c, SESSION_COOKIE);
+  return sessionUserByToken(sql, store, getCookie(c, SESSION_COOKIE));
+}
+
+/** Wie `sessionUser`, aber ohne Hono-Kontext (z. B. beim WebSocket-Upgrade der Live-Ansicht). */
+export async function sessionUserByToken(sql: Sql, store: SettingsStore, token: string | undefined): Promise<Me | null> {
   if (!token) return null;
   const [row] = await sql<(Me & { lastSeenAt: Date; method: LoginMethod })[]>`
     select u.id, u.display_name, u.email, s.last_seen_at, s.method from sessions s join users u on u.id = s.user_id

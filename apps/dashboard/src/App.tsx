@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { AlarmClock, Bot, BookOpen, Cpu, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
+import { AlarmClock, Bot, BookOpen, Cpu, Laptop, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { BrandMark, Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
@@ -16,6 +16,7 @@ import { UsersPage } from "./pages/Users.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { RunsPage } from "./pages/Runs.tsx";
 import { ToolsPage } from "./pages/Tools.tsx";
+import { ComputersPage } from "./pages/Computers.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { EmailsPage } from "./pages/Emails.tsx";
 import { useUpdateStatus } from "./pages/Updates.tsx";
@@ -60,6 +61,7 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
       { to: "/agenten", label: "Agenten", icon: Bot },
       { to: "/wissen", label: "Wissen", icon: BookOpen },
       { to: "/tools", label: "Tools (MCP)", icon: Plug },
+      { to: "/computer", label: "Computer", icon: Laptop },
       { to: "/erinnerungen", label: "Erinnerungen", icon: AlarmClock },
       { to: "/emails", label: "E-Mails", icon: Mail },
     ],
@@ -150,6 +152,7 @@ function Shell({ user }: { user: string }) {
             <Route path="/agenten" element={<AgentsPage />} />
             <Route path="/wissen" element={<KnowledgePage />} />
             <Route path="/tools" element={<ToolsPage />} />
+            <Route path="/computer" element={<ComputersPage />} />
             <Route path="/erinnerungen" element={<RemindersPage />} />
             <Route path="/emails" element={<EmailsPage />} />
             <Route path="/kanaele" element={<ChannelsPage />} />

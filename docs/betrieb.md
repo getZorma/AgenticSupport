@@ -2,7 +2,7 @@
 
 ## 1. Voraussetzungen
 
-- Linux-Server (amd64), z. B. Ubuntu, Debian, RHEL/Rocky/Alma oder Fedora. Empfohlen: 2 vCPU, 4 GB RAM plus Speicher für Dokumente.
+- Linux-Server (amd64), z. B. Ubuntu, Debian, RHEL/Rocky/Alma oder Fedora. Empfohlen: 2 vCPU, 4 GB RAM plus Speicher für Dokumente. Mit Computer-Use (siehe „Computer für Agenten“) kommen pro **laufendem** Computer 2 GB RAM und 2 CPU-Kerne dazu (einstellbar), außerdem rund 1,5 GB Plattenplatz für das Desktop-Image (Download rund 400 MB).
 - `curl` und Root-Rechte (als root oder per sudo).
 - **Docker muss nicht vorinstalliert sein.** Fehlt Docker oder das Compose-Plugin, installiert `setup.sh` beides über das offizielle Skript von get.docker.com und startet den Dienst. Ohne Internet muss Docker vorher manuell installiert werden.
 - Ein OpenAI-kompatibler KI-Endpunkt des Kunden mit einem **Chat-Modell** und einem **Embedding-Modell** (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI).
@@ -39,9 +39,9 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 | `data/` | Datenbank, Uploads und Mail-Warteschlange (Bind Mounts) |
 | `backups/` | Backups |
 
-**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Es enthält auch die Images des Mail-Dienstes und des Updaters. Für ein Update genauso mit den Dateien der neuen Version.
+**Server ohne Internet:** Zum Release gehört `zorma-images-<version>.tar.gz`. Beide Dateien auf den Server kopieren und `bash setup.sh --images zorma-images-<version>.tar.gz` ausführen. Es enthält auch die Images des Mail-Dienstes und des Updaters. Für ein Update genauso mit den Dateien der neuen Version. Für Computer-Use gehört zum Release ein zweites Paket, `zorma-computer-images-<version>.tar.gz` (Manager- und Desktop-Image): `bash setup.sh --computers --images zorma-images-<version>.tar.gz --images zorma-computer-images-<version>.tar.gz`.
 
-**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten. Dort müssen auch die Images des Mail-Dienstes und des Updaters liegen: Sie heißen wie das App-Image mit dem Zusatz `-mail` bzw. `-updater` am Tag (`registry.firma.de/zorma:<version>-mail`, `…-updater`) und müssen mitgespiegelt werden. Ohne Updater im Dashboard (siehe unten) entfällt das `-updater`-Image.
+**Eigene Registry:** `bash setup.sh --image registry.firma.de/zorma:<version>` – die Registry bleibt bei späteren Updates erhalten. Dort müssen auch die Images des Mail-Dienstes und des Updaters liegen: Sie heißen wie das App-Image mit dem Zusatz `-mail` bzw. `-updater` am Tag (`registry.firma.de/zorma:<version>-mail`, `…-updater`) und müssen mitgespiegelt werden. Ohne Updater im Dashboard (siehe unten) entfällt das `-updater`-Image. Mit Computer-Use (`--computers`, siehe „Computer für Agenten“) kommen zwei weitere Images dazu: `…:<version>-computers` (Manager) und `…:<version>-computer` (Desktop). Das Desktop-Image gehört zu keinem Compose-Dienst und wird deshalb nicht mit `docker compose pull` geholt: `setup.sh` zieht es beim Einschalten selbst, aus der eigenen Registry also nur, wenn es dort liegt.
 
 **Eigene Anpassungen** an Compose (z. B. Reverse Proxy, Ressourcenlimits) gehören in `docker-compose.override.yml` im selben Ordner. Docker Compose liest sie automatisch, und `setup.sh` fasst sie nicht an.
 
@@ -57,7 +57,7 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 | `./data/uploads` | hochgeladene Originaldateien; `app-audio/` Aufnahmen der Mobile App, `app-tts/` Zwischenspeicher der Sprachausgabe |
 | `./data/mail` | Warteschlange des Mail-Dienstes (noch nicht zugestellte E-Mails) |
 
-**Backup:** `./setup.sh backup` erstellt unter `./backups/<zeitstempel>/` einen Datenbank-Dump, ein Archiv der Uploads und eine Kopie der `.env`. Die Mail-Warteschlange wird nicht gesichert, sie enthält nur Mails, die gerade unterwegs sind. Ohne den `SECRET_KEY` aus der `.env` lassen sich gespeicherte Tokens nicht mehr entschlüsseln. Sie müssten dann im Dashboard neu eingetragen werden. Für regelmäßige Backups z. B. per Cron: `0 3 * * * cd /opt/zorma && ./setup.sh backup`. Alte Backups löscht das Skript nicht.
+**Backup:** `./setup.sh backup` erstellt unter `./backups/<zeitstempel>/` einen Datenbank-Dump, ein Archiv der Uploads und eine Kopie der `.env`. Die Mail-Warteschlange wird nicht gesichert, sie enthält nur Mails, die gerade unterwegs sind. Ohne den `SECRET_KEY` aus der `.env` lassen sich gespeicherte Tokens nicht mehr entschlüsseln. Sie müssten dann im Dashboard neu eingetragen werden. Für regelmäßige Backups z. B. per Cron: `0 3 * * * cd /opt/zorma && ./setup.sh backup`. Alte Backups löscht das Skript nicht. **Die Volumes der Computer (Browser-Profil, Anmeldungen, Dateien) gehören nicht zum Backup.** Sie lassen sich jederzeit neu aufbauen (*Zurücksetzen*), enthalten aber Anmeldungen, die man dann neu vornehmen muss.
 
 **Wiederherstellen:** `./setup.sh restore backups/<zeitstempel>` sichert vorher den aktuellen Stand, spielt dann Datenbank, Uploads und den `SECRET_KEY` aus dem Backup zurück und startet neu.
 
@@ -66,6 +66,8 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 **Update im Dashboard:** Unter *Einstellungen › Updates* zeigt AgentHelper, ob eine neuere Version veröffentlicht ist (Prüfung gegen die GitHub-Releases, Ergebnis wird 6 Stunden gemerkt; *Nach Updates suchen* fragt sofort). Am Menüpunkt *Einstellungen* erscheint dann ein gelber Punkt. *Jetzt aktualisieren* macht dasselbe wie `./setup.sh update` (Backup der Datenbank, neue Images, Neustart); Ausgabe und Ergebnis erscheinen im Dashboard, das sich nach dem Neustart selbst neu lädt. Dashboard und Kanäle sind dabei ein bis zwei Minuten nicht erreichbar. Schlägt das Update fehl, zeigt das Dashboard die Ausgabe; die Datenbank-Sicherung liegt unter `backups/`.
 
 Dafür läuft neben den anderen Diensten der **Updater** (`deploy/updater`). Er ist der einzige Dienst mit Zugriff auf den Docker-Socket des Hosts, und das bedeutet faktisch Root-Rechte auf dem Server. Deshalb nimmt er nur zwei Anfragen an (Status abfragen, auf die neueste Version aktualisieren – keine frei wählbaren Befehle oder Versionen), ist nur im Docker-Netz erreichbar (Anmeldung mit dem `INTERNAL_API_TOKEN`) und führt ausschließlich die `setup.sh` aus dem Installations-Ordner aus. Wer das nicht möchte, schaltet ihn mit `./setup.sh --no-updater` ab: Updates laufen dann nur noch per `./setup.sh update`, die Update-Anzeige im Dashboard bleibt, der Knopf entfällt. `./setup.sh --updater` schaltet ihn wieder ein. Voraussetzungen: klassischer Docker-Socket unter `/var/run/docker.sock` und ein Installations-Ordner, der sich unter demselben Pfad in einen Container einbinden lässt (`ZORMA_DIR` in der `.env`, von `setup.sh` gesetzt). Bei einer Installation aus dem Quellcode gibt es keine Update-Quelle, dort bleibt der Updater aus. Der erste Wechsel auf eine Version mit Updater geschieht noch per `./setup.sh update`.
+
+**Computer-Use ein- und ausschalten:** `./setup.sh --computers` schaltet den Dienst `computers` ein, `./setup.sh --no-computers` wieder aus (Einzelheiten unter „Computer für Agenten“). Die Wahl bleibt bei Updates erhalten, und der Updater bleibt davon unberührt.
 
 **Weitere Befehle:** `./setup.sh status`, `./setup.sh logs [dienst]`, `./setup.sh --help`.
 
@@ -90,6 +92,7 @@ Außerdem im Dashboard:
   - Sichtbarkeit: global für alle, für eine Gruppe oder persönlich für eine Person.
   - Im Bereich *Ausprobieren* testet man einen Agenten aus Sicht eines bestimmten Nutzers.
 - **Tools (MCP):** externe Systeme über MCP-Server anbinden (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
+- **Computer:** Linux-Desktops mit Browser, die ein Agent selbst bedient (nur wenn eingeschaltet, siehe „Computer für Agenten“). Zugewiesen wird ein Computer beim Agenten im Reiter *Tools*.
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
@@ -174,6 +177,7 @@ Bestehende und neue Server starten mit „Verändernde Tools“. Wer bisher schr
 **Grenzen:**
 - In **automatischen Läufen** (Erinnerungen, Test-Chat im Dashboard) kann niemand bestätigen. Tools mit Bestätigungspflicht werden dort **nicht ausgeführt**; der Agent meldet das ehrlich. Soll eine Erinnerung ein schreibendes Tool nutzen, muss für dieses Tool „nie bestätigen“ gesetzt sein.
 - Die eingebauten Tools `email_send` und die Erinnerungs-Tools sind davon ausgenommen (E-Mail: eigene Limits, siehe unten).
+- Für **Computer** gilt dieselbe Mechanik, aber mit anderer Granularität (siehe „Computer für Agenten“).
 - Die Bestätigungen stehen in der Tabelle `tool_confirmations` (Person, Tool, Argumente, Status, Ergebnis, Zeitpunkte). Im Protokoll (*Läufe*) erscheinen gehaltene Aufrufe als „wartet auf Bestätigung“.
 
 ### Interne Adressen (MCP-Server, Wiki.js, KI-Endpunkt)
@@ -266,6 +270,99 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
 - Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
 
+### Computer für Agenten (Computer-Use)
+
+Ein **Computer** ist ein eigener Linux-Desktop (Firefox, Openbox, Xvfb) in einem Docker-Container. Ein Agent bedient ihn selbst: Er sieht Screenshots, klickt, tippt, drückt Tasten, scrollt und führt, falls erlaubt, Shell-Befehle aus. So lassen sich Webseiten und Web-Anwendungen nutzen, für die es keine Schnittstelle (MCP) gibt. Die Technik steht in [computer-use.md](computer-use.md).
+
+**Einschalten.** Computer-Use ist standardmäßig **aus**: Es braucht einen zweiten Dienst mit Docker-Socket (siehe „Sicherheit“), ein großes Image und viel Arbeitsspeicher.
+
+```bash
+./setup.sh --computers        # einschalten (Dienst „computers“, Image des Desktops wird bereitgestellt)
+./setup.sh --no-computers     # ausschalten
+```
+
+- `setup.sh` prüft, dass `/var/run/docker.sock` existiert. Beim Einschalten holt es die Images `<Image>:<Version>-computers` (Manager) und `<Image>:<Version>-computer` (Desktop, rund 400 MB Download). Bei einer Installation aus dem Quellcode baut es sie selbst, das dauert einige Minuten. Ohne Internet: Offline-Paket `zorma-computer-images-<version>.tar.gz` (siehe §2). Bei einer eigenen Registry müssen beide Images dort liegen.
+- Die Wahl bleibt bei `./setup.sh update` und `./setup.sh` erhalten. Der Updater (`--updater`) ist davon unabhängig.
+- Ausschalten entfernt die Container der Computer. Ihre **Volumes bleiben** (Browser-Profile, Anmeldungen). Löschen: `docker volume rm $(docker volume ls -q --filter label=zorma.computer)`.
+- Obergrenzen des Dienstes stehen in der `.env`, auskommentiert mit den Standardwerten: `ZORMA_COMPUTERS_MAX` (5 Computer-Container gleichzeitig), `ZORMA_COMPUTERS_MAX_CPUS` (4 Kerne je Computer), `ZORMA_COMPUTERS_MAX_MEMORY_MB` (8192 MB je Computer). Die Werte im Dashboard dürfen sie nicht überschreiten.
+
+**Einrichten im Dashboard.**
+1. Unter **Computer** › *Computer hinzufügen* einen Computer anlegen. Das startet noch nichts. Ist der Dienst nicht erreichbar (nicht eingeschaltet oder gestoppt), steht oben ein Hinweis. Anlegen und Bearbeiten gehen trotzdem, Starten nicht.
+2. Einstellungen:
+
+| Einstellung | Bedeutung |
+|---|---|
+| Name, Kurzname, Beschreibung | Der Kurzname (Kleinbuchstaben, Ziffern, Bindestriche) lässt sich später nicht ändern. |
+| Auflösung | Bildschirmgröße des Desktops (1024×768 bis 1920×1080, Standard 1280×800). Größere Bildschirme kosten mehr Rechenzeit. Die Bilder für das Modell sind höchstens 1280 Pixel breit. |
+| CPU-Kerne, Arbeitsspeicher | Limits des Containers (Standard 2 Kerne, 2048 MB). |
+| Stoppen nach Leerlauf (Minuten) | Nach so langer Nichtbenutzung stoppt der Server den Container (Standard 15). Eine offene Live-Ansicht zählt als Benutzung. |
+| Höchstzahl Schritte pro Anfrage | Wie viele Modell-Züge mit Tools eine Anfrage haben darf (5–100, Standard 30; sonst gelten 8). |
+| Aktiv | Deaktivierte Computer werden gestoppt und nicht angeboten. |
+| Bestätigung per Button | Siehe „Bestätigung“ (Standard an). |
+| Shell-Befehle erlauben | Das Tool `computer_exec` (Standard aus). |
+
+   Auflösung, CPU, RAM und Shell wirken beim **nächsten Start**: Der Dienst erstellt den Container dann neu, das Volume (Browser-Profil, Dateien) bleibt. Dasselbe gilt für die Zeitzone unter *Einstellungen › Chat*, in der die Uhr des Desktops läuft.
+3. Beim Agenten im Reiter **Tools** unter *Computer* den Computer auswählen. **Ein Computer gehört höchstens einem Agenten**, schon vergebene sind in der Liste ausgegraut. Wird der Computer gelöscht, verliert der Agent die Zuordnung.
+4. Der Computer startet **bei Bedarf**: mit der ersten Aktion eines Agenten oder mit *Starten* im Dashboard. Der erste Start dauert einige Sekunden. Nach der eingestellten Leerlaufzeit stoppt der Server ihn wieder; das Browser-Profil bleibt erhalten.
+
+**Voraussetzungen an das Modell.** Der Agent braucht ein Chat-Modell mit **Bildeingabe (Vision)** und **Tool-Calling**. Ohne Bildeingabe lehnt der Endpunkt die Screenshots ab, die Anfrage endet dann mit einer Fehlermeldung im *Protokoll*. Je besser das Modell Oberflächen lesen und Koordinaten treffen kann, desto zuverlässiger arbeitet der Agent. Screenshots gehen nur an den eingetragenen KI-Endpunkt und werden **nirgends gespeichert**, auch nicht im Protokoll. Im Protokoll steht jede Aktion als Tool-Aufruf mit Server `computer`.
+
+**Live-Ansicht und Anmelden von Hand.** Bei einem laufenden Computer zeigt *Live-Ansicht* den Bildschirm in Echtzeit (noVNC im Browser). Zunächst ist sie **nur Ansicht**. Mit *Selbst steuern* übernimmt man Maus und Tastatur, z. B. um sich auf einer Webseite einmal von Hand anzumelden. Die Sitzung bleibt im Browser-Profil des Computers erhalten, der Agent muss dann keine Zugangsdaten kennen. Die Live-Ansicht verlangt eine Admin-Anmeldung am Dashboard. Lässt sich die Verbindung nicht aufbauen, zeigt das Dashboard stattdessen ein Standbild, das sich aktualisieren lässt. Meist fehlt dann im Reverse Proxy die WebSocket-Weiterleitung (siehe unten).
+
+**Bestätigung.** Mit eingeschalteter *Bestätigung per Button* (Standard) gilt:
+- Die Nutzung des Computers gibt die anfragende Person **pro Anfrage** frei, nicht pro Klick. Der erste Computer-Zugriff einer Anfrage wird zurückgehalten und mit **Bestätigen** und **Abbrechen** vorgelegt (Ablauf wie unter „Bestätigung per Button für verändernde Tools“, Freigabe gilt 15 Minuten). Nach dem Klick bedient der Agent den Computer bis zum Schritt- bzw. Zeitlimit ohne weitere Rückfrage. Die zurückgehaltene Aktion selbst wird nicht ausgeführt, weil sich der Bildschirm inzwischen geändert haben kann: Der Agent sieht erst den aktuellen Bildschirm.
+- **Shell-Befehle** (`computer_exec`) werden **einzeln** mit dem echten Befehl vorgelegt, auch in einer freigegebenen Anfrage.
+- In **automatischen Läufen** (Erinnerungen, geplante Aufgaben, *Ausprobieren* im Dashboard) kann niemand bestätigen. Der Computer bleibt dort gesperrt, der Agent meldet das ehrlich. Soll eine Erinnerung den Computer nutzen, muss *Bestätigung per Button* an diesem Computer **aus** sein. Das nur für Agenten tun, deren Erinnerungen vertrauenswürdig sind.
+- Mit ausgeschalteter Bestätigung bedient der Agent den Computer sofort.
+
+**Grenzen.**
+- Pro Anfrage höchstens *Höchstzahl Schritte* Modell-Züge (Standard 30) und höchstens 6 Computer-Aktionen pro Zug. Zusätzlich gilt ein **Zeitbudget von 150 Sekunden** pro Anfrage, weil die Kanäle höchstens drei Minuten auf eine Antwort warten. Ist ein Limit erreicht, fasst der Agent zusammen, was erledigt und was offen ist. Die Person kann ihn bitten weiterzumachen.
+- Ein Computer bedient **eine Anfrage nach der anderen**. Eine zweite Anfrage wartet bis zu 20 Sekunden, dann meldet der Agent, dass der Computer gerade verwendet wird.
+- Für lange Aufgaben (mehrere Minuten) ist das Feature nicht gedacht.
+- Es gibt keine Datei-Übertragung zwischen Chat und Computer. Der Agent kann nur Webseiten bedienen und, mit erlaubter Shell, Dateien im Container anlegen.
+
+**Sicherheit.** Lesen Sie diesen Abschnitt, bevor Sie Computer-Use einschalten.
+- **Zweiter Dienst mit Docker-Socket.** Der Dienst `computers` (`deploy/computers`) bekommt wie der Updater `/var/run/docker.sock`, und das bedeutet faktisch Root-Rechte auf dem Host. Er ist deshalb eng gefasst: nur im Docker-Netz erreichbar (Anmeldung mit dem `INTERNAL_API_TOKEN`), eine kleine feste Menge an Anfragen, ausschließlich Container aus dem festen Image `ZORMA_COMPUTER_IMAGE`, Obergrenzen für Anzahl, CPU und RAM, Zugriff nur auf eigene, per Label markierte Container. Er läuft selbst mit `read_only`, `cap_drop: ALL` und `no-new-privileges`. Server und Worker bekommen den Socket **nicht**. Wer das Risiko nicht tragen will, lässt Computer-Use aus.
+- **Der Computer gilt als nicht vertrauenswürdig.** Webseiten, Pop-ups und Dateien auf dem Bildschirm können das Modell zu Aktionen verleiten, die die Person nicht wollte (Prompt-Injection). Das lässt sich nicht vollständig verhindern. Gegenmaßnahmen sind die Freigabe pro Anfrage, Schritt- und Zeitlimit, das Protokoll und die Live-Ansicht, aber kein Ersatz für vorsichtige Einrichtung: **Nur Konten mit geringen Rechten im Browser anmelden**, am besten eigene Konten für den Agenten, und Computer nur Agenten mit passendem Nutzerkreis geben. Im Container liegen keine Geheimnisse des Stacks, und er erreicht weder Datenbank noch Mail-Dienst noch Updater noch den Manager. Erreichbar ist nur der öffentliche Port des Servers (`server:8080`), dort verlangt jede Route eine Anmeldung.
+- **Der Container ist gehärtet:** nicht privilegiert, keine Capabilities, `no-new-privileges`, Benutzer 1000, Dateisystem nur lesbar (beschreibbar sind nur das Home-Volume und `/tmp`), keine Host-Verzeichnisse und Geräte, Limits für CPU, RAM und Prozesse. Restrisiko bleiben Lücken in Kernel und Browser. Jede Version baut die Images mit aktuellen Paketen neu: Updates einspielen.
+- **Geteilter Zustand.** Alle, die den Agenten nutzen dürfen, teilen sich dessen Browser samt Anmeldungen, und der Agent kann Wissen aus dem Chat in fremde Seiten eintippen. Das entspricht den Rechten bei MCP-Tools und E-Mail (siehe §4).
+- **Bildschirminhalte verlassen das Haus**, wenn der KI-Endpunkt ein externer Anbieter ist: Jeder Screenshot geht dorthin. Bei vertraulichen Inhalten einen Endpunkt im eigenen Netz nutzen.
+- **Shell-Befehle** sind standardmäßig aus und doppelt abgesichert (Tool nicht angeboten, der Computer lehnt sie ab). Es gibt kein Terminal-Programm und keine Root-Rechte im Container. Mit erlaubter Shell kann der Agent im Container aber alles, auch Verbindungen ins Netz aufbauen. Nur einschalten, wenn nötig, und mit Bestätigung.
+- **Ausgehender Verkehr ist nicht gefiltert.** Die Computer hängen im Docker-Netz `zorma_computers` und erreichen **das Internet, das Netz des Kunden und den Docker-Host**. Das ist gewollt (z. B. Intranet-Seiten bedienen), muss aber bewusst sein. Empfehlung: den Verkehr der Computer per Firewall auf das Nötige beschränken, z. B. mit Regeln in der Kette `DOCKER-USER`, die für das Subnetz des Netzes `zorma_computers` (`docker network inspect zorma_computers`) interne Netze, die Adresse des Docker-Hosts und die Cloud-Metadaten (`169.254.169.254`) sperren und nur gewünschte Ziele erlauben. Beispiel für einen Host mit `iptables` (Subnetz und Ziele anpassen):
+
+```bash
+SUBNET=$(docker network inspect zorma_computers -f '{{(index .IPAM.Config 0).Subnet}}')
+iptables -I DOCKER-USER -s "$SUBNET" -d 10.0.0.0/8 -j DROP        # internes Netz sperren
+iptables -I DOCKER-USER -s "$SUBNET" -d 10.0.5.20 -p tcp --dport 443 -j ACCEPT   # …bis auf bestimmte Ziele
+```
+
+  Zwischen den Computern ist Verkehr möglich, jeder verlangt aber sein eigenes Token. Mehrere Stacks auf einem Docker-Host teilen sich das Netz `zorma_computers` und werden nicht unterstützt.
+
+**Reverse Proxy mit WebSocket.** Die Live-Ansicht läuft als WebSocket über `wss://<dashboard>/api/v1/computers/<id>/vnc`. Der Reverse Proxy muss WebSockets durchlassen, sonst zeigt das Dashboard nur das Standbild. Bei nginx:
+
+```nginx
+location /api/v1/computers/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 3600s;
+}
+```
+
+Caddy und Traefik reichen WebSockets von selbst durch. Der Server prüft Sitzung und `Origin` (der `Host` muss zur aufrufenden Seite passen) und trennt die Ansicht nach 30 Minuten, das Dashboard verbindet dann neu. Der Proxy muss `Host` bzw. `X-Forwarded-Host` unverändert weitergeben.
+
+**Fehlersuche.**
+- *„Der Computer-Dienst ist nicht erreichbar“:* `./setup.sh status` prüfen, ob `computers` läuft. Ist er nicht eingeschaltet, `./setup.sh --computers`. Log: `./setup.sh logs computers`.
+- *„Das Computer-Image … ist auf diesem Server nicht vorhanden“:* `./setup.sh --computers` bzw. bei Offline-Betrieb mit `--images zorma-computer-images-<version>.tar.gz` erneut ausführen. Der Dienst lädt keine Images selbst.
+- *„Es sind höchstens n Computer erlaubt“:* nicht benötigte Computer stoppen bzw. löschen oder `ZORMA_COMPUTERS_MAX` in der `.env` erhöhen (und `./setup.sh` ausführen).
+- *Computer startet nicht oder bricht ab:* `lastError` steht an der Karte im Dashboard („Wegen Speichermangel beendet“: mehr Arbeitsspeicher einstellen). Details: `docker logs zorma-computer-<id>` (die ID zeigt `docker ps -a --filter label=zorma.computer`).
+- *Agent meldet, der Computer werde verwendet:* Eine andere Anfrage belegt ihn. Eine Belegung verfällt von selbst nach etwa 90 Sekunden, falls der Server dazwischen abgestürzt ist. *Stoppen*, *Zurücksetzen* und *Löschen* im Dashboard bieten bei Belegung an, es trotzdem zu tun.
+- *Anfrage endet mit „Das Modell hat den Screenshot nicht angenommen“:* Das Modell kann keine Bilder. Ein Modell mit Vision wählen.
+
+**Aufräumen.** *Zurücksetzen* im Dashboard löscht Container **und** Volume (Browser-Profil, Anmeldungen, Dateien); der Computer bleibt angelegt und startet beim nächsten Gebrauch frisch. *Löschen* entfernt zusätzlich den Computer aus dem Dashboard. Ist der Dienst nicht erreichbar, lässt sich ein Computer nur mit `force` löschen, dann bleiben Container und Volume zurück (`docker rm -f zorma-computer-<id>`, `docker volume rm zorma-computer-<id>-home`). Verwaiste Container stoppt der Server von selbst.
+
 ### Mobile App
 
 Die App für iOS und Android ist ein Kanal wie Telegram: Nutzer chatten mit den Agenten, schicken Sprachnachrichten, diktieren und nehmen längere Besprechungen auf. Agenten, Wissen und Rechte sind dieselben wie in den anderen Kanälen. In der App gibt es nichts einzurichten, alles Fachliche steht im Dashboard.
@@ -357,6 +454,8 @@ Ein Agent findet bei einer Anfrage nur Wissen aus der Schnittmenge von:
 
 **Tools (MCP)** sind davon getrennt: Ein Agent nutzt die ihm zugewiesenen MCP-Server mit deren Zugangsdaten. Wer den Agenten verwenden darf, kann damit auch seine Tools auslösen.
 
+Auch **Computer** sind getrennt davon: Ein Agent bedient seinen Computer mit dessen Anmeldungen, nicht mit den Rechten der fragenden Person, und alle Nutzer des Agenten teilen sich den Browser (siehe „Computer für Agenten“).
+
 Das gilt auch für **E-Mails**: Ein Agent mit Adresse verschickt im Namen dieser Adresse, nicht mit den Rechten der fragenden Person. Wer den Agenten nutzen darf, kann ihn also auch zum Schreiben auffordern. Adressen sollten daher nur Agenten mit passendem Nutzerkreis bekommen, am besten zusammen mit einer Liste erlaubter Empfänger-Domains.
 
 Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *Protokoll* festgehalten.
@@ -404,6 +503,9 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Im Dashboard unter KI-Modelle: http://fake-llm:11500/v1, Modelle fake-chat und fake-embed
 # Unter Tools (MCP): http://fake-mcp:11600/mcp mit Header Authorization = Bearer dev-token
 # Mails der Agenten landen nicht im Internet, sondern in Mailpit: http://localhost:8025
+# Computer-Use ohne Docker-Zugriff: Der Fake-Computer (tools/fake-computer.ts, Port 11700) bietet die Steuer-API ohne Desktop.
+# Unter Computer einen Computer anlegen, im Agenten zuweisen und schreiben: „Öffne bitte die Webseite …“. Die Aktionen stehen im Protokoll.
+# Echte Computer im Dev-Stack: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten, COMPUTER_DEV_URL= (leer) setzen.
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)
 ```
 
@@ -411,9 +513,9 @@ pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den S
 
 Ein Git-Tag wie `v1.2.0` startet [.github/workflows/release.yml](../.github/workflows/release.yml):
 
-1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen. Dazu kommen das Image des Mail-Dienstes aus `deploy/mail`, getaggt als `ghcr.io/getzorma/agenticsupport:1.2.0-mail` (und `:latest-mail`), und das Image des Updaters aus `deploy/updater` als `…:1.2.0-updater`. Es entsteht kein eigenes Container-Paket.
+1. Image bauen und als `ghcr.io/getzorma/agenticsupport:1.2.0` (und `:latest`) pushen. Dazu kommen das Image des Mail-Dienstes aus `deploy/mail`, getaggt als `ghcr.io/getzorma/agenticsupport:1.2.0-mail` (und `:latest-mail`), das Image des Updaters aus `deploy/updater` als `…:1.2.0-updater` sowie die beiden Images für Computer-Use: der Manager aus `deploy/computers` als `…:1.2.0-computers` (und `:latest-computers`) und der Desktop aus `deploy/computer` als `…:1.2.0-computer` (und `:latest-computer`). Es entsteht kein eigenes Container-Paket.
 2. `scripts/build-installer.sh` erzeugt die Kunden-`setup.sh`: Vorlage `scripts/setup.sh` mit eingebetteter `docker-compose.yml`, fester Image-Version und Update-Adresse.
-3. Offline-Paket `zorma-images-1.2.0.tar.gz` (App-, Mail- und Updater-Image sowie Postgres) erzeugen.
-4. GitHub-Release mit `setup.sh` und dem Offline-Paket veröffentlichen.
+3. Offline-Pakete erzeugen: `zorma-images-1.2.0.tar.gz` (App-, Mail- und Updater-Image sowie Postgres) und `zorma-computer-images-1.2.0.tar.gz` (Manager- und Desktop-Image für Computer-Use).
+4. GitHub-Release mit `setup.sh` und den Offline-Paketen veröffentlichen.
 
-Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden (Schritt 1 für alle drei Images).
+Damit Kunden ohne Login installieren können, müssen das Container-Paket und die Releases öffentlich sein. Sonst beim Kunden einmal `docker login ghcr.io` mit einem Lese-Token ausführen und `setup.sh` selbst übergeben (`./setup.sh update` braucht dann eine erreichbare Release-Adresse). Für GitLab oder eine eigene Registry müssen nur die Schritte 1 und 4 angepasst werden (Schritt 1 für alle Images).

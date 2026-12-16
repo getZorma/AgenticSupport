@@ -5,6 +5,9 @@
  *    „Erinnere mich in N Minuten …“ legt eine einmalige Erinnerung an, sonst „erinner…“ werktags um 8 Uhr
  *  - /v1/audio/transcriptions (multipart): immer „Das ist eine Testaufnahme.“ (JSON bzw. Klartext bei response_format=text)
  *  - /v1/audio/speech: ein gültiges MP3 mit ~1 s Stille (audio/mpeg)
+ *  - Computer-Use: Passt die Nutzernachricht zu „computer|browser|webseite|öffne“ und gibt es computer_*-Tools, ruft er nacheinander
+ *    computer_screenshot, computer_click und computer_type auf und meldet dann „Erledigt: …“. Screenshots (Nachrichten mit
+ *    Array-Inhalt) gelten nicht als Nutzernachricht. Dazu passt tools/fake-computer.ts.
  * Modelle: fake-chat, fake-embed, fake-stt, fake-tts (die Modellnamen werden nicht geprüft)
  * Start: node tools/fake-llm.ts  (PORT, FAKE_DIMENSIONS)
  */
@@ -24,17 +27,32 @@ function embed(text: string): number[] {
   return v.map((x) => x / norm);
 }
 
-type Msg = { role: string; content: string | null; tool_calls?: unknown[] };
+type Msg = { role: string; content: string | unknown[] | null; tool_calls?: unknown[] };
 type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } };
 
 const isReminderTool = (t: Tool) => t.function.name.startsWith("reminder_");
 const isEmailTool = (t: Tool) => t.function.name === "email_send";
+const isComputerTool = (t: Tool) => t.function.name.startsWith("computer_");
 
-/** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“, E-Mail-Tool nur bei „mail“. */
+/** Text einer Nachricht; Nachrichten mit Array-Inhalt (Screenshots) haben für den Fake keinen. */
+const textOf = (m: Msg | undefined): string => (typeof m?.content === "string" ? m.content : "");
+/** Die Runtime ersetzt ältere Screenshots durch diesen Text (computer-use.ts) – er ist keine Nutzernachricht. */
+const SCREENSHOT_PLACEHOLDER = "[Älterer Screenshot entfernt]";
+const isUserText = (m: Msg) => m.role === "user" && typeof m.content === "string" && m.content !== SCREENSHOT_PLACEHOLDER;
+
+/** Folge der Computer-Aufrufe, gezählt an den Tool-Ergebnissen des Zugs. */
+const COMPUTER_STEPS: { name: string; arguments: unknown }[] = [
+  { name: "computer_screenshot", arguments: {} },
+  { name: "computer_click", arguments: { x: 640, y: 400 } },
+  { name: "computer_type", arguments: { text: "hallo", enter: true } },
+];
+
+/** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“, E-Mail-Tool nur bei „mail“, Computer-Tools nur bei „computer|browser|webseite|öffne“. */
 function usableTools(tools: Tool[], text: string): Tool[] {
   if (/erinner/i.test(text)) return tools.filter(isReminderTool);
   if (/mail/i.test(text) && tools.some(isEmailTool)) return tools.filter(isEmailTool);
-  return tools.filter((t) => !isReminderTool(t) && !isEmailTool(t));
+  if (/computer|browser|webseite|öffne/i.test(text) && tools.some(isComputerTool)) return tools.filter(isComputerTool);
+  return tools.filter((t) => !isReminderTool(t) && !isEmailTool(t) && !isComputerTool(t));
 }
 
 /** Zeitpunkt als „JJJJ-MM-TTTHH:MM“ in Ortszeit Europe/Berlin (Format des Tools reminder_create). */
@@ -75,23 +93,34 @@ function pickTool(tools: Tool[], text: string): { name: string; arguments: strin
 
 function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
   const messages = body.messages;
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  // Maßgeblich ist die letzte Nutzernachricht mit Text – Screenshots (Array-Inhalt) sind keine
+  const lastUserIndex = messages.findLastIndex(isUserText);
+  const lastUser = textOf(messages[lastUserIndex]);
   // Nur Tool-Ergebnisse dieses Zugs zählen – ältere stehen ggf. im Verlauf (Tool-Spuren früherer Antworten)
-  const turn = messages.slice(messages.findLastIndex((m) => m.role === "user") + 1);
+  const turn = messages.slice(lastUserIndex + 1);
   const usedTool = turn.some((m) => m.role === "tool");
   let message: Record<string, unknown>;
   const tools = usableTools(body.tools ?? [], lastUser);
-  if (messages[0]?.content?.startsWith("Du schreibst Anweisungen")) {
+  if (textOf(messages[0]).startsWith("Du schreibst Anweisungen")) {
     // Prompt-Assistent: feste Beispiel-Anweisungen
     message = { role: "assistant", content: "Du hilfst bei Fragen rund um [Themengebiet].\n\n- Bei Störungen verweist du auf [Link zum Ticketsystem].\n- Passwörter setzt du nie selbst zurück." };
+  } else if (tools.length && tools.every(isComputerTool)) {
+    // Computer-Use: Screenshot → Klick → Eingabe → Antwort
+    const step = COMPUTER_STEPS[turn.filter((m) => m.role === "tool").length];
+    if (step && tools.some((t) => t.function.name === step.name)) {
+      message = { role: "assistant", content: null, tool_calls: [{ id: `call_${turn.filter((m) => m.role === "tool").length + 1}`, type: "function", function: { name: step.name, arguments: JSON.stringify(step.arguments) } }] };
+    } else {
+      message = { role: "assistant", content: "Erledigt: Ich habe den Computer bedient (Screenshot, Klick, Eingabe)." };
+    }
   } else if (tools.length && !usedTool) {
     message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
-  } else if (usedTool && !turn.some((m) => m.role === "tool" && m.content?.includes("[1]"))) {
+  } else if (usedTool && !turn.some((m) => m.role === "tool" && textOf(m).includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben
-    const result = [...turn].reverse().find((m) => m.role === "tool")?.content ?? "";
+    const result = textOf([...turn].reverse().find((m) => m.role === "tool"));
     message = { role: "assistant", content: `Erledigt: ${result.slice(0, 300)}` };
   } else {
-    const context = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && m.content?.includes("[1]"))?.content;
+    const contextMessage = [...messages].reverse().find((m) => (m.role === "tool" || m.role === "system") && textOf(m).includes("[1]"));
+    const context = contextMessage ? textOf(contextMessage) : undefined;
     const lines = context?.split("\n") ?? [];
     const start = lines.findIndex((l) => l.startsWith("[1]"));
     const excerpt = start >= 0 ? lines.slice(start + 1, start + 4).filter((l) => l && !l.startsWith("#") && l !== "---").join(" ").slice(0, 160) : undefined;

@@ -11,6 +11,7 @@ import { decideConfirmation, handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
+import { registerComputerRoutes } from "./routes/computers.ts";
 import { registerMailRoutes } from "./routes/mail.ts";
 import { registerUpdateRoutes } from "./routes/update.ts";
 import { registerM365AuthRoutes, registerM365SettingsRoutes } from "./routes/m365.ts";
@@ -176,6 +177,7 @@ export function createApp(deps: AppDeps): Hono {
   registerM365SettingsRoutes(api, deps);
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
+  registerComputerRoutes(api, deps);
   registerMailRoutes(api, deps);
   registerUpdateRoutes(api, deps);
   api.all("*", (c) => c.json({ error: "Nicht gefunden" }, 404));

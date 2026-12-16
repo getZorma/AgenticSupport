@@ -5,12 +5,26 @@
 # Unter „Sprache & App“ (ohne eigenen Endpunkt): Modelle fake-stt / fake-tts – liefern einen festen Text bzw. 1 s Stille
 # Mails der Agenten landen in Mailpit: http://localhost:8025 (Postfix liefert dorthin aus, nichts verlässt den Rechner)
 # Unter „Tools (MCP)“ lässt sich der Demo-Server http://fake-mcp:11600/mcp anbinden (Header: Authorization = Bearer dev-token)
+# Computer-Use ohne Docker-Zugriff: Alle Computer zeigen auf den Fake-Computer (http://fake-computer:11700, kein Desktop, nur ein
+# Test-PNG). Im Dashboard unter „Computer“ einen Computer anlegen, ihn einem Agenten zuweisen und im Chat schreiben:
+# „Öffne bitte die Webseite …“ – das Fake-LLM macht Screenshot, Klick und Eingabe; das Protokoll zeigt die Aktionen.
+# Echte Computer: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten
+# (COMPOSE_PROFILES=computers) und COMPUTER_DEV_URL= (leer) setzen – dann fragt der Server den Manager statt des Fakes.
 x-build: &build
   build: .
+# Mit Bindestrich ohne Doppelpunkt: „COMPUTER_DEV_URL=“ (leer) schaltet den Fake ab
+x-computer-dev: &computer-dev
+  COMPUTER_DEV_URL: "${COMPUTER_DEV_URL-http://fake-computer:11700}"
 
 services:
-  server: *build
-  worker: *build
+  server:
+    <<: *build
+    environment: *computer-dev
+  worker:
+    <<: *build
+    environment: *computer-dev
+  computers:
+    build: deploy/computers
   gateway: *build
   mail:
     build: deploy/mail
@@ -34,3 +48,10 @@ services:
     environment:
       PORT: "11600"
       FAKE_MCP_TOKEN: "dev-token"
+  fake-computer:
+    image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./scripts/setup.sh ausführen}
+    command: ["tools/fake-computer.ts"]
+    environment:
+      PORT: "11700"
+      # Der Fake führt keine Befehle aus (Antwort „fake: <Befehl>“); ob computer_exec angeboten wird, steuert „Shell-Befehle erlauben“ am Computer
+      FAKE_COMPUTER_ALLOW_EXEC: "1"

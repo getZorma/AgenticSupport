@@ -100,9 +100,11 @@ type FieldProps = {
   autoFocus?: boolean;
   name?: string;
   autoComplete?: string;
+  /** Schrittweite bei type="number", z. B. 0.5 */
+  step?: number;
 };
 
-export function Field({ label, value, onChange, description, placeholder, type = "text", isRequired, isDisabled, error, className, autoFocus, name, autoComplete }: FieldProps) {
+export function Field({ label, value, onChange, description, placeholder, type = "text", isRequired, isDisabled, error, className, autoFocus, name, autoComplete, step }: FieldProps) {
   return (
     <TextField
       className={className ?? "w-full"}
@@ -117,7 +119,7 @@ export function Field({ label, value, onChange, description, placeholder, type =
       autoComplete={autoComplete}
     >
       <Label>{label}</Label>
-      <Input className="w-full" placeholder={placeholder} />
+      <Input className="w-full" placeholder={placeholder} step={step} />
       {description && <Description>{description}</Description>}
       <FieldError>{error}</FieldError>
     </TextField>
@@ -200,8 +202,8 @@ export function SecretField(props: Omit<FieldProps, "type"> & { mask: string }) 
   );
 }
 
-export function NumberInput({ label, value, onChange, description, min, max }: { label: string; value: number; onChange: (v: number) => void; description?: ReactNode; min?: number; max?: number }) {
-  const invalid = Number.isNaN(value) || (min !== undefined && value < min) || (max !== undefined && value > max);
+export function NumberInput({ label, value, onChange, description, min, max, step, integer }: { label: string; value: number; onChange: (v: number) => void; description?: ReactNode; min?: number; max?: number; step?: number; integer?: boolean }) {
+  const invalid = Number.isNaN(value) || (integer && !Number.isInteger(value)) || (min !== undefined && value < min) || (max !== undefined && value > max);
   return (
     <Field
       label={label}
@@ -209,7 +211,8 @@ export function NumberInput({ label, value, onChange, description, min, max }: {
       value={Number.isNaN(value) ? "" : String(value)}
       onChange={(v) => onChange(v === "" ? Number.NaN : Number(v))}
       description={description}
-      error={invalid ? `Bitte eine Zahl${min !== undefined ? ` ab ${min}` : ""}${max !== undefined ? ` bis ${max}` : ""} eingeben` : undefined}
+      step={step}
+      error={invalid ? `Bitte eine${integer ? " ganze" : ""} Zahl${min !== undefined ? ` ab ${min}` : ""}${max !== undefined ? ` bis ${max}` : ""} eingeben` : undefined}
     />
   );
 }
@@ -224,7 +227,7 @@ export function TextAreaField({ label, value, onChange, description, placeholder
   );
 }
 
-export type Option = { id: string; label: string; description?: string };
+export type Option = { id: string; label: string; description?: string; /** ausgegraut, nicht wählbar */ disabled?: boolean };
 
 export function SelectField({ label, value, onChange, options, description, placeholder = "Bitte wählen", isDisabled, className }: { label: string; value: string | null; onChange: (v: string) => void; options: Option[]; description?: ReactNode; placeholder?: string; isDisabled?: boolean; className?: string }) {
   return (
@@ -238,7 +241,7 @@ export function SelectField({ label, value, onChange, options, description, plac
       <Select.Popover>
         <ListBox>
           {options.map((o) => (
-            <ListBox.Item key={o.id} id={o.id} textValue={o.label}>
+            <ListBox.Item key={o.id} id={o.id} textValue={o.label} isDisabled={o.disabled}>
               <div className="flex flex-col">
                 <span>{o.label}</span>
                 {o.description && <span className="text-xs text-muted">{o.description}</span>}

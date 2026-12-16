@@ -156,13 +156,15 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[] }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null }`
 - `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
 **Absendername (`emailSenderName`):** optional, Anzeigename des Absenders in den Mails des Agenten (`From: "Name" <adresse>`, auch in der Fußzeile `{name}` und in Test-Mails). `""`/`null`/nur Leerzeichen → Name des Agenten. Höchstens 100 Zeichen, keine Zeilenumbrüche (sonst 400).
 
 **E-Mail-Adresse (`email`):** optional, eindeutig, wird klein geschrieben gespeichert. Ist `settings.mail.senderDomain` gesetzt, genügt bei POST und PATCH der Teil vor dem @ (`"it-support"` wird zu `it-support@firma.de`); eine volle Adresse ist nur mit genau dieser Domain erlaubt, sonst 400. Gespeichert und ausgeliefert wird immer die volle Adresse. Bei POST und PATCH bedeuten `""` und `null` „keine Adresse“ (der Agent verschickt dann keine Mails). Ungültige Adresse → 400 `Ungültige E-Mail-Adresse`. Ist die Adresse schon vergeben → 409 `{ "error": "Diese E-Mail-Adresse hat schon ein anderer Agent" }`.
+
+**Computer (`computerId`):** optional, `null` = kein Computer (Standard). Ein Computer gehört höchstens einem Agenten: Ist er schon einem anderen zugewiesen, antworten POST und PATCH mit 409 `{ "error": "Dieser Computer ist schon dem Agenten <Name> zugewiesen" }`. Unbekannte ID → 400. Der Agent bekommt die Tools `computer_*` nur, solange der Computer aktiv (`enabled`) ist und der Dienst `computers` konfiguriert ist; siehe „Computer“.
 
 **PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
 
@@ -204,6 +206,56 @@ Interner Endpunkt für die Kanal-Adapter (Bearer `INTERNAL_API_TOKEN`, nicht fü
 - `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt }[]`. `messages` ist dann leer; `text` ist die Zusammenfassung.
 - `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus, `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
+
+## Computer
+
+Linux-Desktops in eigenen Containern, die ein Agent per Computer-Use bedient (Technik: [computer-use.md](computer-use.md), Betrieb: [betrieb.md](betrieb.md)). Ein Computer gehört höchstens einem Agenten; die Zuweisung steht am Agenten (`computerId`). Den Laufzustand kennt nur Docker: Der Server fragt ihn beim Dienst `computers` ab. Das **Token** der Steuer-API wird nie ausgeliefert, auch nicht maskiert.
+
+```ts
+ComputerView = {
+  id, slug /* ^[a-z0-9][a-z0-9-]*$, max. 40 Zeichen, eindeutig */, name, description, enabled: boolean,
+  resolution: "1024x768"|"1280x720"|"1280x800"|"1366x768"|"1440x900"|"1920x1080",  // Standard "1280x800"
+  cpuLimit: number,            // 0.5–16, Standard 2
+  memoryMb: number,            // 1024–32768, Standard 2048
+  allowShell: boolean,         // Tool computer_exec erlaubt, Standard false
+  requireConfirmation: boolean,// Freigabe pro Anfrage per Button, Shell-Befehle einzeln; Standard true
+  maxSteps: number,            // Modell-Züge mit Tools pro Anfrage, 5–100, Standard 30
+  idleTimeoutMinutes: number,  // Leerlauf bis zum Stopp durch den Server, 1–1440, Standard 15
+  lastError: string | null, lastStartedAt: string | null, lastUsedAt: string | null, createdAt: string, updatedAt: string,
+  agentId: string | null, agentName: string | null,   // zugewiesener Agent
+  state: "absent"|"stopped"|"running"|"unknown",      // laut Dienst „computers“; unknown = nicht erreichbar oder nicht konfiguriert
+  busy: boolean,               // gerade von einem Agentenlauf belegt
+  stateError: string | null    // zuletzt gemeldeter Grund, warum der Container nicht läuft, z. B. „Wegen Speichermangel beendet“
+}
+ComputerManagerStatus = {
+  reachable: boolean, error: string | null, image: string | null,
+  limits: { max: number; maxCpus: number; maxMemoryMb: number } | null   // Obergrenzen des Dienstes
+}
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /computers` | – | `ComputerView[]`, nach Name sortiert. Ist der Dienst nicht erreichbar, haben alle `state: "unknown"`. |
+| `GET /computers/manager` | – | `ComputerManagerStatus`. Ohne Konfiguration `{ reachable: false, error: "Computer sind nicht konfiguriert.", … }`, bei nicht erreichbarem Dienst `error: "Der Computer-Dienst ist nicht erreichbar. Er wird mit ./setup.sh --computers eingeschaltet."`, bei einer Fehlermeldung des Dienstes `error: "Der Computer-Dienst meldet einen Fehler: <Text>"` |
+| `POST /computers` | `{ slug, name, description?, enabled?, resolution?, cpuLimit?, memoryMb?, allowShell?, requireConfirmation?, maxSteps?, idleTimeoutMinutes? }` | 201 `ComputerView`. Startet nichts, erzeugt das Token. 409 bei vergebenem Kurznamen. |
+| `PATCH /computers/:id` | wie POST ohne `slug` | `ComputerView`. Auflösung, Limits und Shell gelten ab dem nächsten Start: Der Dienst erstellt den Container dann neu, das Volume bleibt. |
+| `DELETE /computers/:id` | Query `force=true` (optional) | 204. Entfernt erst Container und Volume, dann den Datensatz. Der Agent verliert die Zuordnung. Dienst nicht erreichbar: 502 „Der Computer-Dienst ist nicht erreichbar. Container und Daten konnten nicht entfernt werden.“ – mit `force=true` wird dann nur der Datensatz gelöscht. Belegt: 409 „Der Computer wird gerade von einer Anfrage verwendet“, mit `force=true` wird trotzdem gelöscht. |
+| `POST /computers/:id/start` | – | `ComputerView`. Startet den Container und wartet, bis die Steuer-API bereit ist. Zählt als Nutzung. Belegt und schon laufend: unverändert. Deaktiviert: 409 „Der Computer ist deaktiviert“. Meldet der Dienst einen Konflikt, 409 mit dessen Text (z. B. Image fehlt, Obergrenze erreicht), sonst 502. Nicht rechtzeitig bereit: 504. |
+| `POST /computers/:id/stop` | `{ force?: boolean }` | `ComputerView`. Container und Volume bleiben. Belegt und ohne `force`: 409 „Der Computer wird gerade von einer Anfrage verwendet“. |
+| `POST /computers/:id/reset` | `{ force?: boolean }` | `ComputerView` mit `state: "absent"`. Entfernt Container **und** Volume (Browser-Profil, Anmeldungen, Dateien), startet nichts. Belegt: wie bei Stop. |
+| `GET /computers/:id/screenshot` | – | 200 `image/jpeg` bzw. `image/png`, höchstens 1280 Pixel breit, `cache-control: no-store`. Läuft der Computer nicht: 409 „Der Computer läuft nicht“. Zählt als Nutzung (verhindert den Leerlauf-Stopp). |
+| `GET /computers/:id/vnc` | WebSocket | Live-Ansicht, siehe unten. Ohne Upgrade-Anfrage: 426. |
+
+Unbekannte oder ungültige ID: 404 „Computer nicht gefunden“. Start, Stop, Reset und Screenshot antworten mit 409 „Computer sind nicht konfiguriert.“, wenn der Dienst nicht konfiguriert ist, und mit 502, wenn er nicht erreichbar ist. Screenshots werden nirgends gespeichert.
+
+**Live-Ansicht (`GET /computers/:id/vnc`).** WebSocket-Upgrade auf `wss://<dashboard>/api/v1/computers/<id>/vnc`; der Browser spricht darüber das VNC-Protokoll (noVNC), ohne Passwort. Der Server reicht die Verbindung an die Steuer-API des Computers durch und wertet keine WebSocket-Rahmen aus. Im Gegensatz zu den übrigen Routen:
+- Es gilt **nur das Sitzungs-Cookie** `zorma_session` eines Admins, nicht `ADMIN_API_TOKEN`.
+- Der Header `Origin` ist Pflicht und muss zum `Host` (bzw. `X-Forwarded-Host`) passen, sonst 403 „Ungültige Herkunft“. Ohne gültige Sitzung 401 „Bitte anmelden“.
+- Ohne konfigurierten Dienst: 409 „Computer sind nicht konfiguriert.“ Unbekannter Computer: 404. Läuft er nicht: 409 „Der Computer läuft nicht“ (der Proxy startet nichts). Dienst nicht erreichbar oder Steuer-API ohne Antwort: 502. Andere Upgrade-Pfade beantwortet der Server mit 404.
+- Weitergegeben werden nur die `Sec-WebSocket-*`-Header. Cookie und `Authorization` des Browsers gehen nicht an den Computer; der Server meldet sich dort mit dem Token des Computers an. Umgekehrt kommen aus der Antwort des Computers nur die Header des WebSocket-Handshakes zurück (kein `Set-Cookie`).
+- Die Ansicht zählt als Nutzung. Nach 30 Minuten trennt der Server, der Client verbindet neu (dabei wird die Sitzung erneut geprüft). Ein Reverse Proxy muss WebSockets durchlassen.
+
+**Zusammenspiel mit Agenten.** Hat ein Agent einen aktiven Computer, erscheinen im Protokoll die Aufrufe der Tools `computer_screenshot`, `computer_click`, `computer_move`, `computer_drag`, `computer_type`, `computer_key`, `computer_scroll`, `computer_wait` und `computer_exec` als `ToolCall` mit `server: "computer"`. Bilddaten stehen nirgends im Protokoll. Mit `requireConfirmation` hält der Server den ersten Computer-Zugriff einer Anfrage zurück (`ToolCall.confirm: "pending"`, eine Bestätigung pro Anfrage, Shell-Befehle einzeln); in automatischen Läufen und im `POST /playground` ist das nicht möglich (`confirm: "blocked"`).
 
 ## Erinnerungen
 
@@ -294,4 +346,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send */, ok: boolean, ms, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_* */, ok: boolean, ms, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

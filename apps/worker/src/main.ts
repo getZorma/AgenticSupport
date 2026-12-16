@@ -3,6 +3,7 @@ import {
   APP_CHANNEL,
   claimDueReminders,
   createBoss,
+  createComputerDeps,
   createLlm,
   createSmtpMailer,
   createSql,
@@ -28,7 +29,8 @@ const env = loadEnv();
 const sql = createSql(env);
 await migrate(sql);
 const settings = await SettingsStore.create(sql, env.SECRET_KEY, { watch: true });
-const deps = { sql, settings, llm: createLlm(settings), mailer: createSmtpMailer(env.SMTP_URL) };
+// Läufe aus Erinnerungen dürfen den Computer des Agenten ebenfalls nutzen; den Leerlauf-Stopp macht nur der Server
+const deps = { sql, settings, llm: createLlm(settings), mailer: createSmtpMailer(env.SMTP_URL), computers: createComputerDeps(env) };
 const boss = await createBoss(env, { worker: true });
 
 /** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */

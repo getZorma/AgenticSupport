@@ -43,6 +43,8 @@ services:
   server:
     <<: *app
     command: ["apps/server/src/main.ts"]
+    # Zusätzlich im Netz der Computer-Container (Live-Ansicht, Steuer-API), siehe Netz „computers“ unten
+    networks: [default, computers]
     ports:
       - "${ZORMA_HTTP_BIND:-8080}:8080"
     volumes:
@@ -61,6 +63,8 @@ services:
   worker:
     <<: *app
     command: ["apps/worker/src/main.ts"]
+    # Auch Läufe aus Erinnerungen dürfen einen Computer bedienen
+    networks: [default, computers]
     volumes:
       - ./data/uploads:/data/uploads
     depends_on:
@@ -125,3 +129,38 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  # Computer für Agenten (Computer-Use). Hat Zugriff auf den Docker-Socket und damit faktisch Root-Rechte auf dem Host – deshalb
+  # nimmt er nur wenige, eng geprüfte Anfragen an (Anmeldung mit INTERNAL_API_TOKEN), erstellt Container nur aus dem festen
+  # Image ZORMA_COMPUTER_IMAGE und ist nur im Docker-Netz erreichbar. Läuft nur mit dem Profil „computers“
+  # (./setup.sh --computers / --no-computers).
+  computers:
+    image: ${ZORMA_COMPUTERS_IMAGE:?ZORMA_COMPUTERS_IMAGE fehlt – ./setup.sh ausführen}
+    profiles: ["computers"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      COMPUTERS_TOKEN: ${INTERNAL_API_TOKEN:-}
+      ZORMA_COMPUTER_IMAGE: ${ZORMA_COMPUTER_IMAGE:?ZORMA_COMPUTER_IMAGE fehlt – ./setup.sh ausführen}
+      COMPUTERS_NETWORK: zorma_computers
+      COMPUTERS_MAX: ${ZORMA_COMPUTERS_MAX:-5}
+      COMPUTERS_MAX_CPUS: ${ZORMA_COMPUTERS_MAX_CPUS:-4}
+      COMPUTERS_MAX_MEMORY_MB: ${ZORMA_COMPUTERS_MAX_MEMORY_MB:-8192}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+networks:
+  # Netz der Computer-Container (docs/computer-use.md). Dort hängen nur server und worker, nicht postgres, mail, updater, computers.
+  # Bewusst ohne festes Subnetz: Das Netz entsteht bei jeder Installation, auch ohne Profil – ein kollidierendes Subnetz
+  # würde sonst den ganzen Stack am Start hindern.
+  computers:
+    name: zorma_computers

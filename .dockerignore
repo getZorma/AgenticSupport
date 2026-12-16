@@ -7,3 +7,5 @@ docs
 apps/dashboard/dist
 backups
 dist
+deploy/computer
+deploy/computers

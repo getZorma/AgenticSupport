@@ -282,6 +282,8 @@ export type Agent = {
   emailSenderName: string | null;
   spaceIds: string[];
   mcpServerIds: string[];
+  /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten */
+  computerId: string | null;
 };
 export type AgentInput = Omit<Agent, "id">;
 export type PromptAssistResult = { instructions: string; model: string };
@@ -354,7 +356,7 @@ export type EmailLog = {
 export type SearchHit = { title: string; uri: string | null; space: string; heading: string | null; content: string; score: number };
 export type PlaygroundReply = { text: string; messages: string[]; sources: { title: string; uri: string | null; space: string }[]; tools: ToolCallLog[] };
 
-// server: Kurzname des MCP-Servers oder „email“ für das eingebaute Tool email_send
+// server: Kurzname des MCP-Servers, „email“ für das eingebaute Tool email_send oder „computer“ für die Tools computer_*
 // confirm: Aufruf wartete auf die Bestätigung per Button („pending“) bzw. wurde nicht ausgeführt, weil niemand bestätigen konnte („blocked“)
 export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked" };
 
@@ -387,6 +389,46 @@ export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "
 export type McpTestResult =
   | { ok: true; ms: number; serverInfo: McpServerInfo; transport: Exclude<McpTransport, "auto">; tools: McpTool[] }
   | { ok: false; ms: number; error: string };
+
+// ---- Computer (Computer-Use, docs/computer-use.md §8) ------------------------
+
+export const COMPUTER_RESOLUTIONS = ["1024x768", "1280x720", "1280x800", "1366x768", "1440x900", "1920x1080"] as const;
+export type ComputerResolution = (typeof COMPUTER_RESOLUTIONS)[number];
+/** Laut Manager; „unknown“: Computer-Dienst nicht erreichbar oder nicht konfiguriert. */
+export type ComputerState = "absent" | "stopped" | "running" | "unknown";
+export type Computer = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  resolution: ComputerResolution;
+  cpuLimit: number;
+  memoryMb: number;
+  allowShell: boolean;
+  requireConfirmation: boolean;
+  maxSteps: number;
+  idleTimeoutMinutes: number;
+  lastError: string | null;
+  lastStartedAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  agentId: string | null;
+  agentName: string | null;
+  state: ComputerState;
+  /** Gerade von einem Agentenlauf belegt */
+  busy: boolean;
+  /** Zuletzt gemeldeter Grund, warum der Container nicht läuft */
+  stateError: string | null;
+};
+export type ComputerInput = Pick<Computer, "slug" | "name" | "description" | "enabled" | "resolution" | "cpuLimit" | "memoryMb" | "allowShell" | "requireConfirmation" | "maxSteps" | "idleTimeoutMinutes">;
+export type ComputerManagerStatus = {
+  reachable: boolean;
+  error: string | null;
+  image: string | null;
+  limits: { max: number; maxCpus: number; maxMemoryMb: number } | null;
+};
 
 export const UPLOAD_EXTENSIONS = [".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".html", ".htm", ".pdf", ".docx"];
 

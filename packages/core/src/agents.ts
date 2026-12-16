@@ -21,9 +21,11 @@ export type Agent = {
   email: string | null;
   /** Anzeigename als Absender der Mails; null = Name des Agenten. */
   emailSenderName: string | null;
+  /** Zugewiesener Computer (Computer-Use). */
+  computerId: string | null;
 };
 
-const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name";
+const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id";
 
 export async function getAgentBySlug(sql: Sql, slug: string): Promise<Agent | undefined> {
   const [agent] = await sql.unsafe<Agent[]>(`select ${columns} from agents where slug = $1`, [slug]);

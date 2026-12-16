@@ -8,8 +8,14 @@ import { EmptyHint, ErrorBox, Loading, PageHeader, SelectField, StatusDot, forma
 function toolSummary(r: Run): string {
   if (!r.tools?.length) return (r.toolCalls ?? 0) > 0 ? ` · ${r.toolCalls} Suche${r.toolCalls === 1 ? "" : "n"}` : "";
   const searches = r.tools.filter((t) => t.name === "search_knowledge").length;
-  const mcp = r.tools.filter((t) => t.name !== "search_knowledge").map((t) => `${t.server}: ${t.name}${t.confirm === "pending" ? " (wartet auf Bestätigung)" : t.confirm === "blocked" ? " (nicht bestätigbar, nicht ausgeführt)" : t.ok ? "" : " (Fehler)"}`);
-  return [searches ? `${searches} Suche${searches === 1 ? "" : "n"}` : "", ...mcp].filter(Boolean).map((p) => ` · ${p}`).join("");
+  // Computer-Use: viele kleine Aktionen, daher nur zusammengefasst
+  const computer = r.tools.filter((t) => t.server === "computer");
+  const computerFailed = computer.filter((t) => !t.ok).length;
+  const computerPart = computer.length
+    ? `computer: ${computer.length} Aktion${computer.length === 1 ? "" : "en"}${computer.some((t) => t.confirm === "pending") ? " (wartet auf Bestätigung)" : computer.some((t) => t.confirm === "blocked") ? " (nicht bestätigbar)" : computerFailed ? ` (${computerFailed} mit Fehler)` : ""}`
+    : "";
+  const mcp = r.tools.filter((t) => t.name !== "search_knowledge" && t.server !== "computer").map((t) => `${t.server}: ${t.name}${t.confirm === "pending" ? " (wartet auf Bestätigung)" : t.confirm === "blocked" ? " (nicht bestätigbar, nicht ausgeführt)" : t.ok ? "" : " (Fehler)"}`);
+  return [searches ? `${searches} Suche${searches === 1 ? "" : "n"}` : "", ...mcp, computerPart].filter(Boolean).map((p) => ` · ${p}`).join("");
 }
 
 export function RunsTable({ runs, compact }: { runs: Run[]; compact?: boolean }) {

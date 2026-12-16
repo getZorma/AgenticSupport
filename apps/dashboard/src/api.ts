@@ -131,6 +131,8 @@ export type SpeechSettings = {
   hostIp: string;
   ignoreTlsErrors: boolean;
 };
+export type SpeechModels = { stt: string[]; tts: string[]; voices: Record<string, string[]>; error?: string };
+
 export type SpeechTestResult = {
   stt: { ok: boolean; error?: string; sample?: string } | null;
   tts: { ok: boolean; error?: string; bytes?: number } | null;

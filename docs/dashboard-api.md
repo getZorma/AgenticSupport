@@ -70,6 +70,7 @@ MailSettings = {
 | `PUT /settings/assist` | `{ model: string }` | `{ settings }` |
 | `PUT /settings/speech` | wie `settings.speech` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext |
 | `POST /settings/speech/test` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: { ok, error?, sample? } \| null, tts: { ok, error?, bytes? } \| null }` – `null`, wenn das jeweilige Modell leer ist; `sample` = erkannter Text eines Beispieltons, `bytes` = Größe des erzeugten Audios. Speichert nichts. |
+| `POST /settings/speech/models` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: string[], tts: string[], voices: { [modell]: string[] }, error? }` – Sprachmodelle des Endpunkts (`GET /models?output_modalities=audio`). Nennt der Endpunkt Operationen und Stimmen (LLM Hub), zählen diese; sonst wird nach dem Modellnamen eingeordnet. Fehler stehen in `error`. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 | `GET /settings/m365` | – | `M365` (siehe unten) |
 | `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |

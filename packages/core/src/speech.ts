@@ -107,10 +107,63 @@ export function describeSpeechError(err: unknown): string {
   if (err instanceof OpenAI.APIConnectionError) return "Der Sprach-Endpunkt ist nicht erreichbar. Stimmt die URL, und kann der Server sie erreichen?";
   if (err instanceof OpenAI.AuthenticationError) return "Der API-Key wurde abgelehnt.";
   if (err instanceof OpenAI.NotFoundError) {
-    return "Nicht gefunden – stimmt der Modellname, endet die URL auf /v1, und bietet der Endpunkt /audio/transcriptions bzw. /audio/speech an?";
+    const detail = serverDetail(err);
+    if (err.code === "model_not_found" || /\bmodel\b/i.test(detail)) {
+      return `Nicht gefunden – das Modell gibt es auf dem Endpunkt nicht${detail ? ` (Server: „${detail}“)` : ""}. Über „Modelle abrufen“ siehst du, welche Namen der Endpunkt kennt.`;
+    }
+    return `Nicht gefunden${detail ? ` (Server: „${detail}“)` : ""} – stimmt der Modellname, ist die URL die Basisadresse der API (meist auf /v1, bei LLM Hub auf /api/v1), und bietet der Endpunkt /audio/transcriptions bzw. /audio/speech an?`;
   }
   if (err instanceof OpenAI.APIError) return `Der Sprach-Endpunkt meldet einen Fehler (${err.status ?? "?"}): ${err.message}`;
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Kurze Fehlermeldung des Servers ohne vorangestellten Status; leer, wenn er keine (lesbare) mitschickt. */
+function serverDetail(err: InstanceType<typeof OpenAI.APIError>): string {
+  const msg = err.message.replace(/^\d{3}\s*/, "").trim();
+  if (!msg || /status code \(no body\)/i.test(msg) || /<[a-z!]/i.test(msg)) return "";
+  return msg.length > 200 ? `${msg.slice(0, 200)} …` : msg;
+}
+
+export type SpeechModels = {
+  /** Modelle für die Spracherkennung */
+  stt: string[];
+  /** Modelle für die Sprachausgabe */
+  tts: string[];
+  /** Stimmen je Sprachausgabe-Modell, soweit der Endpunkt sie nennt (LLM Hub) */
+  voices: Record<string, string[]>;
+};
+
+type ModelEntry = { id?: unknown; media?: { operations?: unknown; capabilities?: { voices?: unknown } } };
+
+const STT_NAME = /whisper|transcri|stt|parakeet|canary/i;
+const TTS_NAME = /tts|kokoro|piper|speech|orpheus|xtts|melo/i;
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/**
+ * Sprachmodelle des Endpunkts. LLM Hub filtert mit `output_modalities=audio` auf Audio-Modelle und nennt
+ * Operationen und Stimmen (`media`); andere Server ignorieren den Parameter – dort wird nach dem Namen sortiert.
+ */
+export async function listSpeechModels(s: SpeechConfig): Promise<SpeechModels> {
+  const conn = speechConnection(s);
+  if (!conn) throw new Error("Kein Endpunkt eingerichtet.");
+  const stt = new Set<string>();
+  const tts = new Set<string>();
+  const voices: Record<string, string[]> = {};
+  for await (const model of openaiClient(conn, 15_000).models.list({ query: { output_modalities: "audio" } })) {
+    const entry = model as unknown as ModelEntry;
+    if (typeof entry.id !== "string" || !entry.id) continue;
+    const id = entry.id;
+    const ops = strings(entry.media?.operations);
+    if (ops.length > 0) {
+      if (ops.includes("audio.transcription")) stt.add(id);
+      if (ops.includes("audio.speech")) tts.add(id);
+    } else if (STT_NAME.test(id)) stt.add(id);
+    else if (TTS_NAME.test(id)) tts.add(id);
+    const v = strings(entry.media?.capabilities?.voices);
+    if (v.length > 0) voices[id] = v;
+  }
+  const sorted = (set: Set<string>) => [...set].sort((a, b) => a.localeCompare(b));
+  return { stt: sorted(stt), tts: sorted(tts), voices };
 }
 
 export type SpeechTestResult = {

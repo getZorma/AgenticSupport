@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   joinMp3,
+  listSpeechModels,
   silentWav,
   speechFeatures,
   speechToPlainText,
@@ -141,6 +142,26 @@ const server = createServer(async (req: IncomingMessage, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ text: "  Das ist eine Testaufnahme. " }));
   }
+  if (req.url?.startsWith("/v1/models")) {
+    // wie LLM Hub: Audio-Modelle mit Operationen und Stimmen, dazu Einträge ohne media-Angaben
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(
+      JSON.stringify({
+        object: "list",
+        data: [
+          { id: "vorlesen", object: "model", media: { operations: ["audio.speech"], capabilities: { voices: ["alloy", "nova"] } } },
+          { id: "zuhoeren", object: "model", media: { operations: ["audio.transcription", "audio.translation"], capabilities: { voices: null } } },
+          { id: "Systran/faster-whisper-large-v3", object: "model" },
+          { id: "kokoro", object: "model" },
+          { id: "llama-3.3-70b", object: "model" },
+        ],
+      }),
+    );
+  }
+  if (req.url === "/v1/audio/speech" && JSON.parse(body.toString()).model === "gibt-es-nicht") {
+    res.writeHead(404, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ error: { message: "no deployment for model", type: "not_found_error", param: "model", code: "model_not_found" } }));
+  }
   if (req.url === "/v1/audio/speech") {
     res.writeHead(200, { "content-type": "audio/mpeg" });
     return res.end(MP3);
@@ -213,4 +234,22 @@ test("Verbindungstest: TTS-Audio wird transkribiert, ohne Modell null, Fehler au
 
   const down = await testSpeech(settings({ sttModel: "whisper-1", baseUrl: "http://127.0.0.1:1/v1" }), 5000);
   assert.match(down.stt?.error ?? "", /nicht erreichbar/);
+});
+
+test("Sprachmodelle: LLM-Hub-Angaben (Operationen, Stimmen), sonst Einordnung nach dem Namen", async () => {
+  seen.length = 0;
+  const models = await listSpeechModels(settings({ baseUrl }));
+  assert.match(seen[0]!.url, /^\/v1\/models\?output_modalities=audio$/);
+  assert.deepEqual(models, {
+    stt: ["Systran/faster-whisper-large-v3", "zuhoeren"],
+    tts: ["kokoro", "vorlesen"],
+    voices: { vorlesen: ["alloy", "nova"] },
+  });
+  await assert.rejects(listSpeechModels(settings()), /Kein Endpunkt/);
+});
+
+test("Unbekanntes Modell: Fehler nennt die Meldung des Servers", async () => {
+  const res = await testSpeech(settings({ ttsModel: "gibt-es-nicht", baseUrl }));
+  assert.equal(res.tts?.ok, false);
+  assert.match(res.tts?.error ?? "", /^Nicht gefunden – das Modell gibt es auf dem Endpunkt nicht \(Server: „no deployment for model“\)/);
 });

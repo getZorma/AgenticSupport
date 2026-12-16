@@ -23,6 +23,8 @@ import {
   QUEUES,
   speechSettingsSchema,
   testSpeech,
+  listSpeechModels,
+  describeSpeechError,
   type Sql,
 } from "@zorma/core";
 import { body, type AppDeps, type Enqueue } from "../app.ts";
@@ -170,6 +172,17 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     const b = await body(c, speechSchema);
     const s = store.get();
     return c.json(await testSpeech({ llm: s.llm, speech: { ...b, apiKey: keepSecret(b.apiKey, s.speech.apiKey) } }));
+  });
+
+  /** Sprachmodelle (und Stimmen) des Endpunkts aus dem Formular, ohne zu speichern. */
+  api.post("/settings/speech/models", async (c) => {
+    const b = await body(c, speechSchema);
+    const s = store.get();
+    try {
+      return c.json(await listSpeechModels({ llm: s.llm, speech: { ...b, apiKey: keepSecret(b.apiKey, s.speech.apiKey) } }));
+    } catch (err) {
+      return c.json({ stt: [], tts: [], voices: {}, error: describeSpeechError(err) });
+    }
   });
 
   api.get("/models", async (c) => {

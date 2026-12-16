@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Button } from "@heroui/react";
-import { Check, CheckCircle2, Flag, Mic, PlugZap, Volume2, XCircle } from "lucide-react";
-import { api, errorMessage, SECRET_MASK, type MessageReport, type Settings, type SpeechSettings, type SpeechTestResult } from "../api.ts";
+import { Check, CheckCircle2, Flag, ListRestart, Mic, PlugZap, Volume2, XCircle } from "lucide-react";
+import { api, errorMessage, SECRET_MASK, type MessageReport, type Settings, type SpeechModels, type SpeechSettings, type SpeechTestResult } from "../api.ts";
 import { ComboField, ConfirmButton, ConnectionOptions, CopyButton, ErrorBox, Field, formatDate, Hint, hostIpError, Loading, NumberInput, PageHeader, SecretField, Section, SwitchField, tryToast, withToast } from "../ui.tsx";
 
 const STT_MODELS = ["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "Systran/faster-whisper-large-v3"];
@@ -33,10 +33,20 @@ export function SpeechPage() {
   const [testError, setTestError] = useState<string>();
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [models, setModels] = useState<SpeechModels>();
+  const [loadingModels, setLoadingModels] = useState(false);
+  const autoLoaded = useRef(false);
 
   useEffect(() => {
     if (q.data && !form) setForm({ ...EMPTY, ...q.data.speech });
   }, [q.data, form]);
+
+  // Beim Öffnen einmal die Modelle des gespeicherten Endpunkts holen
+  useEffect(() => {
+    if (!form || !q.data || autoLoaded.current) return;
+    autoLoaded.current = true;
+    if (form.baseUrl.trim() || q.data.llm.baseUrl) void loadModels(form);
+  }, [form, q.data]);
 
   if (q.isPending || (!form && !q.isError)) return <Loading />;
   if (q.isError) return <ErrorBox error={q.error} />;
@@ -53,17 +63,39 @@ export function SpeechPage() {
   const canTest = canSave && (!!f.sttModel.trim() || !!f.ttsModel.trim()) && (customEndpoint || llmConfigured);
 
   // Ohne eigenen Endpunkt zählen Adresse, Schlüssel und Verbindungsoptionen des KI-Endpunkts
-  const payload = (): SpeechSettings => ({
-    ...f,
-    sttModel: f.sttModel.trim(),
-    sttLanguage: f.sttLanguage.trim(),
-    ttsModel: f.ttsModel.trim(),
-    ttsVoice: f.ttsVoice.trim(),
-    baseUrl: f.baseUrl.trim(),
-    hostIp: customEndpoint ? (f.hostIp ?? "").trim() : "",
-    ignoreTlsErrors: customEndpoint ? (f.ignoreTlsErrors ?? false) : false,
-    apiKey: customEndpoint ? f.apiKey : "",
-  });
+  const payload = (): SpeechSettings => payloadOf(f);
+  function payloadOf(f: SpeechSettings): SpeechSettings {
+    const custom = f.baseUrl.trim() !== "";
+    return {
+      ...f,
+      sttModel: f.sttModel.trim(),
+      sttLanguage: f.sttLanguage.trim(),
+      ttsModel: f.ttsModel.trim(),
+      ttsVoice: f.ttsVoice.trim(),
+      baseUrl: f.baseUrl.trim(),
+      hostIp: custom ? (f.hostIp ?? "").trim() : "",
+      ignoreTlsErrors: custom ? (f.ignoreTlsErrors ?? false) : false,
+      apiKey: custom ? f.apiKey : "",
+    };
+  }
+
+  // Vom Endpunkt gemeldete Modelle und Stimmen; sonst die bekannten Vorschläge
+  const sttOptions = models?.stt.length ? models.stt : STT_MODELS;
+  const ttsOptions = models?.tts.length ? models.tts : TTS_MODELS;
+  const voiceOptions = models?.voices[f.ttsModel.trim()] ?? TTS_VOICES;
+  const unknownModel = (name: string, list?: string[]) =>
+    name.trim() && list?.length && !list.includes(name.trim()) ? <span className="mt-1 block text-warning">Der Endpunkt meldet kein Modell „{name.trim()}“.</span> : null;
+
+  async function loadModels(current: SpeechSettings) {
+    setLoadingModels(true);
+    try {
+      setModels(await api.post<SpeechModels>("/settings/speech/models", payloadOf(current)));
+    } catch (err) {
+      setModels({ stt: [], tts: [], voices: {}, error: errorMessage(err) });
+    } finally {
+      setLoadingModels(false);
+    }
+  }
 
   const runTest = async () => {
     setTesting(true);
@@ -124,9 +156,14 @@ export function SpeechPage() {
             label="Modell"
             value={f.sttModel}
             onChange={(sttModel) => set({ sttModel })}
-            options={STT_MODELS}
+            options={sttOptions}
             placeholder="z. B. whisper-1"
-            description="OpenAI: whisper-1 oder gpt-4o-transcribe. On-Premise z. B. mit Speaches oder faster-whisper-server: der dort geladene Modellname."
+            description={
+              <>
+                OpenAI: whisper-1 oder gpt-4o-transcribe. On-Premise z. B. mit Speaches oder faster-whisper-server: der dort geladene Modellname. Bei LLM Hub: der dort angelegte Modellname.
+                {unknownModel(f.sttModel, models?.stt)}
+              </>
+            }
           />
           <ComboField
             label="Sprache"
@@ -160,15 +197,20 @@ export function SpeechPage() {
             label="Modell"
             value={f.ttsModel}
             onChange={(ttsModel) => set({ ttsModel })}
-            options={TTS_MODELS}
+            options={ttsOptions}
             placeholder="z. B. tts-1"
-            description="OpenAI: tts-1 oder gpt-4o-mini-tts. On-Premise z. B. Kokoro-FastAPI (kokoro) oder Speaches."
+            description={
+              <>
+                OpenAI: tts-1 oder gpt-4o-mini-tts. On-Premise z. B. Kokoro-FastAPI (kokoro) oder Speaches. Bei LLM Hub: der dort angelegte Modellname.
+                {unknownModel(f.ttsModel, models?.tts)}
+              </>
+            }
           />
           <ComboField
             label="Stimme"
             value={f.ttsVoice}
             onChange={(ttsVoice) => set({ ttsVoice })}
-            options={TTS_VOICES}
+            options={voiceOptions}
             placeholder="alloy"
             description="OpenAI: alloy, nova, onyx … Andere Dienste nennen ihre eigenen Stimmen, z. B. af_heart bei Kokoro."
           />
@@ -193,7 +235,7 @@ export function SpeechPage() {
             value={f.baseUrl}
             onChange={(baseUrl) => set({ baseUrl })}
             placeholder="leer = KI-Endpunkt aus „KI-Modelle“"
-            description="Meist endet die Adresse auf /v1, z. B. http://speaches:8000/v1."
+            description="Meist endet die Adresse auf /v1, z. B. http://speaches:8000/v1 – bei LLM Hub auf /api/v1."
             error={urlError}
           />
           <SecretField
@@ -210,6 +252,21 @@ export function SpeechPage() {
             <ConnectionOptions value={{ hostIp: f.hostIp ?? "", ignoreTlsErrors: f.ignoreTlsErrors ?? false }} onChange={set} url={f.baseUrl} />
           </div>
         )}
+        <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+          <Button variant="secondary" onPress={() => loadModels(f)} isPending={loadingModels} isDisabled={!!urlError || !!ipError || (!customEndpoint && !llmConfigured)}>
+            <ListRestart className="size-4" /> Modelle abrufen
+          </Button>
+          {models &&
+            (models.error ? (
+              <span className="text-danger">{models.error}</span>
+            ) : models.stt.length || models.tts.length ? (
+              <span className="text-muted">
+                Der Endpunkt bietet {models.stt.length} Modell{models.stt.length === 1 ? "" : "e"} für die Spracherkennung und {models.tts.length} für die Sprachausgabe – sie stehen oben zur Auswahl.
+              </span>
+            ) : (
+              <span className="text-muted">Der Endpunkt meldet keine Sprachmodelle. Trag die Namen von Hand ein.</span>
+            ))}
+        </div>
       </Section>
 
       <Section title="Prüfen und speichern" description="Der Test schickt einen kurzen Beispielton an die Spracherkennung und lässt die Sprachausgabe einen Satz sprechen. Es wird nichts gespeichert.">

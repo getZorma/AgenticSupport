@@ -313,6 +313,9 @@ Unter *Sprache & App* wird festgelegt, wie der Server Audio verarbeitet. Beides 
 Der Endpunkt muss **OpenAI-kompatibel** sein. Beispiele:
 - **OpenAI:** Spracherkennung `whisper-1`, `gpt-4o-transcribe` oder `gpt-4o-mini-transcribe`; Sprachausgabe `tts-1`, `tts-1-hd` oder `gpt-4o-mini-tts`; Stimme z. B. `alloy`, `nova`, `onyx`. Der Endpunkt ist `https://api.openai.com/v1` mit einem API-Key.
 - **Im eigenen Haus:** z. B. [Speaches](https://github.com/speaches-ai/speaches) (Spracherkennung mit Whisper, auch Sprachausgabe) oder [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) (Sprachausgabe, Modell `kokoro`, Stimmen wie `af_heart`). Beide laufen als Docker-Container und bieten die OpenAI-Routen unter `/v1`. Modell- und Stimmnamen sind die des jeweiligen Dienstes. Ein Dienst im selben Docker-Netz ist über seinen Containernamen erreichbar, z. B. `http://speaches:8000/v1`.
+- **LLM Hub:** Das Gateway leitet die Audio-Routen an den dort eingetragenen Anbieter weiter. Die Adresse endet auf `/api/v1`. Modellnamen sind die in LLM Hub angelegten Namen, und der API-Key muss diese Modelle nutzen dürfen – sonst meldet der Test „Nicht gefunden – das Modell gibt es auf dem Endpunkt nicht“. Die Stimme muss zum Anbieter dahinter passen.
+
+Über **Modelle abrufen** holt das Dashboard die Sprachmodelle des Endpunkts und bietet sie in den Auswahlfeldern an; LLM Hub nennt dabei auch die Stimmen je Modell.
 - Ein reiner **LLM-Endpunkt** (z. B. vLLM oder Ollama) bietet diese Routen meist nicht. Dann hier einen eigenen Sprach-Endpunkt eintragen.
 
 *Verbindung testen* schickt einen kurzen Beispielton an die Spracherkennung und lässt die Sprachausgabe einen Satz sprechen. Der Test nutzt die Werte aus dem Formular, auch ungespeicherte, und speichert nichts. Schlägt ein Teil fehl, zeigt der Test die Fehlermeldung des Endpunkts, z. B. bei falschem Modellnamen oder fehlenden Routen.

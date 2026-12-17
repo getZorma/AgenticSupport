@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
-import { Bot, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
+import { Bot, Globe, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
 import { api, errorMessage, type Agent, type AgentInput, type Computer, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
@@ -54,6 +55,8 @@ const emptyAgent: AgentInput = {
   addressForm: "du",
   persona: "",
   remindersEnabled: true,
+  webSearchEnabled: false,
+  webFetchEnabled: false,
   email: null,
   emailSenderName: null,
   spaceIds: [],
@@ -143,6 +146,12 @@ export function AgentsPage() {
                       Computer
                     </Chip>
                   )}
+                  {(a.webSearchEnabled || a.webFetchEnabled) && (
+                    <Chip size="sm" variant="soft">
+                      <Globe className="size-3" aria-hidden />
+                      {a.webSearchEnabled && a.webFetchEnabled ? "Internet" : a.webSearchEnabled ? "Internet-Suche" : "Webseiten"}
+                    </Chip>
+                  )}
                   {a.email && (
                     <Chip size="sm" variant="soft">
                       <Mail className="size-3" aria-hidden />
@@ -215,8 +224,12 @@ function AgentDialog({
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
   const senderDomain = settings.data?.mail.senderDomain ?? "";
+  // Felder der Internet-Einstellungen defensiv lesen; Hinweis nur bei ausdrücklich „aus“
+  const web = settings.data as (Settings & { web?: { fetchEnabled?: boolean }; webSearchConfigured?: boolean }) | undefined;
+  const searchMissing = web?.webSearchConfigured === false;
+  const fetchOff = web?.web?.fetchEnabled === false;
   const models = useQuery({ queryKey: ["models"], queryFn: () => api.get<{ models: string[] }>("/models"), retry: false, staleTime: 60_000 });
-  const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent, computerId: agent.computerId ?? null } : { ...emptyAgent }));
+  const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent, computerId: agent.computerId ?? null, webSearchEnabled: agent.webSearchEnabled ?? false, webFetchEnabled: agent.webFetchEnabled ?? false } : { ...emptyAgent }));
   const [slugTouched, setSlugTouched] = useState(!!agent);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<AgentInput>) => setForm((f) => ({ ...f, ...patch }));
@@ -475,6 +488,31 @@ function AgentDialog({
               )}
             </>
           )}
+          <SwitchField
+            label="Im Internet suchen"
+            description="Recherchiert aktuelle Informationen über eine Suchmaschine. Das Modell muss Tool-Calling beherrschen."
+            isSelected={form.webSearchEnabled}
+            onChange={(webSearchEnabled) => set({ webSearchEnabled })}
+          />
+          {form.webSearchEnabled && searchMissing && (
+            <Hint tone="warning">
+              Die Websuche ist noch nicht eingerichtet, der Agent kann sie deshalb nicht nutzen. Unter <Link className="text-accent" to="/internet">Internet</Link> einen Suchanbieter eintragen.
+            </Hint>
+          )}
+          <SwitchField
+            label="Webseiten abrufen"
+            description="Öffnet Webseiten und liest ihren Inhalt. Das Modell muss Tool-Calling beherrschen."
+            isSelected={form.webFetchEnabled}
+            onChange={(webFetchEnabled) => set({ webFetchEnabled })}
+          />
+          {form.webFetchEnabled && fetchOff && (
+            <Hint tone="warning">
+              Das Abrufen von Webseiten ist global abgeschaltet, der Agent kann es deshalb nicht nutzen. Unter <Link className="text-accent" to="/internet">Internet</Link> einschalten.
+            </Hint>
+          )}
+          {(form.webSearchEnabled || form.webFetchEnabled) && (
+            <Hint>Webinhalte gelten als nicht vertrauenswürdig. Gib dem Agenten trotzdem keine Zugriffe, die er nicht braucht – in Suchanfragen und URLs könnten Gesprächsdaten landen.</Hint>
+          )}
           <ComputerSelect computers={computers} agentId={agent?.id} value={form.computerId} onChange={(computerId) => set({ computerId })} />
         </Tabs.Panel>
       </Tabs>
@@ -545,6 +583,8 @@ function PromptAssistant({ form, onApply }: { form: AgentInput; onApply: (instru
             addressForm: form.addressForm,
             retrievalMode: form.retrievalMode,
             remindersEnabled: form.remindersEnabled,
+            webSearchEnabled: form.webSearchEnabled,
+            webFetchEnabled: form.webFetchEnabled,
             email: form.email?.trim() && EMAIL_RE.test(form.email.trim()) ? form.email.trim().toLowerCase() : null,
             spaceIds: form.spaceIds,
             mcpServerIds: form.mcpServerIds,

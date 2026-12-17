@@ -8,6 +8,10 @@
 # Computer-Use ohne Docker-Zugriff: Alle Computer zeigen auf den Fake-Computer (http://fake-computer:11700, kein Desktop, nur ein
 # Test-PNG). Im Dashboard unter „Computer“ einen Computer anlegen, ihn einem Agenten zuweisen und im Chat schreiben:
 # „Öffne bitte die Webseite …“ – das Fake-LLM macht Screenshot, Klick und Eingabe; das Protokoll zeigt die Aktionen.
+# Internet-Zugriff ohne Internet: Fake-Web (http://fake-web:11800) ist ein Suchanbieter im SearXNG-Format mit Testseiten. Im Dashboard
+# unter „Internet“: Anbieter SearXNG, Adresse http://fake-web:11800; für web_fetch zusätzlich „Interne Netze erlauben“ einschalten,
+# sonst blockiert der SSRF-Schutz die Fake-Seiten im Docker-Netz (/seiten/artikel, /seiten/injektion …). NUR FÜR DIE ENTWICKLUNG –
+# in einer echten Installation bleibt „Interne Netze erlauben“ aus.
 # Echte Computer: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten
 # (COMPOSE_PROFILES=computers) und COMPUTER_DEV_URL= (leer) setzen – dann fragt der Server den Manager statt des Fakes.
 x-build: &build
@@ -55,3 +59,10 @@ services:
       PORT: "11700"
       # Der Fake führt keine Befehle aus (Antwort „fake: <Befehl>“); ob computer_exec angeboten wird, steuert „Shell-Befehle erlauben“ am Computer
       FAKE_COMPUTER_ALLOW_EXEC: "1"
+  fake-web:
+    image: ${ZORMA_IMAGE:?ZORMA_IMAGE fehlt – ./scripts/setup.sh ausführen}
+    command: ["tools/fake-web.ts"]
+    environment:
+      PORT: "11800"
+      # Basisadresse in den Suchtreffern (so erreichen die Server-Container die Testseiten)
+      FAKE_WEB_PUBLIC_URL: "http://fake-web:11800"

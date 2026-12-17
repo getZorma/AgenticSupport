@@ -11,6 +11,7 @@ KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über
 - **E-Mail-Versand:** Agenten mit eigener Adresse verschicken auf Wunsch E-Mails (nur Text, nur ausgehend) über einen mitgelieferten Postfix-Dienst, optional über einen Relay. Limits, Empfänger-Allowlist, KI-Fußzeile und ein Protokoll im Dashboard begrenzen den Missbrauch.
 - **Updates im Dashboard:** Neue Versionen werden unter Einstellungen › Updates angezeigt und mit einem Klick installiert (Datenbank-Backup, neue Images, Neustart). Dafür läuft ein schlanker Updater-Dienst mit Docker-Zugriff, abschaltbar mit `./setup.sh --no-updater`.
 - **Computer-Use (optional):** Agenten können einen eigenen Linux-Desktop mit Browser bedienen: Sie sehen den Bildschirm, klicken und tippen. Die Computer laufen als abgeschottete Container und werden im Dashboard angelegt und Agenten zugewiesen. Standardmäßig aus, einschalten mit `./setup.sh --computers`. Dafür läuft ein zweiter Dienst mit Docker-Zugriff, siehe [Betriebshandbuch](docs/betrieb.md#computer-für-agenten-computer-use) und [Spezifikation](docs/computer-use.md).
+- **Internet-Zugriff (optional, pro Agent):** Agenten können im Internet recherchieren (Brave Search, Tavily oder eigenes SearXNG) und Webseiten abrufen. Beides schaltet man pro Agent im Dashboard ein, Anbieter und Grenzen stehen auf der Seite „Internet“. Standardmäßig aus; interne Netze sind gesperrt, Domain-Listen begrenzen den Zugriff. Siehe [Betriebshandbuch](docs/betrieb.md#internet-zugriff-für-agenten) und [Anleitung und Spezifikation](docs/internet-zugriff.md).
 - **Wissensquellen:** Datei-Upload (Markdown, Text, HTML, PDF, DOCX) und Wiki.js, indexiert in Postgres mit pgvector. Die Suche kombiniert Vektor- und Volltextsuche, Antworten kommen mit Quellenangaben.
 
 ## Struktur
@@ -30,6 +31,7 @@ deploy/computer        Image des Desktop-Containers (Xvfb, Firefox, Steuer-API) 
 tools/fake-llm.ts      OpenAI-kompatibler Fake für Entwicklung und Tests
 tools/fake-mcp.ts      Demo-MCP-Server für Entwicklung und Tests
 tools/fake-computer.ts Fake-Computer (Steuer-API ohne Desktop) für Entwicklung und Tests
+tools/fake-web.ts      Fake-Suchanbieter (SearXNG-Format) mit Testseiten für Entwicklung und Tests
 ```
 
 ## Schnellstart
@@ -52,6 +54,7 @@ mit Co-Author- oder „Generated with“-Zeilen und Werkzeughinweisen ab; im Aus
 - [Betriebshandbuch](docs/betrieb.md): Installation, Einrichtung im Dashboard, Kanäle
 - [Architekturkonzept](docs/architektur-konzept.md)
 - [Dashboard-API](docs/dashboard-api.md)
+- [Internet-Zugriff](docs/internet-zugriff.md): Einrichtung für Betreiber und Spezifikation der Websuche und des Webabrufs für Agenten
 - [Computer-Use](docs/computer-use.md): Spezifikation für Computer, die Agenten bedienen
 - [App-API](docs/app-api.md): Schnittstelle der Mobile-App (Kanal „App“)
 - [Recherche bestehender Agent-Frameworks](docs/recherche-agent-frameworks.md)

@@ -29,6 +29,7 @@ Schreibende Requests mit Cookie brauchen `content-type: application/json` (bzw. 
 {
   checklist: { llm: boolean; knowledge: boolean; channels: boolean; users: boolean }, // erledigt?
   llm: { configured: boolean; chatModel: string; embeddingModel: string; dimensions: number | null },
+  web: { searchConfigured: boolean; provider: ""|"brave"|"tavily"|"searxng"; fetchEnabled: boolean }, // Internet global eingerichtet?
   channels: ChannelStatus[],
   counts: { users: number; linkedUsers: number; agents: number; spaces: number; documents: number;
             documentsPending: number; documentsFailed: number; runs24h: number; errors24h: number },
@@ -49,6 +50,8 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
   mail: MailSettings,
   assist: { model: string },  // Modell des Prompt-Assistenten, leer = Standard-Chat-Modell
   speech: SpeechSettings,     // Mobile App, Spracherkennung und Sprachausgabe (siehe unten)
+  web: WebSettings,           // Internet-Zugriff der Agenten (siehe unten), apiKey maskiert
+  webSearchConfigured: boolean, // Anbieter samt nötiger Angaben eingetragen (brave/tavily: apiKey; searxng: baseUrl)
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
 }
 MailSettings = {
@@ -71,6 +74,9 @@ MailSettings = {
 | `PUT /settings/speech` | wie `settings.speech` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext |
 | `POST /settings/speech/test` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: { ok, error?, sample? } \| null, tts: { ok, error?, bytes? } \| null }` – `null`, wenn das jeweilige Modell leer ist; `sample` = erkannter Text eines Beispieltons, `bytes` = Größe des erzeugten Audios. Speichert nichts. |
 | `POST /settings/speech/models` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: string[], tts: string[], voices: { [modell]: string[] }, error? }` – Sprachmodelle des Endpunkts (`GET /models?output_modalities=audio`). Nennt der Endpunkt Operationen und Stimmen (LLM Hub), zählen diese; sonst wird nach dem Modellnamen eingeordnet. Fehler stehen in `error`. |
+| `PUT /settings/web` | wie `settings.web` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext; bei `provider: "searxng"` ist `baseUrl` (http/https) Pflicht |
+| `POST /settings/web/test` | `{ settings?: Partial<WebSettings>, query?: string }` – Formularwerte über den gespeicherten Einstellungen (`apiKey` darf Maske sein = gespeicherter Schlüssel); `query` Standard `"Zorma"` | `{ ok: true, results: { title, url, snippet, published?: string }[] }` oder `{ ok: false, error: string }` (kein Anbieter gewählt, Schlüssel/Adresse fehlt, Anbieter nicht erreichbar, Schlüssel ungültig, Kontingent erschöpft …). Speichert nichts; ungültige Werte in `settings` → 400. |
+| `POST /settings/web/fetch-test` | `{ url: string }` – ruft die Seite mit den **gespeicherten** Einstellungen ab (SSRF-Schutz, Domainlisten, Größen wie bei `web_fetch`) | `{ ok: true, status, title, finalUrl, chars, excerpt /*≤ 500 Zeichen*/ }` oder `{ ok: false, error: string, status?: number, finalUrl?: string }` (z. B. gesperrte Adresse, Zeitüberschreitung, HTTP 404, nicht unterstützter Typ, Abruf abgeschaltet). Fehler kommen immer mit HTTP 200; 400 nur bei fehlender `url`. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 | `GET /settings/m365` | – | `M365` (siehe unten) |
 | `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |
@@ -96,6 +102,30 @@ SpeechSettings = {
   baseUrl: string, apiKey: string /*maskiert*/, hostIp: string, ignoreTlsErrors: boolean
 }
 ```
+
+```ts
+WebSettings = {
+  // Websuche (web_search)
+  provider: ""|"brave"|"tavily"|"searxng",  // leer = Websuche für alle Agenten aus, Standard ""
+  apiKey: string /*maskiert*/,               // Brave, Tavily; bei SearXNG optional (Bearer)
+  baseUrl: string,                           // nur SearXNG, z. B. "http://searxng:8080"
+  hostIp: string, ignoreTlsErrors: boolean,  // feste IP / Zertifikatsprüfung des Suchanbieters
+  maxResults: number,                        // Treffer pro Suche, 1–20, Standard 5
+  language: string,                          // ISO-639-1 oder "", Standard "de"
+  safeSearch: "off"|"moderate"|"strict",     // Standard "moderate"
+  // Webseiten abrufen (web_fetch)
+  fetchEnabled: boolean,                     // Standard true; aus = kein Agent bekommt web_fetch
+  fetchTimeoutSeconds: number,               // 1–60, Standard 15
+  fetchMaxKb: number,                        // Höchstgröße der Antwort, 16–20480, Standard 3072
+  fetchMaxChars: number,                     // Höchstlänge des Textes pro Abruf, 1000–100000, Standard 15000
+  allowPrivateNetworks: boolean,             // auch interne Adressen (SSRF-Schutz aus!), Standard false
+  allowedDomains: string[],                  // leer = alle; sonst nur diese (inkl. Subdomains), "*.x.de" = nur Subdomains
+  blockedDomains: string[],                  // immer gesperrt; filtert auch Suchtreffer
+  userAgent: string
+}
+```
+
+Ein Agent bekommt `web_search` nur, wenn `Agent.webSearchEnabled` **und** `webSearchConfigured` gelten, `web_fetch` nur mit `Agent.webFetchEnabled` **und** `web.fetchEnabled`. Details: [internet-zugriff.md](internet-zugriff.md).
 
 ## Kanäle
 
@@ -156,13 +186,15 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null }`
-- `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null }`
+- `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, webSearchEnabled, webFetchEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
 **Absendername (`emailSenderName`):** optional, Anzeigename des Absenders in den Mails des Agenten (`From: "Name" <adresse>`, auch in der Fußzeile `{name}` und in Test-Mails). `""`/`null`/nur Leerzeichen → Name des Agenten. Höchstens 100 Zeichen, keine Zeilenumbrüche (sonst 400).
 
 **E-Mail-Adresse (`email`):** optional, eindeutig, wird klein geschrieben gespeichert. Ist `settings.mail.senderDomain` gesetzt, genügt bei POST und PATCH der Teil vor dem @ (`"it-support"` wird zu `it-support@firma.de`); eine volle Adresse ist nur mit genau dieser Domain erlaubt, sonst 400. Gespeichert und ausgeliefert wird immer die volle Adresse. Bei POST und PATCH bedeuten `""` und `null` „keine Adresse“ (der Agent verschickt dann keine Mails). Ungültige Adresse → 400 `Ungültige E-Mail-Adresse`. Ist die Adresse schon vergeben → 409 `{ "error": "Diese E-Mail-Adresse hat schon ein anderer Agent" }`.
+
+**Internet (`webSearchEnabled`, `webFetchEnabled`):** optional, Standard je `false`; schalten die Tools `web_search` (Websuche) und `web_fetch` (Webseiten abrufen) pro Agent einzeln frei. Wirksam nur zusammen mit `settings.web` (siehe `webSearchConfigured` und `web.fetchEnabled` in `GET /settings`). Bei PATCH gilt wie sonst: nicht gesendete Felder bleiben unverändert.
 
 **Computer (`computerId`):** optional, `null` = kein Computer (Standard). Ein Computer gehört höchstens einem Agenten: Ist er schon einem anderen zugewiesen, antworten POST und PATCH mit 409 `{ "error": "Dieser Computer ist schon dem Agenten <Name> zugewiesen" }`. Unbekannte ID → 400. Der Agent bekommt die Tools `computer_*` nur, solange der Computer aktiv (`enabled`) ist und der Dienst `computers` konfiguriert ist; siehe „Computer“.
 
@@ -346,4 +378,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_* */, ok: boolean, ms, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch */, ok: boolean, ms, detail?: string /* nur Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“ */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

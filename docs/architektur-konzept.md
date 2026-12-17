@@ -110,6 +110,7 @@ Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
 - Interne Tools: `kb.search`, `kb.propose`, `memory.*`, `agent.delegate`
 - **MCP** als Standard für externe Tools (HTTPS-MCP-Server), zusätzlich OpenAPI-Import.
 - Credentials liegen verschlüsselt im Kern. Pro Tool gibt es Berechtigungen, die festlegen, welcher Agent und welche Rolle ein Tool nutzen dürfen.
+- **Internet-Zugriff (umgesetzt):** Pro Agent einschaltbar sind die Tools `web_search` (Suchanbieter Brave, Tavily oder eigenes SearXNG) und `web_fetch` (Webseiten abrufen, Text extrahieren). `web_fetch` ist gegen SSRF gehärtet (private Adressen gesperrt, geprüfte IP, jede Weiterleitung neu geprüft), Domain-Listen begrenzen Abruf und Suchtreffer. Webinhalte gelten als nicht vertrauenswürdig und werden eingerahmt. Quellen erscheinen wie bei der Wissenssuche als Links. Siehe [internet-zugriff.md](internet-zugriff.md).
 - **Computer-Use (Browser-Sandbox, umgesetzt):** Ein Agent kann einen eigenen Linux-Desktop in einem Docker-Container bedienen (Tools `computer_*`: Screenshot, Klick, Tippen, Tasten, Scrollen, optional Shell). Siehe unten und [computer-use.md](computer-use.md). Eine reine Code-Sandbox (E2B o. Ä.) steht weiter aus.
 
 ### 2.8 Routinen

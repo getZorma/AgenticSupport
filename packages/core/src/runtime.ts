@@ -40,6 +40,8 @@ import {
 } from "./confirmations.ts";
 import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
+import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
+import type { WebSettings } from "./web-settings.ts";
 
 /** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
 export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
@@ -86,7 +88,7 @@ export type RunOutput = {
   promptTokens: number;
   completionTokens: number;
   toolCalls: number;
-  /** Aufgerufene Tools (Wissenssuche und MCP) für das Protokoll. */
+  /** Aufgerufene Tools (Wissenssuche, Internet, MCP …) für das Protokoll. */
   tools: ToolCallLog[];
   /** MCP-Tool-Aufrufe und -Ergebnisse dieses Laufs; wird mit der Antwort gespeichert und im nächsten Zug wieder mitgegeben. */
   toolTrace: ChatMessage[];
@@ -106,10 +108,12 @@ export type RuntimeDeps = {
   confirmations?: ConfirmationStore;
   /** Computer-Use; ohne diese Angabe bekommt kein Agent die Tools `computer_*`. */
   computers?: ComputerDeps;
+  /** Austauschbar für Tests; Standard: echte Websuche und echter Abruf (web-search.ts, web-fetch.ts). */
+  web?: WebDeps;
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES];
 
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
@@ -216,9 +220,22 @@ const SEARCH_TOOL = {
   },
 } satisfies ChatTool;
 
-/** Nummerierte Quellenliste; gleiche Dokumente teilen sich eine Nummer. */
+/** Nummerierte Quellenliste; gleiche Dokumente bzw. gleiche Webadressen teilen sich eine Nummer. */
 class SourceRegistry {
   readonly #byDoc = new Map<string, { n: number; ref: SourceRef }>();
+
+  /** Quelle aus dem Internet (space "Web", uri = URL), dedupliziert über die Adresse. */
+  addWeb(source: WebSource): number {
+    const ref = webSourceRef(source);
+    // Dokument-IDs sind UUIDs, der Präfix hält beide Arten auseinander
+    const key = `web:${ref.uri ?? source.url}`;
+    let entry = this.#byDoc.get(key);
+    if (!entry) {
+      entry = { n: this.#byDoc.size + 1, ref };
+      this.#byDoc.set(key, entry);
+    }
+    return entry.n;
+  }
 
   add(hit: SearchHit): number {
     let entry = this.#byDoc.get(hit.documentId);
@@ -255,6 +272,8 @@ export function buildSystemPrompt(
     reminders?: boolean;
     email?: { address: string; userEmail: string | null; scheduled?: boolean; senderName?: string };
     computer?: ComputerPromptInfo;
+    /** Freigegebene Web-Tools (Internet-Zugriff); ohne Angabe oder ohne Freigabe entfällt der Abschnitt. */
+    web?: WebAccess;
     timeZone?: string;
   } = {},
 ): string {
@@ -299,6 +318,7 @@ export function buildSystemPrompt(
       ].join("\n"),
     opts.reminders && reminderPrompt(),
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
+    opts.web && webPrompt(opts.web),
     opts.computer && computerPrompt(opts.computer),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
@@ -316,6 +336,10 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const sender = agent.email && deps.mailer ? { id: agent.id, name: emailSenderName(agent), email: agent.email } : undefined;
   const email = sender ? { sender, origin: input.email ?? { userId: null, conversationId: null, userEmail: null } } : undefined;
   const timeZone = input.timeZone ?? deps.settings.get().chat?.timezone;
+  // Internet-Zugriff: Schalter des Agenten UND globale Einstellung (docs/internet-zugriff.md, Abschnitt 2)
+  const webSettings: WebSettings | undefined = deps.settings.get().web;
+  const webAccess: WebAccess = webSettings ? webAccessFor(agent, webSettings) : { search: false, fetch: false };
+  const web = webSettings && (webAccess.search || webAccess.fetch) ? { settings: webSettings, access: webAccess } : undefined;
   // Computer-Use: nur mit deps.computers und einem zugewiesenen, aktiven Computer
   let session: ComputerSession | undefined;
   if (deps.computers && agent.computerId) {
@@ -332,10 +356,11 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
     try {
       return await runLoop(deps, input, {
         canSearch,
-        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...computerTools, ...toolbox.definitions()],
+        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...computerTools, ...toolbox.definitions()],
         toolbox,
         reminders,
         email,
+        web,
         computer: session,
         timeZone,
         startedAt,
@@ -348,6 +373,27 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   }
 }
 
+const WEB_TAINT_EMAIL_RESULT =
+  "Fehler: Nicht verschickt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann gehen E-Mails aus Sicherheitsgründen nur an die anfragende Person selbst. " +
+  "Zeig der Person Empfänger, Betreff und Text und bitte sie, den Versand in ihrer nächsten Nachricht zu bestätigen – dann kannst du ihn ausführen.";
+const WEB_TAINT_REMINDER_RESULT =
+  "Fehler: Nicht angelegt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
+  "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
+
+/** Gehen alle Empfänger (to, cc) einer email_send-Anfrage an die anfragende Person selbst? */
+function onlyToRequester(rawArgs: string, userEmail: string | null): boolean {
+  if (!userEmail) return false;
+  const own = userEmail.trim().toLowerCase();
+  try {
+    const args = JSON.parse(rawArgs) as Record<string, unknown>;
+    const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? v.split(/[,;\n]+/) : []).map((a) => a.trim().toLowerCase()).filter(Boolean);
+    const all = [...list(args.to), ...list(args.cc), ...list(args.reply_to ?? args.replyTo)];
+    return all.length > 0 && all.every((a) => a === own);
+  } catch {
+    return false;
+  }
+}
+
 async function runLoop(
   deps: RuntimeDeps,
   input: RunInput,
@@ -357,6 +403,8 @@ async function runLoop(
     toolbox: McpToolbox;
     reminders: ReminderContext | undefined;
     email: { sender: EmailSender; origin: EmailContext } | undefined;
+    /** Freigegebene Web-Tools dieses Laufs (Internet-Zugriff), sonst undefined. */
+    web: { settings: WebSettings; access: WebAccess } | undefined;
     /** Computer dieses Laufs (Computer-Use), sonst undefined. */
     computer: ComputerSession | undefined;
     timeZone: string | undefined;
@@ -373,6 +421,8 @@ async function runLoop(
   let limitNoted = false;
   const model = agent.model || deps.settings.get().llm.chatModel;
   const sources = new SourceRegistry();
+  // Web-Quellen zählen in derselben Liste wie die Wissensquellen, damit [n] in der Antwort eindeutig bleibt
+  const web = ctx.web ? new WebTools(ctx.web.settings, ctx.web.access, deps.web, { number: (source) => sources.addWeb(source) }) : undefined;
   const usage = { prompt: 0, completion: 0 };
   const log: ToolCallLog[] = [];
   let toolCalls = 0;
@@ -382,12 +432,14 @@ async function runLoop(
   let lastEmailError: string | undefined;
   let emailNudged = false;
   let markupNudged = false;
+  // In diesem Lauf wurden Inhalte aus dem Internet gelesen – danach keine E-Mails an Dritte und keine neuen Erinnerungen
+  let webRead = false;
   const toolTrace: ChatMessage[] = [];
 
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: toolbox.hasConfirmedTools && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: toolbox.hasConfirmedTools && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -567,6 +619,15 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
+      } else if (webRead && ctx.reminders && call.function.name === "reminder_create") {
+        // Inhalte aus dem Internet dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
+        result = WEB_TAINT_REMINDER_RESULT;
+        log.push({ name: call.function.name, server: "erinnerungen", ok: false, ms: 0 });
+      } else if (webRead && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
+        // Nach Webinhalten nur an die anfragende Person selbst; sonst könnte eine Webseite Daten nach außen schicken lassen
+        result = WEB_TAINT_EMAIL_RESULT;
+        lastEmailError = result;
+        log.push({ name: call.function.name, server: "email", ok: false, ms: 0 });
       } else if (ctx.reminders && REMINDER_TOOL_NAMES.includes(call.function.name)) {
         const started = Date.now();
         result = await callReminderTool(deps.sql, ctx.reminders, call.function.name, call.function.arguments);
@@ -584,6 +645,20 @@ async function runLoop(
         if (ok) emailsDelivered++;
         else lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
+      } else if (web && WEB_TOOL_NAMES.includes(call.function.name)) {
+        // Fehler kommen als Text zurück; ob das einzelne Tool freigegeben ist, prüft WebTools selbst
+        // Zeitbudget ab Beginn des Laufs: Danach bricht der laufende Abruf ab, weitere starten nicht mehr
+        const left = ctx.startedAt + WEB_RUN_BUDGET_MS - Date.now();
+        if (left < 1000) {
+          result = WEB_TIME_BUDGET_RESULT;
+          log.push({ name: call.function.name, server: WEB_SERVER, ok: false, ms: 0 });
+        } else {
+          const r = await web.call(call.function.name, call.function.arguments, AbortSignal.timeout(left));
+          webRead = true;
+          result = r.text;
+          for (const source of r.sources) sources.addWeb(source);
+          log.push(web.log.at(-1)!);
+        }
       } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);

@@ -13,7 +13,7 @@ import type { ConfirmationDecision, ConfirmationRequest, InboundMessage, SourceR
 import { canUseAgent } from "./access.ts";
 import { getAgentBySlug, listUsableAgents, type Agent } from "./agents.ts";
 import { decideConfirmation, type MessageLog } from "./confirmation-flow.ts";
-import { confirmationRequest } from "./confirmations.ts";
+import { canAllowAlways, confirmationRequest } from "./confirmations.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { appAgentChatId, currentAgent, processInbound, type MessageAudio } from "./router.ts";
@@ -209,7 +209,7 @@ export type AppMessageRow = {
   sources: SourceRef[] | null;
   audio: MessageAudio | null;
   /** Noch offene Bestätigungen unter dieser Antwort. */
-  confirmations: { id: string; text: string; expiresAt: string; /** Ausdrückliche Freigabe („Freigeben“ statt „Bestätigen“). */ explicit?: boolean }[] | null;
+  confirmations: { id: string; text: string; expiresAt: string; /** Ausdrückliche Freigabe („Freigeben“ statt „Bestätigen“). */ explicit?: boolean; serverId?: string | null }[] | null;
 };
 
 export function toAppMessage(row: AppMessageRow): AppMessage {
@@ -223,13 +223,13 @@ export function toAppMessage(row: AppMessageRow): AppMessage {
     sources: row.sources ?? [],
     audio: row.audio ? { id: row.audio.id, durationMs: row.audio.durationMs, kind: row.audio.kind, transcript: row.audio.transcript } : null,
     // Dieselbe Beschriftung wie in den anderen Kanälen: „Freigeben“ bei ausdrücklicher Freigabe (Weitergabe an Dritte)
-    confirmations: (row.confirmations ?? []).map((c) => confirmationRequest(c.id, c.text, new Date(c.expiresAt), c.explicit === true)),
+    confirmations: (row.confirmations ?? []).map((c) => confirmationRequest(c.id, c.text, new Date(c.expiresAt), c.explicit === true, canAllowAlways({ serverId: c.serverId, explicit: c.explicit === true }))),
   };
 }
 
 const MESSAGES = (sql: Sql) => sql`
   select m.id, m.role, m.content, m.display_text, m.created_at, m.client_id, m.sources, m.audio, a.slug as agent_slug, a.name as agent_name,
-         (select json_agg(json_build_object('id', t.id, 'text', t.summary, 'expiresAt', t.expires_at, 'explicit', t.explicit) order by t.created_at)
+         (select json_agg(json_build_object('id', t.id, 'text', t.summary, 'expiresAt', t.expires_at, 'explicit', t.explicit, 'serverId', t.server_id) order by t.created_at)
           from tool_confirmations t where t.message_id = m.id and t.status = 'pending' and t.expires_at > now()) as confirmations
   from messages m left join agents a on a.id = m.agent_id`;
 

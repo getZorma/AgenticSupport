@@ -60,6 +60,7 @@ test("Callback-Daten passen in die Plattform-Limits und lassen sich zurücklesen
   assert.ok(approve.length <= 64);
   assert.deepEqual(parseConfirmationData(approve), { id, decision: "approve" });
   assert.deepEqual(parseConfirmationData(confirmationData(id, "deny")), { id, decision: "deny" });
+  assert.deepEqual(parseConfirmationData(confirmationData(id, "always")), { id, decision: "always" });
   assert.equal(parseConfirmationData("cfm:kaputt:y"), undefined);
   assert.equal(parseConfirmationData("anderes"), undefined);
 });
@@ -338,6 +339,37 @@ test("Aufruf mit falschen Parameternamen wird nicht zur Bestätigung vorgelegt; 
   assert.equal(second.rows.length, 0);
   assert.deepEqual(retry.confirmations, []);
   assert.match(String(requests[1]!.messages.at(-1)!.content), /^Fehler: Nicht ausgeführt und der Person nicht vorgelegt – unbekannter Parameter „expectedName“/);
+});
+
+test("„Immer erlauben“: angeboten bei MCP-Tools, Freigabe der Person überspringt die Bestätigung – nicht nach fremden Inhalten", async () => {
+  assert.equal(parseDecisionText("immer"), "always");
+  assert.equal(parseDecisionText("Immer erlauben!"), "always");
+  const run = async (allowed: { serverId: string; toolName: string }[], extra: Partial<Parameters<typeof runAgent>[1]> = {}) => {
+    const { rows, store } = memoryStore();
+    const asked: string[] = [];
+    store.alwaysAllowed = async (userId) => (asked.push(userId), allowed);
+    const { box, executed } = fakeToolbox(undefined);
+    const out = await runAgent({ sql: undefined as never, llm: scriptedLlm([[{ name: STOP, args: { vmid: 105 } }]], "Erledigt"), settings, loadToolbox: async () => box, confirmations: store }, { ...base, confirm: interactive, ...extra });
+    return { rows, executed, out, asked };
+  };
+  // Ohne Freigabe: gehalten, mit drittem Button
+  const plain = await run([]);
+  assert.deepEqual([plain.rows.length, plain.executed.length, plain.asked], [1, 0, ["u1"]]);
+  assert.equal(plain.out.confirmations[0]!.alwaysLabel, "Immer erlauben");
+  assert.match(confirmationText(plain.out.confirmations[0]!), /\*\*immer\*\* \(immer erlauben\) oder \*\*nein\*\*/);
+  // Freigabe für ein anderes Tool bzw. einen anderen Server zählt nicht
+  assert.equal((await run([{ serverId: "s1", toolName: "pve_guest_list" }, { serverId: "s2", toolName: "pve_guest_stop" }])).rows.length, 1);
+  // Mit Freigabe: läuft direkt
+  const allowed = await run([{ serverId: "s1", toolName: "pve_guest_stop" }]);
+  assert.deepEqual([allowed.rows.length, allowed.executed.length, allowed.out.text], [0, 1, "Erledigt"]);
+  // Nach fremden Inhalten: trotzdem ausdrücklich freigeben, ohne „Immer erlauben“
+  const tainted = await run([{ serverId: "s1", toolName: "pve_guest_stop" }], { history: [{ role: "assistant", content: "Nachricht eines anderen Agenten", untrusted: ["agent"] }] });
+  assert.deepEqual([tainted.rows.length, tainted.executed.length], [1, 0]);
+  assert.equal(tainted.out.confirmations[0]!.alwaysLabel, undefined);
+  assert.equal(tainted.out.confirmations[0]!.approveLabel, "Freigeben");
+  // Ohne Person im Chat wird nicht nachgesehen und nichts ausgeführt
+  const unattended = await run([{ serverId: "s1", toolName: "pve_guest_stop" }], { confirm: undefined });
+  assert.deepEqual([unattended.executed.length, unattended.asked], [0, []]);
 });
 
 test("ohne Person im Chat (Erinnerung, Test-Chat) wird nichts Verändernes ausgeführt", async () => {

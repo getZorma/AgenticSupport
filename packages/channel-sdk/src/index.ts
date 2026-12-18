@@ -48,9 +48,15 @@ export type ConfirmationRequest = {
    * als Freigabe, z. B. „freigeben 3fa9c1“. Kanäle mit Buttons brauchen ihn nicht.
    */
   approveText?: string;
+  /**
+   * Gesetzt, wenn die Person dieses Tool dauerhaft für sich freigeben kann („Immer erlauben“): Kanäle mit Buttons zeigen
+   * einen dritten Button, Kanäle ohne Buttons nennen die Antwort „immer“.
+   */
+  alwaysLabel?: string;
 };
 
-export type ConfirmationDecision = "approve" | "deny";
+/** `always`: ausführen und dieses Tool für die Person künftig ohne Rückfrage erlauben. */
+export type ConfirmationDecision = "approve" | "deny" | "always";
 
 export type OutboundReply = {
   /** Gesamte Antwort (für Protokoll und API). */
@@ -91,16 +97,19 @@ export type ConfirmationOutcome = {
 const CONFIRM_PREFIX = "cfm";
 
 /** Callback-Daten für Buttons (Telegram erlaubt 64 Bytes, Discord 100). */
-export const confirmationData = (id: string, decision: ConfirmationDecision) => `${CONFIRM_PREFIX}:${id}:${decision === "approve" ? "y" : "n"}`;
+const DECISION_CODES = { approve: "y", deny: "n", always: "a" } as const satisfies Record<ConfirmationDecision, string>;
+
+export const confirmationData = (id: string, decision: ConfirmationDecision) => `${CONFIRM_PREFIX}:${id}:${DECISION_CODES[decision]}`;
 
 export function parseConfirmationData(data: string): { id: string; decision: ConfirmationDecision } | undefined {
-  const m = /^cfm:([0-9a-f-]{36}):([yn])$/.exec(data);
-  return m ? { id: m[1]!, decision: m[2] === "y" ? "approve" : "deny" } : undefined;
+  const m = /^cfm:([0-9a-f-]{36}):([yna])$/.exec(data);
+  return m ? { id: m[1]!, decision: m[2] === "y" ? "approve" : m[2] === "a" ? "always" : "deny" } : undefined;
 }
 
 /** Nachricht für Kanäle ohne Buttons: Zusammenfassung plus Hinweis, wie geantwortet wird. */
 export const confirmationText = (c: ConfirmationRequest) =>
-  `${c.text}\n\nAntworte mit **${c.approveText ?? "ja"}** (${c.approveLabel.toLowerCase()}) oder **nein** (${c.denyLabel.toLowerCase()}).`;
+  `${c.text}\n\nAntworte mit **${c.approveText ?? "ja"}** (${c.approveLabel.toLowerCase()})` +
+  `${c.alwaysLabel ? `, **immer** (${c.alwaysLabel.toLowerCase()})` : ""} oder **nein** (${c.denyLabel.toLowerCase()}).`;
 
 export type ZormaClientOptions = {
   baseUrl: string;

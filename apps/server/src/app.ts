@@ -109,7 +109,7 @@ export function createApp(deps: AppDeps): Hono {
         channel: z.enum(["teams", "discord", "telegram", "web", "app"]),
         channelUserId: z.string().min(1),
         conversationId: z.string().min(1),
-        decision: z.enum(["approve", "deny"]),
+        decision: z.enum(["approve", "deny", "always"]),
       }),
     );
     return c.json(await decideConfirmation(deps, { ...b, confirmationId: c.req.param("id") } as ConfirmationAnswer));

@@ -28,6 +28,7 @@ import {
   type ComputerPromptInfo,
 } from "./computer-use.ts";
 import {
+  canAllowAlways,
   CONFIRMATION_TTL_MS,
   confirmationRequest,
   confirmationSummary,
@@ -741,7 +742,19 @@ async function runLoop(
     }
     messages.push({ role: "user", content: input.text });
   }
-  const held: { id: string; summary: string; expiresAt: Date; explicit?: boolean }[] = [];
+  const held: { id: string; summary: string; expiresAt: Date; explicit?: boolean; always?: boolean }[] = [];
+  // „Immer erlauben“ der Person (nur in Läufen, in denen sie selbst im Chat bestätigen könnte)
+  const confirmStore = deps.confirmations ?? (deps.sql ? sqlConfirmationStore(deps.sql) : undefined);
+  const alwaysAllowed = new Set(
+    input.confirm && toolbox.hasConfirmedTools && confirmStore?.alwaysAllowed
+      ? (await confirmStore.alwaysAllowed(input.confirm.userId)).map((a) => `${a.serverId}\u0000${a.toolName}`)
+      : [],
+  );
+  /** Hat die Person dieses Tool dauerhaft erlaubt? Nach fremden Inhalten zählt das nicht – dann wird immer gefragt. */
+  const userAllowed = (fn: string): boolean => {
+    const ref = !taint.active && alwaysAllowed.size > 0 ? toolbox.ref(fn) : undefined;
+    return !!ref?.serverId && alwaysAllowed.has(`${ref.serverId}\u0000${ref.toolName}`);
+  };
   /** MCP-Aufrufe, die in diesem Lauf schon zur Bestätigung vorliegen (Funktion + Argumente) – derselbe Aufruf nur einmal. */
   const heldCalls = new Set<string>();
   /**
@@ -774,7 +787,7 @@ async function runLoop(
       // Fortsetzung nach der Bestätigung erbt den Taint dieses Laufs vollständig (selbst gelesen und geerbt)
       ...(taint.active ? { taintSources: taint.sources } : {}),
     });
-    held.push({ id, summary, expiresAt, ...(explicit ? { explicit: true } : {}) });
+    held.push({ id, summary, expiresAt, ...(explicit ? { explicit: true } : canAllowAlways({ serverId: p.serverId }) ? { always: true } : {}) });
   };
 
   const tools = ctx.tools.length > 0 ? ctx.tools : undefined;
@@ -1069,7 +1082,7 @@ async function runLoop(
         const granted = args && grants.find((g) => grantCovers(g, fn, args));
         // Nach fremden Inhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
         const tainted = taint.active && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
-        if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
+        if (((toolbox.requiresConfirmation(fn) && !userAllowed(fn)) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
           const problem = toolbox.argumentProblem(fn, args);
@@ -1122,7 +1135,7 @@ async function runLoop(
         toolCalls,
         tools: log,
         toolTrace,
-        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt, h.explicit)),
+        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt, h.explicit, h.always)),
         untrusted: taint.read,
       };
     }

@@ -10,7 +10,7 @@ const MAX_LENGTH = 1900;
  */
 export const confirmationParts = (text: string): string[] => splitMessage(text, MAX_LENGTH);
 
-/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. */
+/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“ (ggf. „Immer erlauben“). */
 export async function sendConfirmation(channel: Pick<SendableChannels, "send">, c: ConfirmationRequest): Promise<void> {
   const parts = confirmationParts(c.text);
   // Bestätigungen zeigen Tool-Argumente; Discord soll darin enthaltene Links nicht selbst abrufen
@@ -22,6 +22,7 @@ export async function sendConfirmation(channel: Pick<SendableChannels, "send">, 
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId(confirmationData(c.id, "approve")).setLabel(c.approveLabel).setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(confirmationData(c.id, "deny")).setLabel(c.denyLabel).setStyle(ButtonStyle.Secondary),
+        ...(c.alwaysLabel ? [new ButtonBuilder().setCustomId(confirmationData(c.id, "always")).setLabel(c.alwaysLabel).setStyle(ButtonStyle.Primary)] : []),
       ),
     ],
   });

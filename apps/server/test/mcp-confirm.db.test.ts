@@ -103,3 +103,24 @@ test("interner Endpunkt: Token Pflicht, Klick bestätigt und führt aus", { skip
   assert.equal(done.status, 200);
   assert.deepEqual([done.json.settled, done.json.reply.text, executed.length], ["approved", "Ergebnis: gestoppt", 1]);
 });
+
+test("„Immer erlauben“ über den internen Endpunkt; im Dashboard einsehen und widerrufen", { skip }, async () => {
+  executed.length = 0;
+  const msg = { channel: "telegram", channelUserId: `tg-${tag}`, conversationId: `chat-${tag}`, conversationType: "direct", text: "Stopp VM 7" };
+  const first = (await call("POST", "/internal/v1/messages", msg, internal)).json;
+  assert.equal(first.confirmations[0].alwaysLabel, "Immer erlauben");
+  const click = { channel: "telegram", channelUserId: `tg-${tag}`, conversationId: `chat-${tag}`, decision: "always" };
+  const done = await call("POST", `/internal/v1/confirmations/${first.confirmations[0].id}`, click, internal);
+  assert.deepEqual([done.status, done.json.settled, executed.length], [200, "approved", 1]);
+
+  const listed = await call("GET", `/api/v1/mcp-servers/${serverId}/approvals`);
+  assert.deepEqual(listed.json.map((a: any) => [a.displayName, a.toolName]), [["Anna", "stop"]]);
+  assert.equal((await call("GET", `/api/v1/mcp-servers/${serverId}/approvals`, undefined, { "content-type": "application/json" })).status, 401);
+  // Ohne Rückfrage
+  const second = (await call("POST", "/internal/v1/messages", msg, internal)).json;
+  assert.deepEqual([second.confirmations, executed.length], [undefined, 2]);
+  // Widerrufen → wieder mit Bestätigung
+  assert.equal((await call("DELETE", `/api/v1/mcp-servers/${serverId}/approvals`, { userId: listed.json[0].userId, toolName: "stop" })).status, 204);
+  assert.deepEqual((await call("GET", `/api/v1/mcp-servers/${serverId}/approvals`)).json, []);
+  assert.equal((await call("POST", "/internal/v1/messages", msg, internal)).json.confirmations.length, 1);
+});

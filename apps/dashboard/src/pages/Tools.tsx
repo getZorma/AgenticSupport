@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Checkbox, CheckboxGroup, Chip, Description, Label, toast } from "@heroui/react";
 import { CheckCircle2, Pencil, Plug, PlugZap, Plus, RefreshCw, Trash2, X, XCircle } from "lucide-react";
-import { api, errorMessage, SECRET_MASK, type Agent, type McpServer, type McpConfirmMode, type McpServerInput, type McpTestResult, type McpTool } from "../api.ts";
+import { api, errorMessage, SECRET_MASK, type Agent, type McpServer, type McpConfirmMode, type McpServerInput, type McpTestResult, type McpTool, type McpToolApproval } from "../api.ts";
 import {
   ConfirmButton,
   Dialog,
@@ -326,6 +326,8 @@ function ServerDialog({ server, existingSlugs, onClose }: { server?: McpServer; 
 
       <ConfirmSettings tools={tools} mode={form.confirmMode} overrides={form.confirmOverrides} onChange={set} />
 
+      {server && <ToolApprovals serverId={server.id} />}
+
       <SwitchField label="Aktiv" description="Deaktivierte Server werden keinem Agenten angeboten." isSelected={form.enabled} onChange={(enabled) => set({ enabled })} />
     </Dialog>
   );
@@ -380,6 +382,37 @@ function ConfirmSettings({ tools, mode, overrides, onChange }: { tools: McpTool[
           </div>
         </details>
       )}
+    </div>
+  );
+}
+
+/** „Immer erlauben“ aus dem Chat: wer welches Tool für sich ohne Rückfrage nutzt. Widerruf wirkt sofort, ohne Speichern. */
+function ToolApprovals({ serverId }: { serverId: string }) {
+  const qc = useQueryClient();
+  const key = ["mcp-approvals", serverId];
+  const { data } = useQuery({ queryKey: key, queryFn: () => api.get<McpToolApproval[]>(`/mcp-servers/${serverId}/approvals`) });
+  if (!data || data.length === 0) return null;
+  const revoke = (a: McpToolApproval) =>
+    tryToast(async () => {
+      await api.del(`/mcp-servers/${serverId}/approvals`, { userId: a.userId, toolName: a.toolName });
+      await qc.invalidateQueries({ queryKey: key });
+    }, "Freigabe widerrufen");
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-border p-4">
+      <div className="text-sm font-medium text-foreground">Immer erlaubt</div>
+      <p className="text-sm text-muted">
+        Diese Personen haben im Chat „Immer erlauben“ gewählt. Ihre Aufrufe dieser Tools laufen ohne Bestätigung – außer nachdem der Agent fremde Inhalte gelesen hat. Andere Personen werden weiter gefragt.
+      </p>
+      {data.map((a) => (
+        <div key={`${a.userId}:${a.toolName}`} className="flex items-center justify-between gap-3">
+          <span className="min-w-0 truncate text-sm">
+            {a.displayName} · <code title={a.toolName}>{a.toolName}</code> <span className="text-muted">· {formatRelative(a.createdAt)}</span>
+          </span>
+          <Button size="sm" variant="ghost" onPress={() => void revoke(a)}>
+            <X className="size-4" /> Widerrufen
+          </Button>
+        </div>
+      ))}
     </div>
   );
 }

@@ -485,6 +485,8 @@ export type McpServer = {
   lastError: string | null;
   agentIds: string[];
 };
+/** „Immer erlauben“: Person hat ein Tool dieses Servers für sich dauerhaft freigegeben. */
+export type McpToolApproval = { userId: string; displayName: string; toolName: string; createdAt: string };
 export type McpServerInput = Pick<McpServer, "slug" | "name" | "description" | "url" | "transport" | "headers" | "hostIp" | "ignoreTlsErrors" | "enabled" | "enabledTools" | "confirmMode" | "confirmOverrides">;
 export type McpTestResult =
   | { ok: true; ms: number; serverInfo: McpServerInfo; transport: Exclude<McpTransport, "auto">; tools: McpTool[] }

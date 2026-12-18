@@ -311,7 +311,7 @@ export function registerAppRoutes(app: Hono, deps: AppDeps): void {
   api.post("/confirmations/:id", jsonLimit, async (c) => {
     const id = z.uuid().safeParse(c.req.param("id"));
     if (!id.success) throw notFound("Diese Anfrage gibt es nicht (mehr).");
-    const b = await body(c, z.object({ decision: z.enum(["approve", "deny"]) }));
+    const b = await body(c, z.object({ decision: z.enum(["approve", "deny", "always"]) }));
     return c.json(await decideAppConfirmation(deps, c.get("session").user, id.data, b.decision));
   });
 

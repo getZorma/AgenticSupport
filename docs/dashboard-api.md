@@ -275,14 +275,16 @@ McpTool = { name, title?, description, inputSchema, readOnly?: boolean, destruct
 | `PATCH /mcp-servers/:id` | wie POST ohne `slug` | `McpServer`; bei geänderter URL, Protokoll oder Headern wird die Tool-Liste neu abgerufen |
 | `POST /mcp-servers/:id/refresh` | – | `McpServer` mit aktualisierter Tool-Liste |
 | `DELETE /mcp-servers/:id` | – | 204 (Zuordnungen zu Agenten entfallen) |
+| `GET /mcp-servers/:id/approvals` | – | `{ userId, displayName, toolName, createdAt }[]` – Personen, die ein Tool dieses Servers per „Immer erlauben“ für sich freigegeben haben |
+| `DELETE /mcp-servers/:id/approvals` | `{ userId, toolName }` | 204 – Freigabe widerrufen, die Person wird wieder gefragt |
 
 Im Modell heißen die Tools `<slug>__<toolname>`.
 
 **Bestätigung per Button.** Ein Tool braucht eine Bestätigung, wenn `confirmOverrides[toolname]` es verlangt (`true`) bzw. erlaubt (`false`), sonst nach `confirmMode`: `all` = jedes Tool, `mutating` = jedes, das der Server nicht mit `readOnly: true` meldet, `none` = keins. Solche Aufrufe führt der Server erst aus, wenn die anfragende Person im Chat bestätigt hat (Ablauf: [betrieb.md](betrieb.md)). In automatischen Läufen und im `POST /playground` gibt es niemanden, der bestätigen kann: Die Aufrufe werden nicht ausgeführt (`ToolCall.confirm: "blocked"`).
 
 Interner Endpunkt für die Kanal-Adapter (Bearer `INTERNAL_API_TOKEN`, nicht für das Dashboard):
-- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt, approveText? }[]` (`approveText` nur bei ausdrücklicher Freigabe, z. B. „freigeben 3fa9c1“; `approveLabel` ist dann „Freigeben“ – auch in der App). `messages` ist dann leer; `text` ist die Zusammenfassung.
-- `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus, `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
+- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt, approveText?, alwaysLabel? }[]` (`approveText` nur bei ausdrücklicher Freigabe, z. B. „freigeben 3fa9c1“; `approveLabel` ist dann „Freigeben“ – auch in der App. `alwaysLabel` – „Immer erlauben“ – nur bei MCP-Tools ohne ausdrückliche Freigabe: dritter Button mit `decision: "always"`). `messages` ist dann leer; `text` ist die Zusammenfassung.
+- `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny"|"always" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus (`always`: ebenso, und das Tool läuft für diese Person künftig ohne Rückfrage, sofern die Anfrage `alwaysLabel` hatte), `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
 ## Computer

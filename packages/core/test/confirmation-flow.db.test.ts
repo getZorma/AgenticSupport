@@ -91,7 +91,7 @@ before(async () => {
 
 after(async () => {
   if (!sql) return;
-  await sql`delete from conversations where external_id in (${chat}, ${`${chat}-explizit`})`;
+  await sql`delete from conversations where external_id in (${chat}, ${`${chat}-explizit`}, ${`${chat}-ben`})`;
   await sql`delete from users where id in (${ids.anna}, ${ids.ben})`;
   await sql`delete from agents where id = ${ids.agent}`;
   await sql`delete from mcp_servers where id = ${ids.server}`;
@@ -101,7 +101,7 @@ after(async () => {
 const STOP = () => `pve-${tag}__pve_guest_stop`;
 const say = (channelUserId: string, text: string, conversationId = chat) =>
   handleInbound(deps, { channel: "telegram", channelUserId, conversationId, conversationType: "direct", text });
-const decide = (channelUserId: string, confirmationId: string, decision: "approve" | "deny", conversationId = chat) =>
+const decide = (channelUserId: string, confirmationId: string, decision: "approve" | "deny" | "always", conversationId = chat) =>
   decideConfirmation(deps, { channel: "telegram", channelUserId, conversationId, confirmationId, decision });
 const status = async (id: string) => (await sql<{ status: string; result: string | null }[]>`select status, result from tool_confirmations where id = ${id}`)[0]!;
 /** Modell: ruft auf eine Nutzernachricht das Tool auf und berichtet, sobald ein Tool-Ergebnis das Letzte im Gespräch ist. */
@@ -292,4 +292,30 @@ test("Fortsetzung hält gleich wieder einen Aufruf: Das Ergebnis des bestätigte
   } finally {
     mcpReply = "VM 105 wurde heruntergefahren";
   }
+});
+
+test("„Immer erlauben“: ausführen, merken, danach ohne Rückfrage – nur für diese Person", { skip }, async () => {
+  executed.length = 0;
+  stopThenReport();
+  const first = await say(tg.anna, "Stopp VM 105");
+  assert.equal(first.confirmations?.[0]?.alwaysLabel, "Immer erlauben");
+  const out = await decide(tg.anna, first.confirmations![0]!.id, "always");
+  assert.deepEqual([out.settled, out.notice, executed.length], ["approved", "Bestätigt – künftig ohne Rückfrage.", 1]);
+  assert.deepEqual((await sql<{ toolName: string }[]>`select tool_name from user_tool_approvals where user_id = ${ids.anna} and server_id = ${ids.server}`).map((r) => r.toolName), ["pve_guest_stop"]);
+
+  // Anna: läuft direkt
+  const again = await say(tg.anna, "Stopp VM 105");
+  assert.equal(again.confirmations, undefined);
+  assert.equal(again.text, "Erledigt: VM 105 wurde heruntergefahren");
+  assert.equal(executed.length, 2);
+  // Ben wird weiter gefragt und kann per Text „immer“ antworten
+  const ben = await say(tg.ben, "Stopp VM 105", `${chat}-ben`);
+  assert.equal(ben.confirmations?.length, 1);
+  assert.equal(executed.length, 2);
+  await say(tg.ben, "immer", `${chat}-ben`);
+  assert.equal(executed.length, 3);
+  assert.equal((await sql`select 1 from user_tool_approvals where user_id = ${ids.ben} and server_id = ${ids.server}`).length, 1);
+  await sql`delete from user_tool_approvals where server_id = ${ids.server}`;
+  // Widerrufen: wieder mit Bestätigung
+  assert.equal((await say(tg.anna, "Stopp VM 105")).confirmations?.length, 1);
 });

@@ -131,6 +131,22 @@ export function registerMcpRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     return c.json(await one(c.req.param("id")));
   });
 
+  // „Immer erlauben“: Personen, die ein Tool dieses Servers für sich dauerhaft freigegeben haben – einsehen und widerrufen
+  api.get("/mcp-servers/:id/approvals", async (c) => {
+    const rows = await sql`
+      select a.user_id, u.display_name, a.tool_name, a.created_at
+      from user_tool_approvals a join users u on u.id = a.user_id
+      where a.server_id = ${c.req.param("id")}
+      order by u.display_name, a.tool_name`;
+    return c.json(rows);
+  });
+
+  api.delete("/mcp-servers/:id/approvals", async (c) => {
+    const b = await body(c, z.object({ userId: z.uuid(), toolName: z.string().min(1).max(200) }));
+    await sql`delete from user_tool_approvals where server_id = ${c.req.param("id")} and user_id = ${b.userId} and tool_name = ${b.toolName}`;
+    return c.body(null, 204);
+  });
+
   api.delete("/mcp-servers/:id", async (c) => {
     await sql`delete from mcp_servers where id = ${c.req.param("id")}`;
     return c.body(null, 204);

@@ -16,6 +16,7 @@ export const CONFIRMATION_TTL_MS = 15 * 60_000;
 export const APPROVE_LABEL = "Bestätigen";
 export const DENY_LABEL = "Abbrechen";
 export const EXPLICIT_APPROVE_LABEL = "Freigeben";
+export const ALWAYS_LABEL = "Immer erlauben";
 
 export type ConfirmationStatus = "pending" | "approved" | "executed" | "failed" | "denied" | "expired";
 
@@ -67,7 +68,16 @@ export type ConfirmationStore = {
   finish(id: string, status: "executed" | "failed", result: string): Promise<void>;
   /** Offene, noch gültige Bestätigungen dieser Person in diesem Chat, neueste zuletzt. */
   pendingInChat(channel: Channel, externalConversationId: string, userId: string): Promise<StoredConfirmation[]>;
+  /** „Immer erlauben“: MCP-Tools, die diese Person für sich dauerhaft freigegeben hat. */
+  alwaysAllowed?(userId: string): Promise<{ serverId: string; toolName: string }[]>;
+  allowAlways?(userId: string, serverId: string, toolName: string): Promise<void>;
 };
+
+/**
+ * Lässt sich diese Anfrage dauerhaft freigeben? Nur echte MCP-Tools (mit Server) und nie ausdrückliche Freigaben –
+ * die gibt es nach fremden Inhalten und bei Weitergabe an Dritte, dort soll die Person jedes Mal selbst entscheiden.
+ */
+export const canAllowAlways = (c: { serverId?: string | null; explicit?: boolean | null }): boolean => !!c.serverId && !c.explicit;
 
 const SELECT = (sql: Sql) => sql`
   select t.id, t.user_id, t.conversation_id, t.agent_id, t.space_ids, t.server_id, t.server_slug, t.tool_name, t.function_name, t.tool_call_id,
@@ -104,6 +114,12 @@ export function sqlConfirmationStore(sql: Sql): ConfirmationStore {
         where c.channel = ${channel} and c.external_id = ${externalConversationId} and t.user_id = ${userId} and t.status = 'pending' and t.expires_at > now()
         order by t.created_at`;
       return rows.map((row) => ({ ...row, taintSources: taintSources(row.taintSources) }));
+    },
+    async alwaysAllowed(userId) {
+      return sql<{ serverId: string; toolName: string }[]>`select server_id, tool_name from user_tool_approvals where user_id = ${userId}`;
+    },
+    async allowAlways(userId, serverId, toolName) {
+      await sql`insert into user_tool_approvals (user_id, server_id, tool_name) values (${userId}, ${serverId}, ${toolName}) on conflict do nothing`;
     },
   };
 }
@@ -180,14 +196,17 @@ export function strictConfirmationSummary(p: { ref: McpToolRef; args: Record<str
 /** Kennung für die Freigabe per Text („freigeben 3fa9c1“): die ersten Zeichen der ID der Bestätigung. */
 export const approvalCode = (confirmationId: string): string => confirmationId.replaceAll("-", "").slice(0, 6).toLowerCase();
 
-/** `explicit`: Freigabe nur per Button oder mit Kennung – Kanäle ohne Buttons zeigen dann „freigeben <Kennung>“ statt „ja“. */
-export const confirmationRequest = (id: string, text: string, expiresAt: Date, explicit = false): ConfirmationRequest => ({
+/**
+ * `explicit`: Freigabe nur per Button oder mit Kennung – Kanäle ohne Buttons zeigen dann „freigeben <Kennung>“ statt „ja“.
+ * `always`: zusätzlich „Immer erlauben“ anbieten (siehe `canAllowAlways`; nie zusammen mit `explicit`).
+ */
+export const confirmationRequest = (id: string, text: string, expiresAt: Date, explicit = false, always = false): ConfirmationRequest => ({
   id,
   text,
   approveLabel: explicit ? EXPLICIT_APPROVE_LABEL : APPROVE_LABEL,
   denyLabel: DENY_LABEL,
   expiresAt: expiresAt.toISOString(),
-  ...(explicit ? { approveText: `freigeben ${approvalCode(id)}` } : {}),
+  ...(explicit ? { approveText: `freigeben ${approvalCode(id)}` } : always ? { alwaysLabel: ALWAYS_LABEL } : {}),
 });
 
 /** Ergebnis für das Modell, solange der Aufruf noch wartet. Die Person sieht die Zusammenfassung mit den Buttons. */
@@ -207,12 +226,14 @@ export const DENIED_TEXT = "Okay, abgebrochen – es wurde nichts ausgeführt.";
 // ---- Antwort per Text ------------------------------------------------------------------------------
 
 const YES = /^(ja|jo|jap|j|yes|y|ok|okay|passt|bestätigt?|bestätigen|freigeben|ausführen|mach(?: es| das)?|los|go)$/i;
+const ALWAYS = /^(immer|immer erlauben|immer freigeben)$/i;
 const NO = /^(nein|nee|n|no|nö|nope|abbrechen|abbruch|stopp?|lass es|lass das|cancel)$/i;
 
 /** Erkennt eine reine Ja/Nein-Antwort. Gilt nur, wenn gerade genau eine Bestätigung offen ist. */
 export function parseDecisionText(text: string): ConfirmationDecision | undefined {
   const t = text.trim().replace(/[.!\s]+$/u, "").replace(/^[\s👍✅❌👎]+|[\s👍✅❌👎]+$/gu, "");
   if (!t || t.length > 20) return undefined;
+  if (ALWAYS.test(t)) return "always";
   if (YES.test(t)) return "approve";
   if (NO.test(t)) return "deny";
   return undefined;

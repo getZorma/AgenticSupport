@@ -38,3 +38,12 @@ test("sendConfirmation: ohne Link-Vorschau (die Zusammenfassung kann Adressen au
   await sendConfirmation({ sendMessage: async (chat: number | string, text: string, other: any) => void sent.push({ chat, text, other }) } as never, 42, c);
   assert.deepEqual(sent[0]!.other.link_preview_options, { is_disabled: true });
 });
+
+test("sendConfirmation: „Immer erlauben“ als eigene Zeile, nur wenn angeboten", async () => {
+  const sent: Sent[] = [];
+  await sendConfirmation({ sendMessage: async (chat: number | string, text: string, other: any) => void sent.push({ chat, text, other }) } as never, 42, { ...c, alwaysLabel: "Immer erlauben" });
+  const rows = sent[0]!.other.reply_markup.inline_keyboard as { text: string; callback_data: string }[][];
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[1]!.map((b) => [b.text, parseConfirmationData(b.callback_data)]), [["♾️ Immer erlauben", { id: c.id, decision: "always" }]]);
+  assert.ok(rows.flat().every((b) => b.callback_data.length <= 64));
+});

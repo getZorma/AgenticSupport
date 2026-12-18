@@ -6,9 +6,11 @@ import { markdownToTelegramHtml } from "./format.ts";
 const NO_PREVIEW = { link_preview_options: { is_disabled: true } } as const;
 const previewOptions = (reply: OutboundReply) => (reply.noLinkPreviews ? NO_PREVIEW : {});
 
-/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. HTML abgelehnt → als Klartext. */
+/** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“ (ggf. „Immer erlauben“). HTML abgelehnt → als Klartext. */
 export async function sendConfirmation(api: Pick<Api, "sendMessage">, chatId: number | string, c: ConfirmationRequest, extra: { replyTo?: number } = {}): Promise<void> {
   const keyboard = new InlineKeyboard().text(`✅ ${c.approveLabel}`, confirmationData(c.id, "approve")).text(`✖️ ${c.denyLabel}`, confirmationData(c.id, "deny"));
+  // „Immer erlauben“ in eigener Zeile, damit es nicht versehentlich statt „Bestätigen“ getippt wird
+  if (c.alwaysLabel) keyboard.row().text(`♾️ ${c.alwaysLabel}`, confirmationData(c.id, "always"));
   const options = { reply_markup: keyboard, ...NO_PREVIEW, ...(extra.replyTo ? { reply_parameters: { message_id: extra.replyTo } } : {}) };
   await api
     .sendMessage(chatId, markdownToTelegramHtml(c.text), { ...options, parse_mode: "HTML" })

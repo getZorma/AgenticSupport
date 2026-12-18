@@ -3,6 +3,7 @@ import { canUseAgent } from "./access.ts";
 import { getAgentById, type Agent } from "./agents.ts";
 import {
   approvalCode,
+  canAllowAlways,
   DENIED_RESULT,
   DENIED_TEXT,
   sqlConfirmationStore,
@@ -69,7 +70,7 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
   if (c.status !== "pending") return alreadyDecided(c.status);
 
   // Atomar: Doppelklicks und gleichzeitige Antworten führen höchstens einmal aus
-  if (!(await store.claim(c.id, answer.decision === "approve" ? "approved" : "denied"))) {
+  if (!(await store.claim(c.id, answer.decision === "deny" ? "denied" : "approved"))) {
     const again = await store.get(c.id);
     if (again && again.status !== "pending") return alreadyDecided(again.status);
     await store.expire(c.id); // noch offen, aber abgelaufen
@@ -83,12 +84,17 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
       const reply = await persistDecision(deps, c, DENIED_TEXT, toolCallTrace(c.functionName, c.arguments, DENIED_RESULT), agent, undefined, log);
       return { notice: "Abgebrochen.", settled: "denied", reply };
     }
-    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, answer, log) };
+    // „Immer erlauben“: erst merken, dann ausführen – auch wenn das Tool gleich scheitert, bleibt die Freigabe bestehen
+    const always = answer.decision === "always" && canAllowAlways(c) && !!store.allowAlways;
+    if (always) await store.allowAlways!(user.id, c.serverId!, c.toolName);
+    const notice = always ? "Bestätigt – künftig ohne Rückfrage." : "Bestätigt.";
+    return { notice, settled: "approved", reply: await execute(deps, store, c, user, agent, answer, log) };
   } catch (err) {
     console.error("[confirmation]", err);
     await store.finish(c.id, "failed", err instanceof Error ? err.message : String(err)).catch(() => {});
     const text = "Das hat leider nicht geklappt – es ist ein technischer Fehler aufgetreten. Bitte versuch es noch einmal.";
-    return { notice: answer.decision === "approve" ? "Bestätigt." : "Abgebrochen.", settled: answer.decision === "approve" ? "approved" : "denied", reply: textReply(text, agent) };
+    const denied = answer.decision === "deny";
+    return { notice: denied ? "Abgebrochen." : "Bestätigt.", settled: denied ? "denied" : "approved", reply: textReply(text, agent) };
   }
 }
 
@@ -253,14 +259,15 @@ export async function answerByText(
   const all = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
   // Bestätigungen mit ausdrücklicher Freigabe (Weitergabe an Dritte) gibt ein bloßes „ja“ nie frei – es könnte die Antwort
   // auf eine Rückfrage des Agenten sein. „nein“ bricht dagegen alles Offene ab.
-  const pending = decision === "approve" ? all.filter((c) => !c.explicit) : all;
+  const approving = decision !== "deny";
+  const pending = approving ? all.filter((c) => !c.explicit) : all;
   if (pending.length === 0) {
     // Nur ausdrückliche Freigaben offen: ein getipptes „ja“ nicht still an das Modell geben (es würde ins Leere laufen),
     // sondern fest sagen, wie freigegeben wird – ohne Modellaufruf
-    if (decision === "approve" && all.length > 0) return textReply(explicitApprovalHint(msg.channel, all));
+    if (approving && all.length > 0) return textReply(explicitApprovalHint(msg.channel, all));
     return undefined;
   }
-  if (all.length > 1 && decision === "approve") {
+  if (all.length > 1 && approving) {
     return textReply("Es warten mehrere Bestätigungen. Bitte nutze die Buttons unter der jeweiligen Nachricht – oder antworte mit „nein“, um alle abzubrechen.");
   }
   let outcome: ConfirmationOutcome | undefined;

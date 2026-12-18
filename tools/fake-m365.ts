@@ -22,7 +22,7 @@
  *  - GET  /{tenant}/v2.0/.well-known/openid-configuration
  * Graph (Bearer-Token wird geprüft: Signatur, Ablauf, Audience; zu wenig scp → 403, Token ungültig → 401), Antworten im
  * Graph-Format (value, @odata.nextLink, dateTime/timeZone; Prefer: outlook.timezone="…" und outlook.body-content-type="text"):
- *  - GET /v1.0/me, GET /me/mailboxSettings
+ *  - GET /v1.0/me (id = oid, userPrincipalName, mail, userType „Member“ bzw. „Guest“; $select), GET /me/mailboxSettings
  *  - GET /me/calendarView?startDateTime&endDateTime, GET/POST /me/events, GET/PATCH/DELETE /me/events/{id}
  *    (auch unter /me/calendar/…; Einladungen landen im Kalender bekannter Teilnehmer; transactionId ist idempotent)
  *  - POST /me/calendar/getSchedule (availabilityView, scheduleItems; fremde Konten nur Frei/Gebucht)
@@ -31,6 +31,7 @@
  *  - GET /me/messages (auch /me/mailFolders/{inbox|drafts|sentitems}/messages; $search, $top, $skip, $select, $filter, $orderby, $count),
  *    GET /me/messages/{id}, POST /me/messages (Entwurf), POST /me/messages/{id}/send, POST /me/sendMail (202; stellt an bekannte
  *    Konten zu und legt in „Gesendete Elemente“ ab)
+ *  Testkonten: anna./ben./clara.…@firma.example (Member) und gast.meier@partner.example (userType „Guest“, ohne Testdaten).
  *  Testdaten pro Konto (Termine relativ zu „heute“, Mails inkl. einer Prompt-Injection-Mail zum Testen der Abwehr).
  * Schalter (JS-API am Rückgabewert, oder HTTP unter /_fake/…):
  *  - failTokenRequests / failGraphRequests: Fehler gezielt auslösen (invalid_grant, MFA nötig, Drosselung 429, 503 …)
@@ -66,6 +67,8 @@ export type TestAccountInput = {
   jobTitle?: string;
   /** IANA-Zeitzone des Postfachs; Standard Europe/Berlin. */
   timeZone?: string;
+  /** Graph-Feld userType: „Member“ (Standard) oder „Guest“ (Gastkonto aus einer anderen Organisation, für Negativtests). */
+  userType?: "Member" | "Guest";
 };
 
 export type EventRecord = {
@@ -238,6 +241,8 @@ const DEFAULT_ACCOUNTS: TestAccountInput[] = [
   { upn: "anna.becker@firma.example", displayName: "Anna Becker", oid: "a1111111-1111-4111-8111-000000000001", jobTitle: "Projektleiterin" },
   { upn: "ben.schmidt@firma.example", displayName: "Ben Schmidt", oid: "b2222222-2222-4222-8222-000000000002", jobTitle: "Vertrieb" },
   { upn: "clara.neumann@firma.example", displayName: "Clara Neumann", oid: "c3333333-3333-4333-8333-000000000003", jobTitle: "Buchhaltung" },
+  // Gastkonto (userType „Guest“): Der Server muss es beim Verbinden ablehnen
+  { upn: "gast.meier@partner.example", displayName: "Gerda Meier (Gast)", oid: "d4444444-4444-4444-8444-000000000004", jobTitle: "Beratung", userType: "Guest" },
 ];
 
 /** Fehler des Token-Endpunkts im Entra-Format. */
@@ -622,6 +627,7 @@ export function createFakeM365(opts: FakeM365Options = {}): FakeM365 {
       mail: (a.mail ?? a.upn).toLowerCase(),
       jobTitle: a.jobTitle ?? "",
       timeZone: toIana(tz)!,
+      userType: a.userType ?? "Member",
       events: [],
       messages: [],
       minTokenSeq: 0,
@@ -733,7 +739,7 @@ export function createFakeM365(opts: FakeM365Options = {}): FakeM365 {
       return zonedToUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), h, mi, 0, 0, "Europe/Berlin");
     };
     const ago = (ms: number) => now() - ms;
-    const [anna, ben, clara] = accounts as [FakeAccount, FakeAccount, FakeAccount];
+    const [anna, ben, clara] = accounts as [FakeAccount, FakeAccount, FakeAccount, ...FakeAccount[]];
     const a = (acc: FakeAccount): Addr => sender(acc);
 
     createEvent(anna, { subject: "Daily Stand-up", startMs: at(0, "09:30"), endMs: at(0, "10:00"), isOnlineMeeting: true, location: "Microsoft Teams", body: "<p>Kurzes Team-Update.</p>" });
@@ -1482,7 +1488,7 @@ export function createFakeM365(opts: FakeM365Options = {}): FakeM365 {
       run: (c) => {
         requireScope(c, ["User.Read", "User.ReadWrite", "User.ReadBasic.All", "Directory.Read.All"]);
         const [given = "", ...rest] = c.acc.displayName.split(" ");
-        return ok(select({ "@odata.context": `${GRAPH_HOST}/v1.0/$metadata#users/$entity`, businessPhones: [], displayName: c.acc.displayName, givenName: given, jobTitle: c.acc.jobTitle || null, mail: c.acc.mail, mobilePhone: null, officeLocation: null, preferredLanguage: "de-DE", surname: rest.join(" "), userPrincipalName: c.acc.upn, id: c.acc.oid }, c.q.get("$select")));
+        return ok(select({ "@odata.context": `${GRAPH_HOST}/v1.0/$metadata#users/$entity`, businessPhones: [], displayName: c.acc.displayName, givenName: given, jobTitle: c.acc.jobTitle || null, mail: c.acc.mail, mobilePhone: null, officeLocation: null, preferredLanguage: "de-DE", surname: rest.join(" "), userPrincipalName: c.acc.upn, userType: c.acc.userType, id: c.acc.oid }, c.q.get("$select")));
       },
     },
     {

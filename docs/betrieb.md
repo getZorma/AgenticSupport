@@ -184,7 +184,7 @@ Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach e
 
 **Für Entwicklung und Tests:** Die Adressen von Entra ID und Microsoft Graph lassen sich mit den Umgebungsvariablen `ZORMA_M365_LOGIN_URL` (Standard `https://login.microsoftonline.com`) und `ZORMA_M365_GRAPH_URL` (Standard `https://graph.microsoft.com/v1.0`) auf einen Fake-Dienst umstellen. Mit `NODE_ENV=production` werden beide ignoriert (mit Warnung im Log). Der Server erwartet im ID-Token den Aussteller `<ZORMA_M365_LOGIN_URL>/<Tenant-ID>/v2.0`; der Fake muss ihn entsprechend ausstellen (`FAKE_M365_ISSUER_BASE`).
 
-**Lokal ohne Microsoft-Tenant testen (`tools/fake-m365.ts`):** Der Fake spielt Entra ID und Graph mit den Testkonten `anna.becker@`, `ben.schmidt@` und `clara.neumann@firma.example` (Termine, Mails und eine Prompt-Injection-Mail inklusive). Im Dev-Stack ist er schon verdrahtet:
+**Lokal ohne Microsoft-Tenant testen (`tools/fake-m365.ts`):** Der Fake spielt Entra ID und Graph mit den Testkonten `anna.becker@`, `ben.schmidt@` und `clara.neumann@firma.example` (Termine, Mails und eine Prompt-Injection-Mail inklusive) und dem Gastkonto `gast.meier@partner.example` (`userType` „Guest“, zum Testen der Ablehnung) nach. Im Dev-Stack ist er schon verdrahtet:
 
 1. `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build` – Server und Worker bekommen `ZORMA_M365_LOGIN_URL=http://fake-m365:11900` und `ZORMA_M365_GRAPH_URL=http://fake-m365:11900/v1.0`, der Fake stellt ID-Tokens mit dem Aussteller `http://fake-m365:11900/<Tenant>/v2.0` aus.
 2. Auf dem Rechner mit dem Browser in `/etc/hosts` den Eintrag `127.0.0.1 fake-m365` ergänzen. Der Browser öffnet die Anmeldeseite unter derselben Adresse wie der Server (Port 11900 ist auf localhost veröffentlicht).
@@ -193,7 +193,7 @@ Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach e
 5. Fehlerfälle per HTTP auslösen, z. B. `curl -X POST localhost:11900/_fake/revoke -d '{"upn":"anna.becker@firma.example"}'` (Refresh-Token widerrufen → Verbindung „ungültig“) oder `…/_fake/invalidate` (Zugriffstoken ungültig → Refresh mit Rotation). Alle Schalter stehen im Kopf von `tools/fake-m365.ts`.
 6. Echtes Microsoft trotz Dev-Stack: `ZORMA_M365_LOGIN_URL=` und `ZORMA_M365_GRAPH_URL=` (beide leer) in die `.env`.
 
-Der automatische Test dazu ist `apps/server/test/m365-fake.db.test.ts` (Verbinden, Tools, Rotation, `invalid_grant`, Fremdkonto, Replay, Prompt-Injection). Er startet den Fake im Prozess und braucht wie die anderen `*.db.test.ts` eine Wegwerf-Datenbank in `ZORMA_TEST_DATABASE_URL`.
+Der automatische Test dazu ist `apps/server/test/m365-fake.db.test.ts` (Verbinden, Tools, Rotation, `invalid_grant`, Fremdkonto, Gastkonto, Replay, Prompt-Injection, 24-Stunden-Sperre neuer Chat-Konten, Bestätigung und Ausführung eines Termin-Updates, Bestätigung für Webabrufe nach gelesenen Mails). Er startet den Fake im Prozess und braucht wie die anderen `*.db.test.ts` eine Wegwerf-Datenbank in `ZORMA_TEST_DATABASE_URL`.
 
 ### Tools über MCP-Server
 

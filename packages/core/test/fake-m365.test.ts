@@ -441,9 +441,17 @@ test("GET /me und /me/mailboxSettings", async () => {
   assert.equal(me.body.displayName, "Anna Becker");
   assert.equal(me.body.mail, ANNA);
   assert.equal(me.body.id, fake.account(ANNA).oid);
+  assert.equal(me.body.userType, "Member");
   assert.match(me.headers.get("content-type") ?? "", /^application\/json/);
   assert.ok(me.headers.get("request-id"));
   assert.deepEqual(Object.keys((await gJson("/me?$select=displayName", t)).body).filter((k) => !k.startsWith("@")).sort(), ["displayName", "id"]);
+  // Der Server fragt genau diese Felder ab (Identitätsabgleich beim Verbinden)
+  const ident = (await gJson("/me?$select=id,userPrincipalName,mail,userType", t)).body;
+  assert.deepEqual(Object.keys(ident).filter((k) => !k.startsWith("@")).sort(), ["id", "mail", "userPrincipalName", "userType"]);
+  assert.deepEqual([ident.id, ident.userType], [fake.account(ANNA).oid, "Member"]);
+  // Gastkonto für Negativtests: userType „Guest“, Anmeldung klappt, id bleibt die Objekt-ID
+  const gast = (await gJson("/me?$select=id,userType", (await login({ account: "gast.meier@partner.example" })).tokens.access_token)).body;
+  assert.deepEqual([gast.userType, gast.id], ["Guest", fake.account("gast.meier@partner.example").oid]);
   const ms = await gJson("/me/mailboxSettings", t);
   assert.equal(ms.body.timeZone, "W. Europe Standard Time");
 });
@@ -847,7 +855,7 @@ test("Steuer-API unter /_fake: Zustand, Fehler setzen/löschen, Zeit vorstellen,
   };
   const state = await ctl("GET", "state");
   assert.equal(state.body.tenantId, fake.tenantId);
-  assert.equal(state.body.accounts.length, 3);
+  assert.equal(state.body.accounts.length, 4);
 
   assert.equal((await ctl("POST", "failures", { target: "token", preset: "invalid_grant" })).status, 200);
   assert.equal((await tokenJson({ grant_type: "client_credentials", scope: "x/.default" })).body.error, "invalid_grant");

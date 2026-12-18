@@ -1090,10 +1090,15 @@ test("ZORMA_M365_LOGIN_URL/GRAPH_URL werden mit NODE_ENV=production ignoriert", 
 });
 
 test("Hinweis bei neuer Kanal-Verknüpfung: Kanal, Name, Zeit und was zu tun ist", () => {
-  const text = identityLinkNotice({ channel: "telegram", displayName: "Mallory  M.", createdAt: new Date("2026-12-18T09:30:00Z") }, "Europe/Berlin");
+  const event = { channel: "telegram", displayName: "Mallory  M.", createdAt: new Date("2026-12-18T09:30:00Z") };
+  const text = identityLinkNotice(event, "Europe/Berlin", true);
   assert.match(text, /^🔐 Sicherheitshinweis: Mit deinem Konto wurde am 18\.12\.2026, 10:30 Uhr ein weiteres Chat-Konto verknüpft – Telegram \(„Mallory M\.“\)\./);
   assert.match(text, /sofort bei deiner Administration/);
-  assert.match(text, /erst nach 24 Stunden/);
+  assert.match(text, /Kalender und deine Mails.*erst nach 24 Stunden/);
+  // Ohne persönliche Microsoft-365-Integration: derselbe Sicherheitshinweis, aber kein Wort zu Kalender und Mails
+  const plain = identityLinkNotice(event, "Europe/Berlin");
+  assert.match(plain, /sofort bei deiner Administration/);
+  assert.doesNotMatch(plain, /Kalender|Mails|24 Stunden/);
 });
 
 // ---- Ein Taint-Mechanismus: „m365“ aus dem Verlauf geerbt ------------------------------------------------------------

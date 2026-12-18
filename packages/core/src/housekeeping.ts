@@ -11,14 +11,17 @@ import type { DeliverJob } from "./scheduled.ts";
 
 const CHANNEL_NAMES: Record<string, string> = { teams: "Microsoft Teams", telegram: "Telegram", discord: "Discord", app: "die App", web: "den Web-Chat" };
 
-/** Text des Hinweises an die bisherigen Chats der Person. */
-export function identityLinkNotice(e: { channel: string; displayName: string | null; createdAt: Date }, timeZone: string): string {
+/**
+ * Text des Hinweises an die bisherigen Chats der Person. Der Hinweis zu Kalender und Mails steht nur bei aktivierter
+ * persönlicher Microsoft-365-Integration (`m365`) – sonst wäre er für die Person nur verwirrend.
+ */
+export function identityLinkNotice(e: { channel: string; displayName: string | null; createdAt: Date }, timeZone: string, m365 = false): string {
   const when = new Intl.DateTimeFormat("de-DE", { timeZone, dateStyle: "medium", timeStyle: "short" }).format(e.createdAt);
   const name = e.displayName ? ` („${e.displayName.replace(/\s+/g, " ").trim().slice(0, 80)}“)` : "";
   return [
     `🔐 Sicherheitshinweis: Mit deinem Konto wurde am ${when} Uhr ein weiteres Chat-Konto verknüpft – ${CHANNEL_NAMES[e.channel] ?? e.channel}${name}.`,
     "Warst du das selbst, ist alles in Ordnung. Wenn nicht, melde dich bitte sofort bei deiner Administration – sie kann die Verknüpfung unter „Nutzer“ lösen.",
-    "Auf deinen Kalender und deine Mails kommt ein neu verknüpftes Chat-Konto erst nach 24 Stunden.",
+    ...(m365 ? ["Auf deinen Kalender und deine Mails kommt ein neu verknüpftes Chat-Konto erst nach 24 Stunden."] : []),
   ].join("\n\n");
 }
 
@@ -33,7 +36,7 @@ type Chat = { id: string; channel: Channel; externalId: string; delivery: Record
  */
 export async function processIdentityLinkEvents(
   sql: Sql,
-  opts: { timeZone: string; onUnreachable?: (e: LinkEvent) => void },
+  opts: { timeZone: string; /** Persönliche Microsoft-365-Integration aktiv? Dann erwähnt der Hinweis Kalender und Mails. */ m365?: boolean; onUnreachable?: (e: LinkEvent) => void },
 ): Promise<DeliverJob[]> {
   const events = await sql<LinkEvent[]>`
     update identity_link_events set processed_at = now()
@@ -52,7 +55,7 @@ export async function processIdentityLinkEvents(
         and not (c.channel = ${e.channel} and c.external_id = ${e.externalId})
         and exists (select 1 from messages m where m.conversation_id = c.id and m.user_id = ${e.userId} and m.role = 'user' and m.created_at < ${e.createdAt})
       order by c.channel, c.last_message_at desc nulls last`;
-    const text = identityLinkNotice(e, opts.timeZone);
+    const text = identityLinkNotice(e, opts.timeZone, opts.m365 ?? false);
     for (const chat of chats) {
       await sql.begin(async (tx) => {
         await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${chat.id}, ${chat.agentId}, ${e.userId}, 'assistant', ${text})`;

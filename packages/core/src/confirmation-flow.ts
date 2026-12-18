@@ -221,6 +221,13 @@ async function persistDecision(
   return textReply(text, agent);
 }
 
+/** Feste Antwort auf ein bloßes „ja“, wenn nur ausdrückliche Freigaben offen sind. Teams hat noch keine Buttons – dort nur Text. */
+export function explicitApprovalHint(channel: string, open: Pick<StoredConfirmation, "id">[]): string {
+  const codes = open.map((c) => `„freigeben ${approvalCode(c.id)}“`).join(" oder ");
+  const way = channel === "teams" ? `antworte mit ${codes}` : `nutze den Button „Freigeben“ oder antworte mit ${codes}`;
+  return `Ein „ja“ genügt hier nicht – das ist eine ausdrückliche Freigabe. Bitte ${way}. Mit „nein“ brichst du ab.`;
+}
+
 /**
  * Antwort „ja“/„nein“ als Text (Kanäle ohne Buttons, oder wenn jemand lieber tippt). Gilt nur für eine offene Bestätigung
  * dieser Person in diesem Chat; „nein“ bricht alle offenen ab. `undefined`: nichts offen – die Nachricht ist ein normaler Text.
@@ -237,7 +244,12 @@ export async function answerByText(
   // Bestätigungen mit ausdrücklicher Freigabe (Weitergabe an Dritte) gibt ein bloßes „ja“ nie frei – es könnte die Antwort
   // auf eine Rückfrage des Agenten sein. „nein“ bricht dagegen alles Offene ab.
   const pending = decision === "approve" ? all.filter((c) => !c.explicit) : all;
-  if (pending.length === 0) return undefined;
+  if (pending.length === 0) {
+    // Nur ausdrückliche Freigaben offen: ein getipptes „ja“ nicht still an das Modell geben (es würde ins Leere laufen),
+    // sondern fest sagen, wie freigegeben wird – ohne Modellaufruf
+    if (decision === "approve" && all.length > 0) return textReply(explicitApprovalHint(msg.channel, all));
+    return undefined;
+  }
   if (all.length > 1 && decision === "approve") {
     return textReply("Es warten mehrere Bestätigungen. Bitte nutze die Buttons unter der jeweiligen Nachricht – oder antworte mit „nein“, um alle abzubrechen.");
   }

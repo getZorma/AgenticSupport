@@ -8,9 +8,12 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
+  approvalCode,
   createSql,
   decideConfirmation,
   DENIED_TEXT,
+  explicitApprovalHint,
+  sqlConfirmationStore,
   handleInbound,
   McpToolbox,
   migrate,
@@ -88,7 +91,7 @@ before(async () => {
 
 after(async () => {
   if (!sql) return;
-  await sql`delete from conversations where external_id = ${chat}`;
+  await sql`delete from conversations where external_id in (${chat}, ${`${chat}-explizit`})`;
   await sql`delete from users where id in (${ids.anna}, ${ids.ben})`;
   await sql`delete from agents where id = ${ids.agent}`;
   await sql`delete from mcp_servers where id = ${ids.server}`;
@@ -205,6 +208,39 @@ test("Antwort per Text: „ja“ bestätigt die offene Anfrage, „ja“ ohne of
   llmScript = () => ({ content: "Normale Antwort" });
   assert.equal((await say(tg.anna, "ja")).text, "Normale Antwort");
   assert.equal(executed.length, 1);
+});
+
+test("Ein getipptes „ja“ auf eine ausdrückliche Freigabe: feste Antwort mit Kennung, kein Modellaufruf, nichts ausgeführt", { skip }, async () => {
+  executed.length = 0;
+  const own = `${chat}-explizit`;
+  llmScript = () => ({ content: "Hallo" });
+  await say(tg.anna, "Hallo", own);
+  const [conv] = await sql<{ id: string }[]>`select id from conversations where external_id = ${own}`;
+  const store = sqlConfirmationStore(sql);
+  const create = (summary: string) =>
+    store.create({ userId: ids.anna, conversationId: conv!.id, agentId: ids.agent, spaceIds: [], serverId: null, serverSlug: `pve-${tag}`, toolName: "pve_guest_stop", functionName: STOP(), toolCallId: randomUUID(), arguments: { vm_id: 105 }, summary, explicit: true });
+  const first = await create("🔐 **Bitte freigeben:** VM stoppen");
+  let modelCalls = 0;
+  llmScript = () => (modelCalls++, { content: "Normale Antwort" });
+  const hint = await say(tg.anna, "Ja!", own);
+  assert.equal(modelCalls, 0, "ohne Modellaufruf");
+  assert.match(hint.text, /Button „Freigeben“ oder antworte mit „freigeben /);
+  assert.ok(hint.text.includes(`„freigeben ${approvalCode(first.id)}“`), "Kennung genannt");
+  assert.deepEqual(executed, []);
+  assert.equal((await status(first.id)).status, "pending", "bleibt offen");
+  // Mehrere offene ausdrückliche Freigaben: alle Kennungen
+  const second = await create("🔐 **Bitte freigeben:** VM noch einmal stoppen");
+  const both = await say(tg.anna, "ok", own);
+  assert.ok(both.text.includes(approvalCode(first.id)) && both.text.includes(approvalCode(second.id)));
+  assert.equal(modelCalls, 0);
+  // Kein Taint-Umweg: Die Freigabe per Kennung funktioniert weiter, und „nein“ bricht ab
+  llmScript = () => ({ content: "Erledigt." });
+  assert.equal((await say(tg.anna, `freigeben ${approvalCode(first.id)}`, own)).text, "Erledigt.");
+  assert.equal((await say(tg.anna, "nein", own)).text, DENIED_TEXT);
+  assert.equal((await status(second.id)).status, "denied");
+  // Teams hat keine Buttons: nur der Text
+  assert.doesNotMatch(explicitApprovalHint("teams", [{ id: first.id }]), /Button/);
+  assert.match(explicitApprovalHint("teams", [{ id: first.id }]), /antworte mit „freigeben /);
 });
 
 test("„nein“ per Text bricht alle offenen Anfragen ab; bei mehreren genügt „ja“ nicht", { skip }, async () => {

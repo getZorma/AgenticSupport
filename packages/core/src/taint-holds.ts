@@ -25,6 +25,19 @@ export const TAINT_HOLD_REMINDER = "reminder_create";
 /** Tools, die nach fremden Inhalten gehalten statt gesperrt werden (nur mit Person im Chat). */
 export const TAINT_HOLD_TOOLS: string[] = [TAINT_HOLD_EMAIL, TAINT_HOLD_REMINDER];
 
+/**
+ * Zusammenfassung einer Bestätigung, die nur wegen fremder Inhalte als ausdrückliche Freigabe läuft (MCP-Tool, Computer,
+ * Microsoft 365, Web): Überschrift „Bitte freigeben“ – passend zum Button „Freigeben“ – und der Grund der Rückfrage.
+ * Ohne ihn wundert sich die Person, warum ein Tool fragt, das sie auf „nie bestätigen“ gestellt hat.
+ */
+export function withTaintReason(summary: string, taint: Taint): string {
+  const head = summary.replace(/^(🔐 \*\*)Bitte bestätigen:/, "$1Bitte freigeben:");
+  const long = `Grund der Rückfrage: In diesem Gespräch wurden ${taint.describe()} gelesen. Danach braucht alles, was etwas verändern oder weitergeben kann, deine ausdrückliche Freigabe – auch wenn das Tool sonst ohne Rückfrage laufen darf.`;
+  // Discord erlaubt 2000 Zeichen pro Nachricht: Ist die Zusammenfassung schon lang, genügt der kurze Grund
+  const reason = head.length + long.length + 2 <= 1990 ? long : `Grund der Rückfrage: In diesem Gespräch wurden ${taint.describe()} gelesen.`;
+  return `${head}\n\n${reason}`;
+}
+
 export type TaintHold = { ok: true; args: Record<string, unknown>; summary: string } | { ok: false; text: string };
 
 /** Fortsetzung nach der Freigabe einer gehaltenen E-Mail bzw. Erinnerung? (Die Namen sind reserviert, `server_id` ist leer.) */

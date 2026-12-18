@@ -10,7 +10,7 @@ import type { Sql } from "./db.ts";
 import { conversationScope, findBinding } from "./router.ts";
 import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
 import { formatInZone } from "./reminders.ts";
-import { untrustedColumn } from "./taint.ts";
+import { Taint, taintSources, untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 
 /** Auftrag an das Gateway: diese Nachricht in diesen Chat schicken. */
@@ -73,6 +73,29 @@ export function reminderInstruction(r: { text: string; cron: string | null; disp
   ].join("\n");
 }
 
+/** Lesbare Bezeichnung einer gesperrten Aktion für den Hinweis an die Person. */
+const blockedLabel = (t: { name: string; server: string }): string =>
+  t.server === "email" ? "E-Mail verschicken" : t.server === "erinnerungen" ? "Erinnerung anlegen" : t.name;
+
+/**
+ * Hinweis, wenn ein Erinnerungslauf auf eine Sperre getroffen ist: Aktionen, die eine Bestätigung brauchen (nach fremden
+ * Inhalten auch E-Mails an andere und neue Erinnerungen), laufen hier nie – es ist niemand da, der freigeben kann. Ohne den
+ * Hinweis sähe die Erinnerung „erfolgreich“ aus, obwohl z. B. die Mail nie rausging. `taint`: Quellen fremder Inhalte
+ * (aus dem Lauf und dem Verlauf). `short` steht an der Erinnerung (Dashboard), `chat` geht an die Person.
+ */
+export function blockedReminderNote(tools: { name: string; server: string; confirm?: string }[], taint: Taint): { short: string; chat: string } | undefined {
+  const blocked = [...new Set(tools.filter((t) => t.confirm === "blocked").map(blockedLabel))];
+  if (blocked.length === 0) return undefined;
+  const what = blocked.join(", ");
+  const why = taint.active
+    ? `In diesem Gespräch wurden ${taint.describe()} gelesen. Danach braucht diese Aktion deine ausdrückliche Freigabe – bei einer automatischen Erinnerung kann ich die nicht einholen.`
+    : "Diese Aktion braucht deine Bestätigung per Button – bei einer automatischen Erinnerung kann ich die nicht einholen.";
+  return {
+    short: `Nicht ausgeführt (${what}): ${taint.active ? `Im Gespräch standen ${taint.describe()}, danach braucht` : "Die Aktion braucht"} eine Freigabe der Person, die in einer automatischen Erinnerung nicht möglich ist. Die Erinnerung bleibt aktiv.`,
+    chat: `⚠️ Nicht ausgeführt: ${what}.\n${why}\nDu kannst mir den Auftrag jetzt einfach hier im Chat schreiben – dann lege ich dir die Freigabe zum Bestätigen vor.`,
+  };
+}
+
 /**
  * Lässt den Agenten die Erinnerung formulieren. Liefert den Zustellauftrag – oder `undefined`, wenn die Erinnerung
  * nicht mehr gilt (gelöscht, Agent deaktiviert, keine Berechtigung mehr). Fällt das Sprachmodell aus,
@@ -107,6 +130,7 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
   let reply: OutboundReply;
   let runError: string | null = null;
   let run: Awaited<ReturnType<typeof runAgent>> | undefined;
+  let blockedNote: string | null = null;
   try {
     // Ohne Erinnerungs-Tools: eine Erinnerung legt keine neuen Erinnerungen an (E-Mails darf sie verschicken)
     run = await runAgent(deps, {
@@ -119,6 +143,12 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
       email: { userId: r.userId, conversationId: r.conversationId, userEmail: r.userEmail, reminderId: r.id },
     });
     reply = { text: run.text, messages: run.messages, sources: run.sources, agent: { slug: agent.slug, name: agent.name }, ...(touchedWeb(run.tools) ? { noLinkPreviews: true } : {}) };
+    // Traf der Lauf auf eine Sperre (Bestätigung nötig, aber niemand da), erfährt die Person das – und das Dashboard
+    const note = blockedReminderNote(run.tools, new Taint(run.untrusted, history.flatMap((m) => taintSources(m.untrusted))));
+    if (note) {
+      blockedNote = note.short;
+      reply = { ...reply, text: `${reply.text}\n\n${note.chat}`, messages: [...reply.messages, ...splitIntoBubbles(note.chat)] };
+    }
   } catch (err) {
     runError = err instanceof Error ? err.message : String(err);
     const text = `⏰ Erinnerung: ${r.text}`;
@@ -137,7 +167,7 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
               ${run?.promptTokens ?? null}, ${run?.completionTokens ?? null}, ${spaceIds}::uuid[], ${tx.json(run?.sources ?? [])},
               ${run?.toolCalls ?? 0}, ${tx.json([{ name: "reminder", server: "erinnerungen", ok: runError === null, ms: 0 }, ...(run?.tools ?? [])])},
               ${Date.now() - started}, ${runError})`;
-    await tx`update reminders set last_run_at = now(), run_count = run_count + 1, last_error = ${runError} where id = ${r.id}`;
+    await tx`update reminders set last_run_at = now(), run_count = run_count + 1, last_error = ${runError ?? blockedNote} where id = ${r.id}`;
     await tx`update conversations set last_message_at = now() where id = ${r.conversationId}`;
   });
   return { ...target, reply };

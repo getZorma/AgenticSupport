@@ -11,6 +11,7 @@
  *     Weitergabe an Anna gehalten (ausdrückliche Freigabe), nie automatisch – auch im Folgelauf.
  *  c) Nach m365_mails ist der Taint im nächsten Zug geerbt: web_fetch auf eine fremde Adresse wird gehalten.
  *  d) Läufe ohne Menschen im Chat (automatische Bearbeitung, Erinnerung) bekommen keine Microsoft-365-Tools.
+ *  e) Trifft eine Erinnerung auf die Taint-Sperre, steht der Grund an der Erinnerung (Dashboard) und im Chat.
  * Läuft nur mit ZORMA_TEST_DATABASE_URL (Wegwerf-Datenbank mit pgvector, siehe packages/core/test/confirmation-flow.db.test.ts).
  */
 import { after, before, beforeEach, test } from "node:test";
@@ -21,6 +22,7 @@ import type { AddressInfo } from "node:net";
 import {
   createSql,
   decideConfirmation,
+  blockedReminderNote,
   fireReminder,
   handleInbound,
   m365SettingsSchema,
@@ -30,6 +32,7 @@ import {
   personalM365SettingsSchema,
   processAgentRequestJob,
   SecretBox,
+  Taint,
   type AgentRequestJob,
   type ChatCompletion,
   type DeliverJob,
@@ -460,4 +463,54 @@ test("d) Automatische Bearbeitung und Erinnerung im Namen eines persönlichen Ag
   await fireReminder(deps, { reminderId: reminder!.id, scheduledFor: new Date().toISOString() });
   assert.deepEqual(m365Tools(seenBy(NAMES.anna).at(-1)!), []);
   assert.equal(graphCalls(), graphBefore);
+});
+
+// ---- e) Sperre in einer Erinnerung ---------------------------------------------------------------------------------------------
+
+test("e) Erinnerung trifft auf die Taint-Sperre: Fehler an der Erinnerung (Dashboard) und klare Erklärung im Chat – die Sperre bleibt", { skip }, async () => {
+  const [conv] = await sql<{ id: string }[]>`select id from conversations where external_id = ${chat("ben")}`;
+  // Vorher hat Bens Agent etwas aus dem Internet gelesen: die Antwort im Verlauf trägt die Quelle (Erinnerung A)
+  await sql`
+    insert into messages (conversation_id, agent_id, user_id, role, content, untrusted_sources)
+    values (${conv!.id}, ${ids.agentBen}, ${ids.ben}, 'assistant', 'Laut https://example.org/news ist Node 26 erschienen.', ${["web"]})`;
+  const [reminder] = await sql<{ id: string }[]>`
+    insert into reminders (user_id, agent_id, conversation_id, text, timezone, next_run_at)
+    values (${ids.ben}, ${ids.agentBen}, ${conv!.id}, 'Wochenzusammenfassung per Mail an kollege@firma.example', 'Europe/Berlin', now()) returning id`;
+  const lastError = async () => (await sql<{ lastError: string | null }[]>`select last_error from reminders where id = ${reminder!.id}`)[0]!.lastError;
+
+  // Das Modell versucht die Mail und behauptet danach, sie sei raus
+  scripts.set(NAMES.ben, (req) =>
+    turnResults(req).length === 0 ? { calls: [{ name: "email_send", args: { to: ["kollege@firma.example"], subject: "Woche", body: "Zusammenfassung" } }] } : { content: "Die Mail ist raus!" },
+  );
+  const delivery = await fireReminder(deps, { reminderId: reminder!.id, scheduledFor: new Date().toISOString() });
+  assert.deepEqual(mails, [], "die Sperre bleibt: nichts verschickt");
+  assert.match(turnResults(seenBy(NAMES.ben).at(-1)!)[0]!, /Nicht verschickt/);
+  // Dashboard: Reminders.tsx zeigt last_error
+  assert.match((await lastError())!, /^Nicht ausgeführt \(E-Mail verschicken\): Im Gespräch standen Inhalte aus dem Internet, danach braucht eine Freigabe der Person/);
+  assert.match((await lastError())!, /Die Erinnerung bleibt aktiv\./);
+  // Chat: die Person erfährt, warum nichts verschickt wurde und was sie tun kann
+  const text = delivery!.reply.text;
+  assert.match(text, /⚠️ Nicht ausgeführt: E-Mail verschicken\./);
+  assert.match(text, /Inhalte aus dem Internet gelesen/);
+  assert.match(text, /schreiben – dann lege ich dir die Freigabe zum Bestätigen vor/);
+  assert.equal(delivery!.reply.messages.at(-1), delivery!.reply.messages.find((m) => m.includes("Du kannst mir den Auftrag")));
+  assert.equal((await lastMessage("ben")).content, text, "dasselbe steht im Verlauf");
+  const [active] = await sql<{ active: boolean }[]>`select active from reminders where id = ${reminder!.id}`;
+  assert.equal(active!.active, true);
+
+  // Läuft die Erinnerung später ohne gesperrte Aktion, verschwindet der Vermerk
+  scripts.set(NAMES.ben, () => ({ content: "Denk an die Wochenzusammenfassung." }));
+  const again = await fireReminder(deps, { reminderId: reminder!.id, scheduledFor: new Date().toISOString() });
+  assert.equal(await lastError(), null);
+  assert.doesNotMatch(again!.reply.text, /Nicht ausgeführt/);
+});
+
+test("Hinweis zur gesperrten Aktion: ohne fremde Inhalte verlangt sie eine Bestätigung, mehrere Aktionen einzeln genannt", () => {
+  const plain = blockedReminderNote([{ name: "pve_guest_stop", server: "pve", confirm: "blocked" }, { name: "x", server: "pve" }], new Taint());
+  assert.match(plain!.chat, /^⚠️ Nicht ausgeführt: pve_guest_stop\.\nDiese Aktion braucht deine Bestätigung per Button/);
+  assert.match(plain!.short, /^Nicht ausgeführt \(pve_guest_stop\): Die Aktion braucht eine Freigabe/);
+  const tainted = blockedReminderNote([{ name: "email_send", server: "email", confirm: "blocked" }, { name: "reminder_create", server: "erinnerungen", confirm: "blocked" }], new Taint(["agent"]));
+  assert.match(tainted!.chat, /Nicht ausgeführt: E-Mail verschicken, Erinnerung anlegen\./);
+  assert.match(tainted!.chat, /Nachrichten anderer Agenten gelesen/);
+  assert.equal(blockedReminderNote([{ name: "web_fetch", server: "web" }], new Taint(["web"])), undefined);
 });

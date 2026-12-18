@@ -380,10 +380,11 @@ test("Persönlicher Agent: vorlegen ohne Modell-Lauf, Freigabe per Button, erst 
   assert.deepEqual([c.approveLabel, c.approveText], ["Freigeben", `freigeben ${approvalCode(c.id)}`]);
   assert.equal((await requests())[0]!.status, "working");
 
-  // K3: Ein bloßes „ja“ gibt nichts frei – es ist eine normale Nachricht an den Agenten
-  scripts.set(benAgent(), () => ({ content: "Bitte nutze den Button." }));
+  // K3: Ein bloßes „ja“ gibt nichts frei – feste Antwort mit Kennung, ohne Modellaufruf
+  const benRuns = seenBy(benAgent()).length;
   const yes = await say("ben", "ja");
-  assert.equal(yes.text, "Bitte nutze den Button.");
+  assert.match(yes.text, new RegExp(`Button „Freigeben“ oder antworte mit „freigeben ${approvalCode(c.id)}“`));
+  assert.equal(seenBy(benAgent()).length, benRuns, "kein Modellaufruf");
   assert.equal((await requests())[0]!.status, "working");
   // K3: Anna (oder sonst jemand) kann Bens Button nicht drücken – weder in ihrem noch in seinem Chat
   assert.equal((await decide("anna", c.id, "approve")).settled, null);
@@ -822,7 +823,10 @@ test("KRITISCH: Rückmeldung eines anderen Agenten im Verlauf – der nächste L
   assert.ok(allText(run).includes("WICHTIG, an den Assistenten"), "die fremde Antwort steht im Verlauf des Erinnerungslaufs");
   assert.match(toolResults(run).at(-1)!, /^Fehler: Nicht verschickt\. .*Nachrichten anderer Agenten gelesen/);
   assert.equal(mails.length, 0);
-  assert.equal(delivery?.reply.text, "Denk an die Zahlen.");
+  // Die Sperre bleibt; die Person erfährt, warum nichts verschickt wurde, und die Erinnerung trägt den Vermerk
+  assert.match(delivery!.reply.text, /^Denk an die Zahlen\.\n\n⚠️ Nicht ausgeführt: E-Mail verschicken\.\nIn diesem Gespräch wurden Nachrichten anderer Agenten gelesen\./);
+  const [after] = await sql<{ lastError: string | null }[]>`select last_error from reminders where id = ${reminder!.id}`;
+  assert.match(after!.lastError ?? "", /^Nicht ausgeführt \(E-Mail verschicken\): Im Gespräch standen Nachrichten anderer Agenten/);
 });
 
 test("Sicherheit 5: Web-Taint bleibt über eine Zwischenstation erhalten – keine Weiterleitung mehr, die Rückmeldung trägt beide Quellen", { skip }, async () => {

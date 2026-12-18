@@ -136,6 +136,7 @@ await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcu
 await boss.work(QUEUES.housekeeping, async () => {
   const notices = await processIdentityLinkEvents(sql, {
     timeZone: settings.get().chat.timezone,
+    m365: settings.get().personalM365.enabled,
     onUnreachable: (e) => console.warn(`Neue Kanal-Verknüpfung (${e.channel}) für Nutzer ${e.userId}: kein bisheriger Chat erreichbar, Hinweis nur im Dashboard`),
   });
   for (const notice of notices) if (notice.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, notice satisfies DeliverJob);

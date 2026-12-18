@@ -21,7 +21,7 @@ import {
 } from "./integrations.ts";
 import { AREA_LABELS, m365GraphBase, PERSONAL_M365_AREAS, PERSONAL_M365_CONNECT_PATH, type M365Settings, type PersonalM365Area, type PersonalM365Areas, type PersonalM365Settings } from "./m365.ts";
 import { formatInZone, zonedTimeToUtc } from "./reminders.ts";
-import { neutralizeUntrusted } from "./web.ts";
+import { framedUntrusted } from "./taint.ts";
 
 export const M365_SERVER = "m365";
 
@@ -44,8 +44,12 @@ type M365ToolName = keyof typeof TOOL_AREAS;
 export const M365_TOOL_NAMES: string[] = Object.keys(TOOL_AREAS);
 /** Diese Tools führt nur das Programm nach der Bestätigung der Person aus. */
 export const M365_CONFIRM_TOOLS: string[] = ["m365_termin_anlegen", "m365_termin_aendern", "m365_termin_absagen", "m365_mail_senden"];
-/** Diese Tools brauchen eine Bestätigung, sobald im Lauf fremde Inhalte (Mails, Kalender, Internet) gelesen wurden. */
-export const M365_TAINT_CONFIRM_TOOLS: string[] = ["m365_mail_entwurf"];
+/**
+ * Diese Tools brauchen eine Bestätigung, sobald im Lauf bzw. im geladenen Verlauf fremde Inhalte (Mails, Kalender,
+ * Internet, Nachrichten anderer Agenten) stehen (taint.ts) – ein Entwurf könnte sonst Daten für Fremde vorbereiten, und
+ * eine Aufforderung in einer Mail soll die Verbindung nicht trennen können.
+ */
+export const M365_TAINT_CONFIRM_TOOLS: string[] = ["m365_mail_entwurf", "m365_trennen"];
 /** Diese Tools liefern Inhalte aus Mails bzw. Kalendern (Fremdeingabe). */
 export const M365_READ_TOOLS: string[] = ["m365_kalender", "m365_mails", "m365_mail_lesen"];
 /** Anfang jedes eingerahmten Inhalts aus Microsoft 365; das Ende ist `>>>`. */
@@ -422,6 +426,14 @@ export class M365Tools {
               : ["Organisiert von", personText(current.organizer?.emailAddress)],
             comment && ["Nachricht", comment, "block"],
           ], "Der Kommentar ist zu lang, um ihn vollständig zur Bestätigung anzuzeigen. Bitte kürzer fassen.") };
+        }
+        case "m365_trennen": {
+          const c = check.access.connection;
+          if (!c) return { ok: false, text: "Fehler: Es ist kein Microsoft-365-Konto verbunden." };
+          return { ok: true, args: {}, summary: confirmText("Verbindung zu deinem Microsoft-365-Konto trennen", [
+            ["Konto", c.accountEmail ?? c.accountName ?? "(unbekannt)"],
+            ["Folge", "Das gespeicherte Token wird gelöscht; ich komme danach nicht mehr an Kalender und Mails."],
+          ], "Die Bestätigung ist zu lang.") };
         }
         case "m365_mail_entwurf": {
           const m = mailInput(args, false);
@@ -1109,9 +1121,8 @@ const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1
 const ok = (text: string, untrusted = false): M365ToolResult => ({ ok: true, text, untrusted });
 const failed = (text: string): M365ToolResult => ({ ok: false, text, untrusted: false });
 
-function framed(label: string, body: string): string {
-  return `${M365_FRAME_OPEN} – ${label}\n${neutralizeUntrusted(body)}\n>>>`;
-}
+/** Rahmt Inhalte aus Mails und Kalendern ein (allgemeiner Mechanismus: taint.ts). */
+const framed = (label: string, body: string): string => framedUntrusted(M365_FRAME_OPEN, label, body);
 
 const personText = (a: GraphAddress | undefined) => (a ? (a.name && a.address && a.name !== a.address ? `${oneLine(a.name)} <${a.address}>` : (a.address ?? oneLine(a.name ?? "?"))) : "?");
 

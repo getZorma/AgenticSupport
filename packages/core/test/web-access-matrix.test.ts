@@ -24,7 +24,7 @@ import {
 const agentBase: Agent = {
   id: "a1", slug: "m", name: "Matrix", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false, requestsOutbound: false, requestsInbound: "off",
 };
 
 const PROVIDERS: { label: string; web: Partial<WebSettings>; configured: boolean }[] = [

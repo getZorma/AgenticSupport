@@ -346,8 +346,46 @@ export type Agent = {
   mcpServerIds: string[];
   /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten */
   computerId: string | null;
+  /** Agent-Kommunikation: darf andere Agenten anfragen */
+  requestsOutbound: boolean;
+  /** Agent-Kommunikation: für andere Agenten erreichbar – aus, alle oder nur `requestAgentIds`/`requestGroupIds` */
+  requestsInbound: "off" | "all" | "selected";
+  requestAgentIds: string[];
+  requestGroupIds: string[];
 };
 export type AgentInput = Omit<Agent, "id">;
+
+export type AgentRequestStatus = "open" | "working" | "answered" | "declined" | "expired" | "failed";
+/** Anfrage von Agent zu Agent (Protokoll). Der Wortlaut (`text`, `answer`) kommt nur im Einzelabruf. */
+export type AgentRequest = {
+  id: string;
+  /** Vorgang: ID der ersten Anfrage */
+  threadId: string;
+  parentId: string | null;
+  /** 1 = aus einem Chat, jede automatische Weiterleitung +1 */
+  depth: number;
+  /** auto = Fachagent antwortet selbst, owner = wird der Besitzerin bzw. dem Besitzer vorgelegt */
+  mode: "auto" | "owner";
+  status: AgentRequestStatus;
+  error: string | null;
+  note: string | null;
+  createdAt: string;
+  notifiedAt: string | null;
+  answeredAt: string | null;
+  resultDeliveredAt: string | null;
+  expiresAt: string;
+  fromAgentId: string;
+  fromAgentName: string;
+  fromAgentSlug: string;
+  fromUserId: string;
+  fromUserName: string;
+  toAgentId: string;
+  toAgentName: string;
+  toAgentSlug: string;
+  toUserId: string | null;
+  toUserName: string | null;
+};
+export type AgentRequestDetail = AgentRequest & { text: string; answer: string | null };
 export type PromptAssistResult = { instructions: string; model: string };
 
 export type Reminder = {
@@ -420,7 +458,7 @@ export type PlaygroundReply = { text: string; messages: string[]; sources: { tit
 
 // server: Kurzname des MCP-Servers, „email“ für das eingebaute Tool email_send oder „computer“ für die Tools computer_*
 // confirm: Aufruf wartete auf die Bestätigung per Button („pending“) bzw. wurde nicht ausgeführt, weil niemand bestätigen konnte („blocked“)
-export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked"; /** Web-Tools: Suchanfrage bzw. aufgerufene Adresse. */ detail?: string };
+export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked"; /** Web-Tools: Suchanfrage bzw. aufgerufene Adresse; Agent-Tools: Zielagent. */ detail?: string };
 
 export type McpTransport = "auto" | "streamable-http" | "sse";
 export type McpHeader = { name: string; value: string };

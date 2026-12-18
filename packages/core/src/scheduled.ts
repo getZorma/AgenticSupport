@@ -6,9 +6,11 @@ import type { Channel, OutboundReply } from "@zorma/channel-sdk";
 import { canUseAgent, effectiveSpaceIds } from "./access.ts";
 import { getAgentById } from "./agents.ts";
 import { splitIntoBubbles } from "./humanize.ts";
+import type { Sql } from "./db.ts";
 import { conversationScope, findBinding } from "./router.ts";
-import { runAgent, type RuntimeDeps } from "./runtime.ts";
+import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
 import { formatInZone } from "./reminders.ts";
+import { untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 
 /** Auftrag an das Gateway: diese Nachricht in diesen Chat schicken. */
@@ -20,9 +22,28 @@ export type DeliverJob = {
   reply: OutboundReply;
   /** Herkunft – bei Zustellfehlern wird der Fehler an der Erinnerung vermerkt. */
   reminderId?: string;
+  /** Herkunft – bei Zustellfehlern wird der Fehler an der Agent-Anfrage vermerkt (`agent_requests.note`). */
+  agentRequestId?: string;
 };
 
 export type FireReminderJob = { reminderId: string; scheduledFor: string };
+
+/**
+ * Vermerkt das Ergebnis eines Zustellversuchs des Gateways an der Herkunft der Nachricht (Erinnerung bzw. Agent-Anfrage):
+ * bei einem Fehler „Zustellung fehlgeschlagen: …“ (sichtbar im Dashboard), nach erfolgreicher Zustellung wird ein solcher
+ * Vermerk wieder gelöscht – andere Vermerke bleiben stehen.
+ */
+export async function noteDeliveryOutcome(sql: Sql, job: Pick<DeliverJob, "reminderId" | "agentRequestId">, error?: string): Promise<void> {
+  const { reminderId, agentRequestId } = job;
+  if (error === undefined) {
+    if (reminderId) await sql`update reminders set last_error = null where id = ${reminderId} and last_error like 'Zustellung%'`;
+    if (agentRequestId) await sql`update agent_requests set note = null where id = ${agentRequestId} and note like 'Zustellung%'`;
+    return;
+  }
+  const note = `Zustellung fehlgeschlagen: ${error}`;
+  if (reminderId) await sql`update reminders set last_error = ${note} where id = ${reminderId}`;
+  if (agentRequestId) await sql`update agent_requests set note = ${note} where id = ${agentRequestId}`;
+}
 
 type ReminderTarget = {
   id: string;
@@ -78,11 +99,9 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
   const target = { channel: r.channel, conversationId: r.externalId, conversationType: r.conversationType, delivery: r.delivery, reminderId: r.id };
   const scope = await conversationScope(deps, r.conversationType, await findBinding(deps, { channel: r.channel, conversationId: r.externalId }));
   const spaceIds = await effectiveSpaceIds(sql, { agentId: agent.id, userId: r.userId, scope });
-  const history = (
-    await sql<{ role: "user" | "assistant"; content: string }[]>`
-      select role, content from messages where conversation_id = ${r.conversationId} and agent_id = ${agent.id}
-      order by id desc limit ${deps.settings.get().chat.historyMessages}`
-  ).reverse();
+  // Ohne Tool-Verläufe, aber mit den Quellen fremder Inhalte: Steht im Verlauf z. B. die Antwort eines anderen Agenten,
+  // startet auch der Erinnerungslauf getaintet (taint.ts) – hier kann niemand bestätigen, also laufen die Sperren hart
+  const history = await loadHistory(sql, r.conversationId, agent.id, deps.settings.get().chat.historyMessages, { traces: false });
 
   const started = Date.now();
   let reply: OutboundReply;
@@ -109,8 +128,9 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
   await sql.begin(async (tx) => {
     // Nur die Antwort landet im Verlauf – so kann die Person direkt darauf eingehen („danke, erledigt“)
     await tx`
-      insert into messages (conversation_id, agent_id, user_id, role, content, sources)
-      values (${r.conversationId}, ${agent.id}, ${r.userId}, 'assistant', ${reply.text}, ${reply.sources.length > 0 ? tx.json(reply.sources) : null})`;
+      insert into messages (conversation_id, agent_id, user_id, role, content, sources, untrusted_sources)
+      values (${r.conversationId}, ${agent.id}, ${r.userId}, 'assistant', ${reply.text}, ${reply.sources.length > 0 ? tx.json(reply.sources) : null},
+              ${untrustedColumn(run?.untrusted)})`;
     await tx`
       insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms, error)
       values (${r.conversationId}, ${agent.id}, ${r.userId}, ${run?.model ?? (agent.model || deps.settings.get().llm.chatModel || "?")},

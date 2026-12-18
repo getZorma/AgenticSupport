@@ -100,6 +100,7 @@ Außerdem im Dashboard:
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
+- **Agent-Anfragen:** Protokoll der Aufgaben und Anliegen, die sich Agenten gegenseitig geschickt haben (siehe „Agent-Kommunikation“).
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
 - **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
 - **Sprache & App:** Mobile App freischalten sowie Spracherkennung und Sprachausgabe einrichten (siehe „Mobile App“ und „Sprache“).
@@ -351,6 +352,24 @@ Kurzfassung:
 
 **Datenschutz.** Suchanfragen gehen an den gewählten Anbieter, abgerufene Seiteninhalte an den KI-Endpunkt. Jeder Aufruf steht im *Protokoll*. Einzelheiten in [internet-zugriff.md](internet-zugriff.md#datenschutz).
 
+### Agent-Kommunikation
+
+Agenten können sich gegenseitig Aufgaben und Anliegen schicken. Beides ist **pro Agent** einzuschalten und standardmäßig **aus**. Einrichtung Schritt für Schritt, Regeln, Datenschutz, Fehlersuche und die technische Spezifikation stehen in [agent-kommunikation.md](agent-kommunikation.md).
+
+Kurzfassung:
+1. Beim Agenten im Reiter **Agenten**: *Darf andere Agenten anfragen* (für den, der fragt) und *Von anderen Agenten erreichbar* (für den, der gefragt wird: nein, alle oder nur bestimmte Agenten bzw. Gruppen). Das Modell braucht Tool-Calling.
+2. **Fachagent** als Ziel (für alle oder für eine Gruppe): Er bearbeitet die Anfrage automatisch. Das Ergebnis erscheint von selbst im Direktchat der anfragenden Person, z. B. „Frag den Vertrieb nach den offenen Angeboten für Kunde X“.
+3. **Persönlicher Agent einer anderen Person** als Ziel: Das System zeigt ihr das Anliegen im Direktchat an („Anna möchte über ihr Gehalt sprechen“). Zurück geht nur, was sie mit **Freigeben** bestätigt. Ein bloßes „ja“ genügt dafür nicht – in Kanälen ohne Buttons (Teams) steht unter der Anfrage der Text `freigeben <Kennung>`.
+4. Unter **Agent-Anfragen** im Dashboard stehen alle Anfragen mit Absender, Ziel, Zeit und Status. Offene lassen sich abbrechen.
+
+Gut zu wissen:
+- **Rechte:** Ein Agent kann nur Agenten anfragen, die die schreibende Person selbst nutzen dürfte, sowie persönliche Agenten anderer Personen, die erreichbar gestellt sind. Ein Fachagent arbeitet dabei mit der Wissens-Schnittmenge *Fachagent ∩ anfragende Person* (siehe „Rechtemodell“).
+- **Automatische Läufe verändern nichts:** Tools, die etwas verändern könnten, E-Mails an Dritte, Erinnerungen und der Computer sind dort gesperrt, weil niemand per Button bestätigen kann.
+- Nur im **Direktchat**. In Gruppenchats, bei Erinnerungen und im *Ausprobieren*-Chat gibt es keine Agent-Anfragen.
+- Zugestellt wird wie bei Erinnerungen über das Gateway; die Bearbeitung macht der **Worker**. Anfragen an Personen laufen nach 7 Tagen ab, automatische nach einer Stunde.
+- Limits: 3 Anfragen pro Nachricht, 20 pro Person und Stunde, höchstens 3 Weiterleitungsstufen zwischen Fachagenten. Drei unbeantwortete Anfragen an denselben Agenten blockieren weitere, bis eine beantwortet, abgelaufen oder abgebrochen ist.
+- **Fremde Inhalte wirken nach:** Solange die Antwort eines anderen Agenten (oder eine Antwort nach Internetinhalten) im Gesprächsverlauf steht, verschickt der Agent E-Mails nur an die Person selbst, legt keine Erinnerungen an und braucht für verändernde Tools und neue Agent-Anfragen die Bestätigung per Button. Das endet von selbst, wenn das Gespräch weitergelaufen ist (*Nachrichten im Verlauf*, Standard 10).
+
 ### Computer für Agenten (Computer-Use)
 
 Ein **Computer** ist ein eigener Linux-Desktop (Firefox, Openbox, Xvfb) in einem Docker-Container. Ein Agent bedient ihn selbst: Er sieht Screenshots, klickt, tippt, drückt Tasten, scrollt und führt, falls erlaubt, Shell-Befehle aus. So lassen sich Webseiten und Web-Anwendungen nutzen, für die es keine Schnittstelle (MCP) gibt. Die Technik steht in [computer-use.md](computer-use.md).
@@ -539,6 +558,8 @@ Auch **Computer** sind getrennt davon: Ein Agent bedient seinen Computer mit des
 
 Das gilt auch für **E-Mails**: Ein Agent mit Adresse verschickt im Namen dieser Adresse, nicht mit den Rechten der fragenden Person. Wer den Agenten nutzen darf, kann ihn also auch zum Schreiben auffordern. Adressen sollten daher nur Agenten mit passendem Nutzerkreis bekommen, am besten zusammen mit einer Liste erlaubter Empfänger-Domains.
 
+**Anfragen zwischen Agenten** ändern daran nichts: Bearbeitet ein Fachagent automatisch die Anfrage eines anderen Agenten, gilt die Schnittmenge aus seinen Bereichen und denen der Person, in deren Auftrag gefragt wird – nie mehr, als sie bei einer direkten Frage bekäme. Der persönliche Agent einer anderen Person gibt von sich aus nichts heraus; über die Antwort entscheidet seine Besitzerin bzw. sein Besitzer (siehe „Agent-Kommunikation“).
+
 Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *Protokoll* festgehalten.
 
 ## 5. Kanäle einrichten
@@ -587,6 +608,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Computer-Use ohne Docker-Zugriff: Der Fake-Computer (tools/fake-computer.ts, Port 11700) bietet die Steuer-API ohne Desktop.
 # Unter Computer einen Computer anlegen, im Agenten zuweisen und schreiben: „Öffne bitte die Webseite …“. Die Aktionen stehen im Protokoll.
 # Echte Computer im Dev-Stack: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten, COMPUTER_DEV_URL= (leer) setzen.
+# Agent-Anfragen mit dem Fake-LLM: zwei Agenten anlegen (einer „darf anfragen“, einer „erreichbar“) und schreiben:
+# „Frag den Agenten <kurzname>: Welche Angebote sind offen?“ bzw. als Besitzer eines persönlichen Agenten „Antworte: Donnerstag passt.“
 # Internet ohne Internet: Fake-Web (tools/fake-web.ts, Port 11800). Unter Internet: Anbieter SearXNG, Adresse http://fake-web:11800; für Webseiten abrufen
 # zusätzlich „Interne Netze erlauben“ einschalten und Port 11800 erlauben (nur für die Entwicklung!). Testseiten: /seiten/artikel, /seiten/injektion, /seiten/gross …
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)

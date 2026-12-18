@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
-import { Bot, Globe, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeftRight, Bot, Globe, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
 import { api, errorMessage, type Agent, type AgentInput, type Computer, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
 import {
   ComboField,
@@ -62,7 +62,17 @@ const emptyAgent: AgentInput = {
   spaceIds: [],
   mcpServerIds: [],
   computerId: null,
+  requestsOutbound: false,
+  requestsInbound: "off",
+  requestAgentIds: [],
+  requestGroupIds: [],
 };
+
+const INBOUND = [
+  { id: "off", label: "Nein", description: "Kein anderer Agent kann diesen Agenten anfragen." },
+  { id: "all", label: "Ja, für alle Agenten", description: "Jeder Agent, der andere anfragen darf." },
+  { id: "selected", label: "Nur für bestimmte", description: "Ausgewählte Agenten oder Gruppen." },
+];
 
 export function AgentsPage() {
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => api.get<Agent[]>("/agents") });
@@ -158,6 +168,12 @@ export function AgentsPage() {
                       {a.email}
                     </Chip>
                   )}
+                  {(a.requestsOutbound || a.requestsInbound !== "off") && (
+                    <Chip size="sm" variant="soft">
+                      <ArrowLeftRight className="size-3" aria-hidden />
+                      {a.requestsOutbound && a.requestsInbound !== "off" ? "Agent-Anfragen" : a.requestsOutbound ? "Fragt Agenten an" : "Für Agenten erreichbar"}
+                    </Chip>
+                  )}
                 </div>
               </Card.Content>
               <Card.Footer className="flex justify-end gap-1">
@@ -193,6 +209,7 @@ export function AgentsPage() {
           groups={groups.data ?? []}
           mcpServers={mcpServers.data ?? []}
           computers={computers.data ?? []}
+          agents={agents.data ?? []}
           existingSlugs={(agents.data ?? []).map((a) => a.slug)}
           onClose={() => setEditing(undefined)}
         />
@@ -209,10 +226,12 @@ function AgentDialog({
   groups,
   mcpServers,
   computers,
+  agents,
   existingSlugs,
   onClose,
 }: {
   agent?: Agent;
+  agents: Agent[];
   spaces: Space[];
   users: User[];
   groups: Group[];
@@ -229,7 +248,20 @@ function AgentDialog({
   const searchMissing = web?.webSearchConfigured === false;
   const fetchOff = web?.web?.fetchEnabled === false;
   const models = useQuery({ queryKey: ["models"], queryFn: () => api.get<{ models: string[] }>("/models"), retry: false, staleTime: 60_000 });
-  const [form, setForm] = useState<AgentInput>(() => (agent ? { ...agent, computerId: agent.computerId ?? null, webSearchEnabled: agent.webSearchEnabled ?? false, webFetchEnabled: agent.webFetchEnabled ?? false } : { ...emptyAgent }));
+  const [form, setForm] = useState<AgentInput>(() =>
+    agent
+      ? {
+          ...agent,
+          computerId: agent.computerId ?? null,
+          webSearchEnabled: agent.webSearchEnabled ?? false,
+          webFetchEnabled: agent.webFetchEnabled ?? false,
+          requestsOutbound: agent.requestsOutbound ?? false,
+          requestsInbound: agent.requestsInbound ?? "off",
+          requestAgentIds: agent.requestAgentIds ?? [],
+          requestGroupIds: agent.requestGroupIds ?? [],
+        }
+      : { ...emptyAgent },
+  );
   const [slugTouched, setSlugTouched] = useState(!!agent);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<AgentInput>) => setForm((f) => ({ ...f, ...patch }));
@@ -324,6 +356,10 @@ function AgentDialog({
             </Tabs.Tab>
             <Tabs.Tab id="tools">
               Tools
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="agenten">
+              Agenten
               <Tabs.Indicator />
             </Tabs.Tab>
           </Tabs.List>
@@ -514,6 +550,56 @@ function AgentDialog({
             <Hint>Webinhalte gelten als nicht vertrauenswürdig. Gib dem Agenten trotzdem keine Zugriffe, die er nicht braucht – in Suchanfragen und URLs könnten Gesprächsdaten landen.</Hint>
           )}
           <ComputerSelect computers={computers} agentId={agent?.id} value={form.computerId} onChange={(computerId) => set({ computerId })} />
+        </Tabs.Panel>
+
+        <Tabs.Panel id="agenten" className="flex flex-col gap-4 pt-4">
+          <SwitchField
+            label="Darf andere Agenten anfragen"
+            description="Der Agent kann im Direktchat erreichbaren Agenten Aufgaben und Anliegen schicken – nur solchen, die die schreibende Person selbst nutzen dürfte, und persönlichen Agenten anderer Personen, die Anfragen zulassen. Das Modell muss Tool-Calling beherrschen."
+            isSelected={form.requestsOutbound}
+            onChange={(requestsOutbound) => set({ requestsOutbound })}
+          />
+          <SelectField
+            label="Von anderen Agenten erreichbar"
+            value={form.requestsInbound}
+            onChange={(v) => set({ requestsInbound: v as Agent["requestsInbound"] })}
+            options={INBOUND}
+          />
+          {form.requestsInbound === "selected" && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <MultiSelectField
+                label="Diese Agenten dürfen anfragen"
+                value={form.requestAgentIds}
+                onChange={(requestAgentIds) => set({ requestAgentIds })}
+                options={agents.filter((a) => a.id !== agent?.id).map((a) => ({ id: a.id, label: a.name }))}
+              />
+              <MultiSelectField
+                label="Agenten von Mitgliedern dieser Gruppen"
+                value={form.requestGroupIds}
+                onChange={(requestGroupIds) => set({ requestGroupIds })}
+                options={groups.map((g) => ({ id: g.id, label: g.name }))}
+                description="Es zählt, wer gerade mit dem anfragenden Agenten schreibt."
+              />
+            </div>
+          )}
+          {form.requestsInbound === "selected" && form.requestAgentIds.length === 0 && form.requestGroupIds.length === 0 && (
+            <Hint tone="warning">Noch niemand ausgewählt – so ist der Agent für keinen anderen Agenten erreichbar.</Hint>
+          )}
+          {form.requestsInbound !== "off" &&
+            (form.visibility === "personal" ? (
+              <Hint>
+                Persönlicher Agent: Anliegen anderer Personen zeigt das System {users.find((u) => u.id === form.ownerUserId)?.displayName ?? "der Besitzerin bzw. dem Besitzer"} im Direktchat an. Zurück geht nur, was sie
+                bzw. er ausdrücklich per Button freigibt – der Agent gibt von sich aus nichts weiter.
+              </Hint>
+            ) : (
+              <Hint>
+                Fachagent: Er bearbeitet Anfragen automatisch und nur mit dem Wissen, das auch die anfragende Person sehen darf. Verändernde Tools, E-Mails an Dritte und der Computer laufen dabei nicht, weil niemand
+                bestätigen kann.
+              </Hint>
+            ))}
+          <Hint>
+            Alle Anfragen stehen unter <Link className="text-accent" to="/agent-anfragen">Agent-Anfragen</Link>. In Gruppenchats, bei Erinnerungen und im Test-Chat gibt es keine Agent-Anfragen.
+          </Hint>
         </Tabs.Panel>
       </Tabs>
     </Dialog>

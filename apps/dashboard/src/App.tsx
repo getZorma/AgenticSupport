@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { AlarmClock, Bot, BookOpen, Cpu, Globe, Laptop, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
+import { AlarmClock, ArrowLeftRight, Bot, BookOpen, Cpu, Globe, Laptop, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { BrandMark, Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
@@ -20,6 +20,7 @@ import { ToolsPage } from "./pages/Tools.tsx";
 import { ComputersPage } from "./pages/Computers.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { EmailsPage } from "./pages/Emails.tsx";
+import { AgentRequestsPage } from "./pages/AgentRequests.tsx";
 import { useUpdateStatus } from "./pages/Updates.tsx";
 import { THEME_LABELS, THEME_ORDER, useTheme } from "./theme.ts";
 
@@ -65,6 +66,7 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
       { to: "/computer", label: "Computer", icon: Laptop },
       { to: "/erinnerungen", label: "Erinnerungen", icon: AlarmClock },
       { to: "/emails", label: "E-Mails", icon: Mail },
+      { to: "/agent-anfragen", label: "Agent-Anfragen", icon: ArrowLeftRight },
     ],
   },
   {
@@ -157,6 +159,7 @@ function Shell({ user }: { user: string }) {
             <Route path="/computer" element={<ComputersPage />} />
             <Route path="/erinnerungen" element={<RemindersPage />} />
             <Route path="/emails" element={<EmailsPage />} />
+            <Route path="/agent-anfragen" element={<AgentRequestsPage />} />
             <Route path="/kanaele" element={<ChannelsPage />} />
             <Route path="/nutzer" element={<UsersPage />} />
             <Route path="/ki" element={<LlmPage />} />

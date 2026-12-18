@@ -16,6 +16,8 @@ import {
   createUpdaterClient,
   loadEnv,
   migrate,
+  QUEUES,
+  sendAgentRequestJob,
   sendJob,
   SettingsStore,
 } from "@zorma/core";
@@ -65,6 +67,8 @@ const app = createApp({
   },
   computers,
   enqueue: (queue, data) => sendJob(boss, queue, data),
+  // Agent-Anfragen bearbeitet der Worker; ohne diese Queue würde er sie erst beim nächsten Minuten-Tick abholen
+  agentRequestQueue: (job) => sendAgentRequestJob(boss, job),
   setupCode: { get: () => setupCode, clear: () => void (setupCode = null) },
 });
 

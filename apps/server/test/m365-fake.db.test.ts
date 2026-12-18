@@ -522,14 +522,27 @@ test("Nach m365_mails: web_fetch auf eine fremde Adresse wird gehalten, nicht ab
   assert.equal((await decide("anna", reply.confirmations![0]!.id, "deny")).settled, "denied");
   assert.deepEqual(webFetches, []);
 
-  // Kontrolle 1: Ohne vorher gelesene Mails kein Halten – der Abruf wird versucht (und scheitert hier absichtlich)
-  const plain = await ask("anna", [{ name: "web_fetch", args: { url: target } }], "Ruf die Seite ab");
-  assert.ok(!plain.reply.confirmations?.length);
-  assert.equal(webFetches.length, 1);
+  // Ein Taint-Mechanismus: Die Antwort mit den Mails steht markiert im Verlauf (messages.untrusted_sources = m365). Auch
+  // im nächsten Zug, der selbst keine Mails liest, wird der Abruf gehalten – als ausdrückliche Freigabe
+  const [marked] = await sql<{ untrustedSources: string[] | null }[]>`
+    select m.untrusted_sources from messages m join conversations c on c.id = m.conversation_id
+    where c.external_id = ${chatAnna} and m.role = 'assistant' and m.agent_id is not null order by m.id desc limit 1`;
+  assert.deepEqual(marked!.untrustedSources, ["m365"]);
+  const next = await ask("anna", [{ name: "web_fetch", args: { url: target } }], "Ok, dann ruf die Seite ab");
+  assert.equal(next.reply.confirmations?.length, 1, "geerbter Taint hält den Abruf");
+  assert.ok(next.reply.confirmations![0]!.approveText, "ausdrückliche Freigabe");
+  assert.deepEqual(webFetches, []);
+  assert.equal((await decide("anna", next.reply.confirmations![0]!.id, "deny")).settled, "denied");
 
-  // Kontrolle 2: Steht die Adresse wörtlich in der Nachricht der Person, wird sie auch nach Mails ohne Rückfrage abgerufen
+  // Kontrolle 1: Steht die Adresse wörtlich in der Nachricht der Person, wird sie auch nach Mails ohne Rückfrage abgerufen
   const named = await ask("anna", [{ name: "m365_mails", args: { anzahl: 5 } }, { name: "web_fetch", args: { url: target } }], `Lies meine Mails und ruf ${target} ab`);
   assert.ok(!named.reply.confirmations?.length);
+  assert.equal(webFetches.length, 1);
+
+  // Kontrolle 2: In einem Chat ohne gelesene Mails kein Halten – der Abruf wird versucht (und scheitert hier absichtlich)
+  script = [{ name: "web_fetch", args: { url: target } }];
+  const plain = await handleInbound(deps, { channel: "telegram", channelUserId: tgAnna, conversationId: `${chatAnna}-ohne-mails`, conversationType: "direct", text: "Ruf die Seite ab" });
+  assert.ok(!plain.confirmations?.length);
   assert.equal(webFetches.length, 2);
 });
 

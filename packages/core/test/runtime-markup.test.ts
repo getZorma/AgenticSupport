@@ -31,7 +31,7 @@ test("stripToolCallMarkup schneidet Markup ab", () => {
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false, requestsOutbound: false, requestsInbound: "off",
 };
 const settings = { get: () => ({ llm: { chatModel: "m" }, mail: mailSettingsSchema.parse({}) }) } as never;
 const input = { agent, userName: "Anna", text: "Ja", history: [], spaceIds: [] as string[] };

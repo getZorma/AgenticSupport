@@ -27,9 +27,13 @@ export type Agent = {
   webSearchEnabled: boolean;
   /** Darf Webseiten abrufen (web_fetch) – wirksam nur, wenn der Abruf global erlaubt ist. */
   webFetchEnabled: boolean;
+  /** Darf andere Agenten anfragen (agent_request_send), siehe docs/agent-kommunikation.md. */
+  requestsOutbound: boolean;
+  /** Für andere Agenten erreichbar: aus, für alle oder nur für die Einträge in `agent_request_access`. */
+  requestsInbound: "off" | "all" | "selected";
 };
 
-const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id, web_search_enabled, web_fetch_enabled";
+const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id, web_search_enabled, web_fetch_enabled, requests_outbound, requests_inbound";
 
 export async function getAgentBySlug(sql: Sql, slug: string): Promise<Agent | undefined> {
   const [agent] = await sql.unsafe<Agent[]>(`select ${columns} from agents where slug = $1`, [slug]);

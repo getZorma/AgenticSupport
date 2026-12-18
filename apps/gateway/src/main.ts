@@ -9,7 +9,7 @@ import { startDiscord } from "@zorma/adapter-discord";
 import { startTeams } from "@zorma/adapter-teams";
 import { startTelegram } from "@zorma/adapter-telegram";
 import { ZormaClient, type AdapterContext, type RunningAdapter } from "@zorma/channel-sdk";
-import { createBoss, createSql, loadEnv, QUEUES, SettingsStore, type DeliverJob, type Settings } from "@zorma/core";
+import { createBoss, createSql, loadEnv, noteDeliveryOutcome, QUEUES, SettingsStore, type DeliverJob, type Settings } from "@zorma/core";
 
 const env = loadEnv();
 const sql = createSql(env, { max: 3 });
@@ -129,7 +129,7 @@ await Promise.all(CHANNELS.map(reconcile));
 /** Vom Bot ausgehende Nachrichten zustellen. Ist der Kanal gerade nicht verbunden, versucht pg-boss es später erneut. */
 const boss = await createBoss(env, { worker: false });
 await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
-  const { channel, reminderId } = job!.data;
+  const { channel } = job!.data;
   // App: Die Nachricht steht bereits im Verlauf (`messages`), die App holt sie beim nächsten Abruf selbst ab
   if (channel === "app") return;
   try {
@@ -137,12 +137,10 @@ await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
     const running = slots[channel]?.running;
     if (!running) throw new Error(`${channel} ist gerade nicht verbunden`);
     await running.send(job!.data);
-    if (reminderId) await sql`update reminders set last_error = null where id = ${reminderId} and last_error like 'Zustellung%'`;
+    await noteDeliveryOutcome(sql, job!.data);
   } catch (err) {
     console.error(`[${channel}] Zustellung fehlgeschlagen (Versuch ${job!.retryCount + 1}):`, message(err));
-    if (reminderId) {
-      await sql`update reminders set last_error = ${`Zustellung fehlgeschlagen: ${message(err)}`} where id = ${reminderId}`.catch(() => {});
-    }
+    await noteDeliveryOutcome(sql, job!.data, message(err)).catch(() => {});
     throw err;
   }
 });

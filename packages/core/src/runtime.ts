@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ConfirmationRequest, SourceRef } from "@zorma/channel-sdk";
 import type { Agent } from "./agents.ts";
-import type { SettingsStore } from "./settings.ts";
+import { mailSettingsSchema, type SettingsStore } from "./settings.ts";
 import type { Sql } from "./db.ts";
 import type { ChatCompletion, ChatMessage, ChatTool, Llm } from "./llm.ts";
 import { searchKnowledge, type SearchHit } from "./knowledge/search.ts";
@@ -45,9 +45,29 @@ import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, 
 import type { WebSettings } from "./web-settings.ts";
 import { personalIntegrationGate, personalM365Access, sqlIntegrationStore, type IntegrationActor, type IntegrationStore, type PersonalM365Access } from "./integrations.ts";
 import { M365_CONFIRM_TOOLS, M365_SERVER, M365_TAINT_CONFIRM_TOOLS, M365_TOOL_NAMES, m365Prompt, M365Tools, m365ToolsFor, type M365ToolDeps } from "./m365-tools.ts";
+import {
+  AGENT_REQUEST_TOOL_NAMES,
+  AGENT_SERVER,
+  callAgentRequestTool,
+  executeConfirmedAgentCall,
+  isAgentResume,
+  prepareAgentRequests,
+  type AgentCall,
+  type AgentRequestContext,
+  type AgentRequestJob,
+  type AgentRequestSetup,
+  type AgentToolCallLog,
+  type AgentToolEnv,
+} from "./agent-requests.ts";
+import { Taint, taintEmailResult, taintReminderResult, taintSources, taintToolResult, type TaintSource } from "./taint.ts";
+import { isTaintHoldResume, prepareEmailHold, prepareReminderHold, TAINT_HOLD_EMAIL, TAINT_HOLD_REMINDER } from "./taint-holds.ts";
 
-/** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
-export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
+/**
+ * Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens).
+ * `untrusted`: Die Nachricht enthält nicht vertrauenswürdige Inhalte dieser Quellen oder ist unmittelbar daraus entstanden
+ * (`messages.untrusted_sources`) – ein Lauf mit ihr im Verlauf startet getaintet (taint.ts).
+ */
+export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null; untrusted?: TaintSource[] | null };
 
 export type RunInput = {
   agent: Agent;
@@ -74,6 +94,17 @@ export type RunInput = {
    * schreibt bzw. bestätigt. Fehlt die Angabe (Test-Chat, Erinnerungen, automatische Läufe), gibt es keine Microsoft-365-Tools.
    */
   actor?: IntegrationActor;
+  /**
+   * Gesetzt im Direktchat mit einer bekannten Person (und in der automatischen Bearbeitung einer Agent-Anfrage): Der Agent
+   * darf – je nach seinen Einstellungen – andere Agenten anfragen und Anliegen an seine Besitzerin bzw. seinen Besitzer
+   * beantworten. Ohne diese Angabe (Gruppenchat, Erinnerung, Test-Chat) gibt es keine Agent-Tools.
+   */
+  agentRequests?: AgentRequestContext;
+  /**
+   * Der Lauf wurde durch nicht vertrauenswürdige Inhalte ausgelöst (z. B. die Anfrage eines anderen Agenten) und startet
+   * deshalb getaintet: Es gelten von Anfang an die Sperren aus taint.ts, und er bekommt keinen Computer.
+   */
+  untrusted?: TaintSource[];
 };
 
 /** Ein bestätigter Tool-Aufruf, den das Programm (nicht das Modell) ausführt. */
@@ -102,6 +133,13 @@ export type RunOutput = {
   toolTrace: ChatMessage[];
   /** Aufrufe, die auf die Bestätigung der Person warten. Dann ist `text` die Zusammenfassung und `messages` leer. */
   confirmations: ConfirmationRequest[];
+  /**
+   * Quellen nicht vertrauenswürdiger Inhalte, die dieser Lauf selbst gelesen hat (ohne die aus dem Verlauf geerbten). Wer
+   * die Antwort speichert, schreibt sie nach `messages.untrusted_sources` – so startet der nächste Lauf getaintet.
+   */
+  untrusted: TaintSource[];
+  /** Das Modell hat nichts geantwortet; `text` ist dann der Ersatztext `EMPTY_ANSWER_TEXT`. */
+  empty?: boolean;
 };
 
 export type RuntimeDeps = {
@@ -120,10 +158,15 @@ export type RuntimeDeps = {
   web?: WebDeps;
   /** Persönliche Integration Microsoft 365, austauschbar für Tests; Standard: Tabelle `user_integrations` und echtes fetch. */
   m365?: { store?: IntegrationStore; fetch?: typeof fetch };
+  /**
+   * Reiht die Verarbeitung einer Agent-Anfrage ein (Queue `agent.request`, Worker). Fehlt sie, holt der Worker offene
+   * Anfragen beim nächsten Minuten-Tick ab.
+   */
+  agentRequestQueue?: (job: AgentRequestJob) => Promise<unknown>;
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...M365_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...M365_TOOL_NAMES, ...AGENT_REQUEST_TOOL_NAMES];
 
 /** Abhängigkeiten der Microsoft-365-Tools eines Laufs. */
 export const m365ToolDeps = (deps: Pick<RuntimeDeps, "sql" | "settings" | "m365">): M365ToolDeps => ({
@@ -135,15 +178,23 @@ export const m365ToolDeps = (deps: Pick<RuntimeDeps, "sql" | "settings" | "m365"
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
 
-/** Die letzten Nachrichten dieser Unterhaltung mit diesem Agenten, älteste zuerst. */
-export async function loadHistory(sql: Sql, conversationId: string, agentId: string, limit: number): Promise<HistoryMessage[]> {
-  return (
-    await sql<HistoryMessage[]>`
-      select role, content, tool_trace as "toolTrace" from messages
-      where conversation_id = ${conversationId} and agent_id = ${agentId}
-      order by id desc limit ${limit}`
-  ).reverse();
+/**
+ * Die letzten Nachrichten dieser Unterhaltung mit diesem Agenten, älteste zuerst – samt der Quellen nicht vertrauenswürdiger
+ * Inhalte (`untrusted`). `traces: false` lässt die Tool-Verläufe weg (Erinnerungen).
+ */
+export async function loadHistory(sql: Sql, conversationId: string, agentId: string, limit: number, opts: { traces?: boolean } = {}): Promise<HistoryMessage[]> {
+  const rows = await sql<{ role: "user" | "assistant"; content: string; toolTrace: ChatMessage[] | null; untrusted: unknown }[]>`
+    select role, content, ${opts.traces === false ? sql`null` : sql`tool_trace`} as "toolTrace", untrusted_sources as untrusted from messages
+    where conversation_id = ${conversationId} and agent_id = ${agentId}
+    order by id desc limit ${limit}`;
+  return rows.reverse().map((m) => {
+    const untrusted = taintSources(m.untrusted);
+    return { role: m.role, content: m.content, ...(m.toolTrace ? { toolTrace: m.toolTrace } : {}), ...(untrusted.length > 0 ? { untrusted } : {}) };
+  });
 }
+
+/** Antwort, wenn das Modell nichts geliefert hat. */
+export const EMPTY_ANSWER_TEXT = "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
 
 const MAX_TOOL_STEPS = 8;
 /** Wie im Systemprompt, wenn weder Lauf noch Einstellungen eine Zeitzone nennen. */
@@ -293,6 +344,8 @@ export function buildSystemPrompt(
     web?: WebAccess;
     /** Abschnitt „Microsoft 365 (persönlich)“, fertig aufgebaut (m365Prompt). */
     m365?: string;
+    /** Fertiger Abschnitt zur Zusammenarbeit mit anderen Agenten (agent-requests.ts). */
+    agentRequests?: string;
     timeZone?: string;
   } = {},
 ): string {
@@ -339,6 +392,7 @@ export function buildSystemPrompt(
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
     opts.web && webPrompt(opts.web),
     opts.m365,
+    opts.agentRequests,
     opts.computer && computerPrompt(opts.computer),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
@@ -362,7 +416,8 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const web = webSettings && (webAccess.search || webAccess.fetch) ? { settings: webSettings, access: webAccess } : undefined;
   // Computer-Use: nur mit deps.computers und einem zugewiesenen, aktiven Computer
   let session: ComputerSession | undefined;
-  if (deps.computers && agent.computerId) {
+  // In einem von Fremdeingaben ausgelösten Lauf gibt es keinen Computer: Dort liest niemand mit, der eingreifen könnte
+  if (deps.computers && agent.computerId && !input.untrusted?.length) {
     const store = deps.computers.store ?? sqlComputerStore(deps.sql, deps.settings.secrets);
     const computer = await store.get(agent.computerId);
     // Zeitzone des Desktops stets aus den Einstellungen, nicht aus dem Lauf: Eine abweichende Zeitzone (z. B. einer älteren
@@ -377,14 +432,21 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
     const access = await personalM365Access(m365Deps, agent, input.actor);
     if (access.ok) m365 = { access, tools: new M365Tools(m365Deps, { agentId: agent.id, actor: input.actor, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) };
   }
+  // Zusammenarbeit mit anderen Agenten: nur mit Kontext (Direktchat bzw. automatische Bearbeitung einer Anfrage).
+  // Freigeben kann nur die Person des Kontexts selbst, und nur im Einzelchat.
+  const canConfirmAgentCalls = !!input.confirm && !input.confirm.group && input.confirm.userId === input.agentRequests?.userId;
+  const a2a = input.agentRequests
+    ? await prepareAgentRequests(deps.sql, agent, input.agentRequests, { canConfirm: canConfirmAgentCalls, userName: input.userName, timeZone: timeZone ?? DEFAULT_TIME_ZONE })
+    : undefined;
   const reserved = reservedToolNames();
   try {
     const toolbox = await toolboxLoader(deps)(agent, reserved);
     try {
       return await runLoop(deps, input, {
         canSearch,
-        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...m365ToolsFor(m365?.access), ...computerTools, ...toolbox.definitions()],
+        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...m365ToolsFor(m365?.access), ...(a2a?.tools ?? []), ...computerTools, ...toolbox.definitions()],
         toolbox,
+        a2a: a2a && { setup: a2a, canConfirm: canConfirmAgentCalls },
         reminders,
         email,
         web,
@@ -401,31 +463,9 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   }
 }
 
-const WEB_TAINT_EMAIL_RESULT =
-  "Fehler: Nicht verschickt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann gehen E-Mails aus Sicherheitsgründen nur an die anfragende Person selbst. " +
-  "Zeig der Person Empfänger, Betreff und Text und bitte sie, den Versand in ihrer nächsten Nachricht zu bestätigen – dann kannst du ihn ausführen.";
-const WEB_TAINT_REMINDER_RESULT =
-  "Fehler: Nicht angelegt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
-  "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
-
-const M365_TAINT_EMAIL_RESULT =
-  "Fehler: Nicht verschickt. In dieser Anfrage wurden E-Mails oder Kalendereinträge gelesen; dann gehen E-Mails aus Sicherheitsgründen nur an die anfragende Person selbst. " +
-  "Zeig der Person Empfänger, Betreff und Text und bitte sie, den Versand in ihrer nächsten Nachricht zu bestätigen – dann kannst du ihn ausführen.";
-const M365_TAINT_REMINDER_RESULT =
-  "Fehler: Nicht angelegt. In dieser Anfrage wurden E-Mails oder Kalendereinträge gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
-  "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
-const M365_TAINT_TOOL_RESULT =
-  "Nicht ausgeführt: In diesem Lauf wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Tools, die etwas verändern können, " +
-  "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
 const M365_TAINT_WEB_RESULT =
-  "Nicht ausgeführt: In diesem Lauf wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Webabrufe und Websuchen die Bestätigung der Person per Button " +
+  "Nicht ausgeführt: In diesem Gespräch wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Webabrufe und Websuchen die Bestätigung der Person per Button " +
   "(über Adresse oder Suchanfrage könnten sonst private Daten nach außen gehen) – in diesem Lauf ist das nicht möglich. Sag ehrlich, dass nichts abgerufen wurde.";
-const M365_TAINT_DISCONNECT_RESULT =
-  "Nicht ausgeführt: In dieser Anfrage wurden fremde Inhalte gelesen (E-Mails, Kalender oder Internet). Trennen geht dann nur, wenn die Person es in ihrer nächsten Nachricht selbst verlangt.";
-
-const WEB_TAINT_TOOL_RESULT =
-  "Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen. Danach brauchen Tools, die etwas verändern können, " +
-  "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
 
 /** Gehen alle Empfänger (to, cc) einer email_send-Anfrage an die anfragende Person selbst? */
 function onlyToRequester(rawArgs: string, userEmail: string | null): boolean {
@@ -456,6 +496,8 @@ async function runLoop(
     m365: { tools: M365Tools; access: Extract<PersonalM365Access, { ok: true }> } | undefined;
     /** Computer dieses Laufs (Computer-Use), sonst undefined. */
     computer: ComputerSession | undefined;
+    /** Agent-Tools dieses Laufs (Zusammenarbeit mit anderen Agenten), sonst undefined. */
+    a2a: { setup: AgentRequestSetup; canConfirm: boolean } | undefined;
     timeZone: string | undefined;
     /** Beginn des Laufs (Date.now()) für das Zeitbudget mit Computer. */
     startedAt: number;
@@ -481,10 +523,17 @@ async function runLoop(
   let lastEmailError: string | undefined;
   let emailNudged = false;
   let markupNudged = false;
-  // In diesem Lauf wurden Inhalte aus dem Internet gelesen – danach keine E-Mails an Dritte und keine neuen Erinnerungen
-  let webRead = false;
-  // Dasselbe für Inhalte aus Mails und Kalendern (persönliche Integration Microsoft 365)
-  let m365Read = false;
+  // Allgemeiner Taint (taint.ts): In diesem Lauf wurden nicht vertrauenswürdige Inhalte gelesen (Internet, andere Agenten,
+  // Mails und Kalender aus Microsoft 365) – danach keine E-Mails an Dritte und keine neuen Erinnerungen ohne ausdrückliche
+  // Freigabe, verändernde Tools und Agent-Anfragen nur mit Bestätigung.
+  // Er beginnt nicht bei null: Fremde Inhalte, die mit dem Verlauf (samt Tool-Verläufen) wieder eingespielt werden, zählen
+  // genauso – sonst würde eine Aufforderung aus einer Agent-Nachricht, Mail oder Webseite einfach im nächsten Zug befolgt.
+  const taint = new Taint(input.untrusted, input.history.flatMap((m) => taintSources(m.untrusted)));
+  // Fortsetzung nach der Bestätigung eines Webabrufs bzw. Microsoft-365-Aufrufs: Gehalten wurde er in einem Gespräch mit
+  // Inhalten aus Mails und Kalender – die Sperren gelten in diesem Lauf weiter, auch wenn die markierte Nachricht schon
+  // aus dem geladenen Verlauf gefallen ist. Nur geerbt: Die Antwort trägt „m365“ nur, wenn dieser Lauf selbst liest.
+  if (input.resume && (isWebResume(input.resume) || isM365Resume(input.resume))) taint.inherit("m365");
+  const a2a: AgentToolEnv | undefined = ctx.a2a && { agent, setup: ctx.a2a.setup, run: runAgent, state: { sent: 0 }, taint, canConfirm: ctx.a2a.canConfirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE };
   // Nach der Bestätigung abgerufene Adressen: Weiterlesen derselben Seite (offset) braucht keine neue Bestätigung
   const approvedWebUrls = new Set<string>();
   const m365 = ctx.m365?.tools;
@@ -494,7 +543,8 @@ async function runLoop(
     if (fn !== "web_fetch") return false;
     const url = parseArguments(raw)?.url;
     if (typeof url !== "string" || !url.trim()) return false;
-    if (!input.resume && input.text.includes(url.trim())) return true;
+    // Nur Text, den die Person selbst geschrieben hat (actor) – nicht der Auftrag einer Erinnerung oder eines anderen Agenten
+    if (!input.resume && input.actor?.origin === "human-direct" && input.text.includes(url.trim())) return true;
     try {
       return approvedWebUrls.has(new URL(url.trim()).href.replaceAll("`", "%60"));
     } catch {
@@ -505,7 +555,7 @@ async function runLoop(
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365 || !!ctx.a2a) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) } : {}), ...(ctx.a2a ? { agentRequests: ctx.a2a.setup.prompt } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -546,8 +596,6 @@ async function runLoop(
   } else if (input.resume && isWebResume(input.resume)) {
     // Bestätigter Webabruf bzw. bestätigte Websuche nach gelesenen Mails: genau die angezeigte Adresse bzw. Anfrage
     const { resume } = input;
-    // Gehalten wurde der Aufruf, weil vorher Mails oder Termine gelesen wurden – der Verlauf gilt weiter als fremd
-    m365Read = true;
     let result: string;
     let ok = false;
     if (!web) {
@@ -555,7 +603,7 @@ async function runLoop(
       log.push({ name: resume.functionName, server: WEB_SERVER, ok: false, ms: 0 });
     } else {
       const r = await web.call(resume.functionName, webArgsFromConfirmation(resume.functionName, resume.arguments), AbortSignal.timeout(WEB_RUN_BUDGET_MS));
-      webRead = true;
+      taint.add("web");
       result = r.text;
       ok = r.ok;
       for (const source of r.sources) sources.addWeb(source);
@@ -571,8 +619,6 @@ async function runLoop(
   } else if (input.resume && isM365Resume(input.resume)) {
     // Bestätigter Microsoft-365-Aufruf: Die Zugriffsregel wird hier erneut geprüft (M365Tools.execute), Argumente ebenso
     const { resume } = input;
-    // Der Verlauf kann Inhalte aus Mails und Kalender enthalten – Sperren wie nach dem Lesen
-    m365Read = true;
     let result: string;
     let ok = false;
     if (!m365) {
@@ -591,6 +637,56 @@ async function runLoop(
       content:
         `Die Person hat ${resume.functionName} per Button bestätigt, das System hat das Tool ${ok ? "ausgeführt" : "versucht auszuführen"}. Das Ergebnis steht oben. ` +
         "Berichte der Person kurz und ehrlich, was das Ergebnis belegt.",
+    });
+  } else if (input.resume && isAgentResume(input.resume)) {
+    // Freigegebene Antwort bzw. Anfrage an einen anderen Agenten: Das Programm sendet, nach erneuter Prüfung aller Regeln
+    const { resume } = input;
+    const started = Date.now();
+    const done: AgentCall = a2a
+      ? await executeConfirmedAgentCall(deps, a2a, resume.expect.toolName, resume.arguments)
+      : { kind: "result", ok: false, text: "Fehler: Das ist in diesem Chat nicht mehr möglich (Einstellungen des Agenten wurden geändert). Es wurde nichts gesendet." };
+    const result = done.kind === "result" ? done.text : "Fehler: Es wurde nichts gesendet.";
+    const ok = done.kind === "result" && done.ok;
+    log.push({ name: resume.expect.toolName, server: AGENT_SERVER, ok, ms: Date.now() - started, ...(done.detail ? { detail: done.detail } : {}) } as AgentToolCallLog);
+    toolCalls++;
+    await resume.onExecuted?.({ text: result, ok });
+    const trace = toolCallTrace(resume.functionName, resume.arguments, result);
+    messages.push(...trace, {
+      role: "system",
+      content: `Die Person hat den Wortlaut per Button freigegeben, das System hat ${ok ? "gesendet" : "NICHT gesendet"}. Das Ergebnis steht oben. Berichte der Person kurz und ehrlich, was das Ergebnis belegt.`,
+    });
+    toolTrace.push(...trace);
+  } else if (input.resume && isTaintHoldResume(input.resume)) {
+    // Ausdrücklich freigegebene E-Mail an andere bzw. Erinnerung nach fremden Inhalten (taint-holds.ts): Das Programm führt
+    // genau die angezeigten Werte aus; Versand bzw. Anlegen prüfen dabei alle Regeln erneut (Limits, Domains, Zeitpunkt)
+    const { resume } = input;
+    const fn = resume.expect.toolName;
+    const started = Date.now();
+    let result: string;
+    let server: string;
+    if (fn === TAINT_HOLD_EMAIL) {
+      server = "email";
+      if (!ctx.email || !deps.mailer) {
+        result = "Fehler: Dieser Agent kann keine E-Mails mehr verschicken. Es wurde nichts verschickt.";
+      } else {
+        emailsSent++;
+        result = await callEmailTool({ sql: deps.sql, settings: deps.settings, mailer: deps.mailer }, ctx.email.sender, ctx.email.origin, JSON.stringify(resume.arguments));
+      }
+      if (result.startsWith("Fehler:")) lastEmailError = result;
+      else emailsDelivered++;
+    } else {
+      server = "erinnerungen";
+      result = ctx.reminders
+        ? await callReminderTool(deps.sql, ctx.reminders, fn, JSON.stringify(resume.arguments))
+        : "Fehler: Dieser Agent kann in diesem Chat keine Erinnerungen mehr anlegen. Es wurde nichts angelegt.";
+    }
+    const ok = !result.startsWith("Fehler:");
+    log.push({ name: fn, server, ok, ms: Date.now() - started });
+    toolCalls++;
+    await resume.onExecuted?.({ text: result, ok });
+    messages.push(...toolCallTrace(resume.functionName, resume.arguments, result), {
+      role: "system",
+      content: `Die Person hat ${fn} per Button ausdrücklich freigegeben, das System hat das Tool ${ok ? "ausgeführt" : "versucht auszuführen"}. Das Ergebnis steht oben. Berichte der Person kurz und ehrlich, was das Ergebnis belegt.`,
     });
   } else if (input.resume) {
     // Nach der Bestätigung führt das Programm den gehaltenen Aufruf aus; das Modell sieht nur das echte Ergebnis
@@ -627,7 +723,35 @@ async function runLoop(
     }
     messages.push({ role: "user", content: input.text });
   }
-  const held: { id: string; summary: string; expiresAt: Date }[] = [];
+  const held: { id: string; summary: string; expiresAt: Date; explicit?: boolean }[] = [];
+  /**
+   * Legt einen Aufruf der Person zur Bestätigung vor (nur mit `input.confirm`). Nach fremden Inhalten (Taint) immer als
+   * ausdrückliche Freigabe – Button bzw. „freigeben <Kennung>“: Ein bloßes „ja“ könnte die Antwort auf eine Rückfrage
+   * sein, die der fremde Text ausgelöst hat.
+   */
+  const hold = async (
+    confirm: NonNullable<RunInput["confirm"]>,
+    toolCallId: string,
+    p: { serverId?: string | null; serverSlug: string; toolName: string; functionName: string; args: Record<string, unknown>; summary: string; explicit?: boolean },
+  ): Promise<void> => {
+    const explicit = !!p.explicit || taint.active;
+    const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+    const { id, expiresAt } = await store.create({
+      userId: confirm.userId,
+      conversationId: confirm.conversationId,
+      agentId: agent.id,
+      spaceIds: input.spaceIds,
+      serverId: p.serverId ?? null,
+      serverSlug: p.serverSlug,
+      toolName: p.toolName,
+      functionName: p.functionName,
+      toolCallId,
+      arguments: p.args,
+      summary: p.summary,
+      ...(explicit ? { explicit: true } : {}),
+    });
+    held.push({ id, summary: p.summary, expiresAt, ...(explicit ? { explicit: true } : {}) });
+  };
 
   const tools = ctx.tools.length > 0 ? ctx.tools : undefined;
 
@@ -683,7 +807,8 @@ async function runLoop(
         }
         msg.content = `${stripToolCallMarkup(msg.content)}\n\n⚠️ Hinweis: Die Aktion konnte nicht ausgeführt werden (technischer Fehler beim Tool-Aufruf). Es wurde nichts geändert – bitte versuch es noch einmal.`.trim();
       }
-      let raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
+      const empty = !msg.content?.trim();
+      let raw = msg.content?.trim() || EMPTY_ANSWER_TEXT;
       if (ctx.email && deps.mailer && emailsDelivered === 0 && claimsEmailSent(raw)) {
         // Das Modell meldet einen Versand, den es nicht gab: einmal korrigieren lassen, sonst ehrlich kennzeichnen
         if (!emailNudged && canUseTools) {
@@ -712,6 +837,8 @@ async function runLoop(
         tools: log,
         toolTrace,
         confirmations: [],
+        untrusted: taint.read,
+        ...(empty ? { empty: true } : {}),
       };
     }
 
@@ -734,15 +861,48 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
-      } else if ((webRead || m365Read) && ctx.reminders && call.function.name === "reminder_create") {
-        // Inhalte aus dem Internet bzw. aus Mails dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
-        result = webRead ? WEB_TAINT_REMINDER_RESULT : M365_TAINT_REMINDER_RESULT;
-        log.push({ name: call.function.name, server: "erinnerungen", ok: false, ms: 0 });
-      } else if ((webRead || m365Read) && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
-        // Nach Web- bzw. Mailinhalten nur an die anfragende Person selbst; sonst könnte fremder Text Daten nach außen schicken lassen
-        result = webRead ? WEB_TAINT_EMAIL_RESULT : M365_TAINT_EMAIL_RESULT;
-        lastEmailError = result;
-        log.push({ name: call.function.name, server: "email", ok: false, ms: 0 });
+      } else if (taint.active && ctx.reminders && call.function.name === TAINT_HOLD_REMINDER) {
+        // Fremde Inhalte dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection): nur nach ausdrücklicher Freigabe mit
+        // vollständigem Text und Zeitpunkt, ohne Person im Chat gar nicht
+        const fn = call.function.name;
+        if (!input.confirm) {
+          result = taintReminderResult(taint);
+          log.push({ name: fn, server: "erinnerungen", ok: false, ms: 0, confirm: "blocked" });
+        } else {
+          const prepared = prepareReminderHold(call.function.arguments, ctx.reminders.timeZone, { taint, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
+          if (!prepared.ok) {
+            result = prepared.text;
+            log.push({ name: fn, server: "erinnerungen", ok: false, ms: 0 });
+          } else {
+            await hold(input.confirm, call.id, { serverSlug: "erinnerungen", toolName: fn, functionName: fn, args: prepared.args, summary: prepared.summary, explicit: true });
+            result = PENDING_RESULT;
+            log.push({ name: fn, server: "erinnerungen", ok: true, ms: 0, confirm: "pending" });
+          }
+        }
+      } else if (taint.active && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
+        // Nach fremden Inhalten gehen Mails an andere als die anfragende Person nur nach ausdrücklicher Freigabe mit allen
+        // Empfängern und dem vollständigen Text – sonst könnte z. B. eine Webseite Daten nach außen schicken lassen
+        const fn = call.function.name;
+        if (!input.confirm) {
+          result = taintEmailResult(taint);
+          log.push({ name: fn, server: "email", ok: false, ms: 0, confirm: "blocked" });
+        } else if (emailsSent >= MAX_EMAILS_PER_RUN) {
+          result = `Fehler: Pro Anfrage höchstens ${MAX_EMAILS_PER_RUN} E-Mails.`;
+          log.push({ name: fn, server: "email", ok: false, ms: 0 });
+        } else {
+          const mail = deps.settings.get().mail ?? mailSettingsSchema.parse({});
+          const prepared = prepareEmailHold(call.function.arguments, mail, { taint, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
+          if (!prepared.ok) {
+            result = prepared.text;
+            log.push({ name: fn, server: "email", ok: false, ms: 0 });
+          } else {
+            emailsSent++;
+            await hold(input.confirm, call.id, { serverSlug: "email", toolName: fn, functionName: fn, args: prepared.args, summary: prepared.summary, explicit: true });
+            result = PENDING_RESULT;
+            log.push({ name: fn, server: "email", ok: true, ms: 0, confirm: "pending" });
+          }
+        }
+        if (result !== PENDING_RESULT) lastEmailError = result;
       } else if (ctx.reminders && REMINDER_TOOL_NAMES.includes(call.function.name)) {
         const started = Date.now();
         result = await callReminderTool(deps.sql, ctx.reminders, call.function.name, call.function.arguments);
@@ -760,7 +920,7 @@ async function runLoop(
         if (ok) emailsDelivered++;
         else lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
-      } else if (web && m365Read && WEB_TOOL_NAMES.includes(call.function.name) && !webTargetApproved(call.function.name, call.function.arguments)) {
+      } else if (web && taint.has("m365") && WEB_TOOL_NAMES.includes(call.function.name) && !webTargetApproved(call.function.name, call.function.arguments)) {
         // Nach Mails/Kalender: Über Adresse oder Suchanfrage könnten private Daten nach außen gehen – nur nach Bestätigung,
         // bei der die Person die vollständige Adresse bzw. Anfrage sieht. Ausnahme: Adresse steht wörtlich in ihrer Nachricht.
         const fn = call.function.name;
@@ -775,21 +935,7 @@ async function runLoop(
           result = M365_TAINT_WEB_RESULT;
           log.push({ name: fn, server: WEB_SERVER, ok: false, ms: 0, confirm: "blocked" });
         } else {
-          const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-          const { id, expiresAt } = await store.create({
-            userId: input.confirm.userId,
-            conversationId: input.confirm.conversationId,
-            agentId: agent.id,
-            spaceIds: input.spaceIds,
-            serverId: null,
-            serverSlug: WEB_SERVER,
-            toolName: fn,
-            functionName: fn,
-            toolCallId: call.id,
-            arguments: prepared.args,
-            summary: prepared.summary,
-          });
-          held.push({ id, summary: prepared.summary, expiresAt });
+          await hold(input.confirm, call.id, { serverSlug: WEB_SERVER, toolName: fn, functionName: fn, args: prepared.args, summary: prepared.summary });
           result = PENDING_RESULT;
           log.push({ name: fn, server: WEB_SERVER, ok: true, ms: 0, confirm: "pending" });
         }
@@ -802,19 +948,17 @@ async function runLoop(
           log.push({ name: call.function.name, server: WEB_SERVER, ok: false, ms: 0 });
         } else {
           const r = await web.call(call.function.name, call.function.arguments, AbortSignal.timeout(left));
-          webRead = true;
+          taint.add("web");
           result = r.text;
           for (const source of r.sources) sources.addWeb(source);
           log.push(web.log.at(-1)!);
         }
       } else if (m365 && M365_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
-        if (fn === "m365_trennen" && (webRead || m365Read)) {
-          result = M365_TAINT_DISCONNECT_RESULT;
-          log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0 });
-        } else if (M365_CONFIRM_TOOLS.includes(fn) || (M365_TAINT_CONFIRM_TOOLS.includes(fn) && (webRead || m365Read))) {
+        if (M365_CONFIRM_TOOLS.includes(fn) || (M365_TAINT_CONFIRM_TOOLS.includes(fn) && taint.active)) {
           // Termine anlegen/ändern/absagen, Mails senden: nie direkt, immer erst nach der Bestätigung der Person.
-          // Entwürfe nach fremden Inhalten ebenso – sonst könnte eine Mail einen Entwurf mit Daten an Fremde vorbereiten lassen.
+          // Entwürfe und Trennen nach fremden Inhalten (auch aus dem Verlauf) ebenso – sonst könnte eine Mail einen Entwurf
+          // mit Daten an Fremde vorbereiten oder die Verbindung trennen lassen.
           if (!input.confirm) {
             result = UNCONFIRMABLE_RESULT;
             log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0, confirm: "blocked" });
@@ -824,21 +968,7 @@ async function runLoop(
               result = prepared.text;
               log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0 });
             } else {
-              const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-              const { id, expiresAt } = await store.create({
-                userId: input.confirm.userId,
-                conversationId: input.confirm.conversationId,
-                agentId: agent.id,
-                spaceIds: input.spaceIds,
-                serverId: null,
-                serverSlug: M365_SERVER,
-                toolName: fn,
-                functionName: fn,
-                toolCallId: call.id,
-                arguments: prepared.args,
-                summary: prepared.summary,
-              });
-              held.push({ id, summary: prepared.summary, expiresAt });
+              await hold(input.confirm, call.id, { serverSlug: M365_SERVER, toolName: fn, functionName: fn, args: prepared.args, summary: prepared.summary });
               result = PENDING_RESULT;
               log.push({ name: fn, server: M365_SERVER, ok: true, ms: 0, confirm: "pending" });
             }
@@ -847,18 +977,36 @@ async function runLoop(
           const r = await m365.call(fn, call.function.arguments);
           result = r.text;
           if (r.untrusted) {
-            m365Read = true;
+            taint.add("m365");
             // Eine vorher erteilte Freigabe des Computers gilt nach fremden Inhalten nicht weiter
             computerGranted = false;
           }
           log.push(m365.log.at(-1)!);
+        }
+      } else if (a2a && AGENT_REQUEST_TOOL_NAMES.includes(call.function.name)) {
+        // Zusammenarbeit mit anderen Agenten: Antworten immer, Anfragen nach fremden Inhalten nur mit Freigabe per Button
+        const fn = call.function.name;
+        const started = Date.now();
+        const r = await callAgentRequestTool(deps, a2a, fn, call.function.arguments);
+        const detail = r.detail ? { detail: r.detail } : {};
+        if (r.kind === "confirm" && input.confirm) {
+          await hold(input.confirm, call.id, { serverSlug: AGENT_SERVER, toolName: fn, functionName: fn, args: r.args, summary: r.summary, explicit: true });
+          result = PENDING_RESULT;
+          log.push({ name: fn, server: AGENT_SERVER, ok: true, ms: 0, confirm: "pending", ...detail } as AgentToolCallLog);
+        } else if (r.kind === "confirm") {
+          result = UNCONFIRMABLE_RESULT;
+          log.push({ name: fn, server: AGENT_SERVER, ok: false, ms: 0, confirm: "blocked", ...detail } as AgentToolCallLog);
+        } else {
+          for (const source of r.taints ?? []) taint.add(source);
+          result = r.text;
+          log.push({ name: fn, server: AGENT_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.blocked ? { confirm: "blocked" } : {}), ...detail } as AgentToolCallLog);
         }
       } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const { computer } = session;
         // Nach gelesenen Mails oder Terminen immer bestätigen – auch wenn der Computer sonst keine Bestätigung verlangt
-        const confirmComputer = computer.requireConfirmation || m365Read;
+        const confirmComputer = computer.requireConfirmation || taint.has("m365");
         const holdExec = fn === "computer_exec" && computer.allowShell && confirmComputer && typeof args?.command === "string";
         const holdUse = fn !== "computer_exec" && confirmComputer && !computerGranted && !!args;
         if (++computerCalls > COMPUTER_MAX_CALLS_PER_STEP) {
@@ -879,22 +1027,8 @@ async function runLoop(
             requesterFirstName,
             ...(input.confirm.group ? { group: true } : {}),
           });
-          const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-          const { id, expiresAt } = await store.create({
-            userId: input.confirm.userId,
-            conversationId: input.confirm.conversationId,
-            agentId: agent.id,
-            spaceIds: input.spaceIds,
-            serverId: null,
-            serverSlug: COMPUTER_SERVER,
-            toolName: holdExec ? "computer_exec" : COMPUTER_USE_GRANT,
-            functionName: fn,
-            toolCallId: call.id,
-            arguments: args,
-            summary,
-          });
+          await hold(input.confirm, call.id, { serverSlug: COMPUTER_SERVER, toolName: holdExec ? "computer_exec" : COMPUTER_USE_GRANT, functionName: fn, args, summary });
           if (holdUse) grantRequested = true;
-          held.push({ id, summary, expiresAt });
           result = PENDING_RESULT;
           log.push({ name: fn, server: COMPUTER_SERVER, ok: true, ms: 0, confirm: "pending" });
         } else {
@@ -907,31 +1041,17 @@ async function runLoop(
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const granted = args && grants.find((g) => grantCovers(g, fn, args));
-        // Nach Web- bzw. Mailinhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
-        const tainted = (webRead || m365Read) && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
+        // Nach fremden Inhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
+        const tainted = taint.active && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
         if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
           if (!input.confirm) {
-            result = tainted ? (webRead ? WEB_TAINT_TOOL_RESULT : M365_TAINT_TOOL_RESULT) : UNCONFIRMABLE_RESULT;
+            result = tainted ? taintToolResult(taint) : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
             const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
-            const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-            const { id, expiresAt } = await store.create({
-              userId: input.confirm.userId,
-              conversationId: input.confirm.conversationId,
-              agentId: agent.id,
-              spaceIds: input.spaceIds,
-              serverId: ref.serverId,
-              serverSlug: ref.serverSlug,
-              toolName: ref.toolName,
-              functionName: fn,
-              toolCallId: call.id,
-              arguments: args,
-              summary,
-            });
-            held.push({ id, summary, expiresAt });
+            await hold(input.confirm, call.id, { serverId: ref.serverId, serverSlug: ref.serverSlug, toolName: ref.toolName, functionName: fn, args, summary });
             result = PENDING_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: true, ms: 0, confirm: "pending" });
           }
@@ -960,7 +1080,8 @@ async function runLoop(
         toolCalls,
         tools: log,
         toolTrace,
-        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt)),
+        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt, h.explicit)),
+        untrusted: taint.read,
       };
     }
     if (session && wantScreenshot) {

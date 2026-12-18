@@ -55,7 +55,7 @@ type Turn = { content?: string | null; calls?: { name: string; args?: unknown }[
 const agent: Agent = {
   id: "a1", slug: "rechercheur", name: "Rechercheur", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: true, webFetchEnabled: true,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: true, webFetchEnabled: true, requestsOutbound: false, requestsInbound: "off",
 };
 
 const settingsFor = (over: Partial<WebSettings> = {}): WebSettings => ({

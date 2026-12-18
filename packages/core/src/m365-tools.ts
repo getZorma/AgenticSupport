@@ -79,8 +79,8 @@ const TIME_HINT = "Ortszeit der Person im Format JJJJ-MM-TTTHH:MM, z. B. 2026-12
 const RECIPIENTS = { type: "array", items: { type: "string" }, maxItems: MAX_RECIPIENTS };
 
 /**
- * Parameternamen ohne Unterstriche: Gehaltene Aufrufe liegen als jsonb in tool_confirmations, und die Datenbankschicht
- * schreibt beim Lesen snake_case-Schlüssel in camelCase um (db.ts, postgres.camel).
+ * Parameternamen einheitlich in camelCase, ohne Unterstriche. Gehaltene Aufrufe liegen als jsonb in tool_confirmations; die
+ * Datenbankschicht benennt Schlüssel in jsonb-Werten nicht um (db.ts), die Namen kommen also so zurück, wie sie gespeichert wurden.
  */
 const DEFINITIONS: Record<M365ToolName, { description: string; properties: Record<string, unknown>; required?: string[] }> = {
   m365_verbinden: {

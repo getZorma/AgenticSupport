@@ -19,6 +19,8 @@ export type FakeComputer = {
   actions: (ComputerAction | { type: "exec"; command: string })[];
   /** Anzahl der gelieferten Screenshots. */
   screenshots: number;
+  /** Zeitlimit (timeoutMs) jedes angenommenen /exec-Aufrufs, in derselben Reihenfolge wie die exec-Einträge in `actions`. */
+  execTimeouts: (number | undefined)[];
 };
 
 const MAX_BODY = 64 * 1024;
@@ -124,7 +126,7 @@ export function createFakeComputer(opts: { token?: string; width?: number; heigh
   const token = opts.token ?? "";
   const allowExec = opts.allowExec ?? false;
   const screen = { width, height };
-  const state: FakeComputer = { server: undefined as unknown as Server, actions: [], screenshots: 0 };
+  const state: FakeComputer = { server: undefined as unknown as Server, actions: [], screenshots: 0, execTimeouts: [] };
   let lastClick: { x: number; y: number } | undefined;
   const cache = new Map<string, Buffer>();
   // Aktionen und Screenshots laufen nacheinander wie in der echten Steuer-API
@@ -215,6 +217,7 @@ export function createFakeComputer(opts: { token?: string; width?: number; heigh
           if (!isObject(body) || typeof body.command !== "string" || body.command.length < 1 || body.command.length > 4000) throw new BadRequest("command: 1 bis 4000 Zeichen erwartet");
           if (body.timeoutMs !== undefined) intIn(body.timeoutMs, "timeoutMs", 1000, 120_000);
           state.actions.push({ type: "exec", command: body.command });
+          state.execTimeouts.push(typeof body.timeoutMs === "number" ? body.timeoutMs : undefined);
           return send(res, 200, { exitCode: 0, stdout: `fake: ${body.command}`, stderr: "", timedOut: false, truncated: false });
         }
         case "GET /vnc":

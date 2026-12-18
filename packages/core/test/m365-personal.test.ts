@@ -1050,7 +1050,7 @@ test("m365_kalender: Hinweis auf weitere Termine (@odata.nextLink) und ganztägi
   assert.equal(t.graphCalls().length, 1, "nextLink wird nicht automatisch verfolgt");
 });
 
-test("Tool-Parameter ohne Unterstriche (jsonb-Argumente überstehen postgres.camel)", () => {
+test("Tool-Parameter einheitlich ohne Unterstriche (camelCase)", () => {
   for (const tool of m365ToolsFor({ ok: true, connection: null, allowed: allowedAreas(personal({ mailDraft: true })), areas: allowedAreas(personal({ mailDraft: true })), identityHold: null })) {
     const fn = (tool as unknown as { function: { name: string; parameters: { properties: Record<string, unknown> } } }).function;
     for (const p of Object.keys(fn.parameters.properties)) assert.doesNotMatch(p, /_/, `${fn.name}.${p}`);

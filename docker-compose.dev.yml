@@ -13,10 +13,19 @@
 # sonst blockiert der SSRF-Schutz die Fake-Seiten im Docker-Netz (/seiten/artikel, /seiten/injektion …). NUR FÜR DIE ENTWICKLUNG –
 # in einer echten Installation bleibt „Interne Netze erlauben“ aus.
 # Microsoft 365 ohne Tenant: Fake-M365 (http://fake-m365:11900) spielt Entra ID und Graph mit Testkonten (anna.becker@, ben.schmidt@,
-# clara.neumann@firma.example). Im Code müssen zwei Basisadressen umgebogen werden: Login https://login.microsoftonline.com →
-# http://fake-m365:11900 und Graph https://graph.microsoft.com/v1.0 → http://fake-m365:11900/v1.0 (Details im Kopf von tools/fake-m365.ts).
-# Tenant-ID 7e2f4c1a-5b3d-4e8f-9a6c-1d2e3f4a5b6c, Client-Secret dev-secret; die Client-ID darf beliebig sein. Die Anmeldeseite für den Browser
-# erreichbar machen: Port 11900 ist auf localhost veröffentlicht – dann dort http://localhost:11900 als Login-Adresse nutzen.
+# clara.neumann@firma.example). Server und Worker sind hier bereits umgestellt (ZORMA_M365_LOGIN_URL / ZORMA_M365_GRAPH_URL, siehe
+# x-m365-dev unten); die Ausstellerangabe der ID-Tokens (FAKE_M365_ISSUER_BASE) passt dazu. Einmalig einrichten:
+#   1. Die Anmeldeseite öffnet der Browser unter derselben Adresse wie der Server (http://fake-m365:11900): auf dem Rechner mit dem
+#      Browser in /etc/hosts „127.0.0.1 fake-m365“ eintragen (Port 11900 ist auf localhost veröffentlicht).
+#   2. Dashboard › Microsoft 365: Verzeichnis-ID 7e2f4c1a-5b3d-4e8f-9a6c-1d2e3f4a5b6c, Anwendungs-ID 11111111-2222-4333-8444-555555555555,
+#      Client-Secret dev-secret, Adresse des Dashboards http://localhost:8080 (bei anderem ZORMA_HTTP_BIND anpassen und
+#      FAKE_M365_REDIRECT_URIS ergänzen). Die Redirect-URIs …/api/v1/auth/m365/callback und …/api/v1/integrations/m365/callback sind erlaubt.
+#   3. Unter „Persönliche Integrationen“ einschalten, Bereiche wählen; Nutzer mit der E-Mail-Adresse eines Testkontos anlegen
+#      (z. B. anna.becker@firma.example), persönlichen Agenten zuweisen, im Direktchat „Verbinde mein Microsoft-Konto“ schreiben.
+#      Auf der Anmeldeseite des Fakes das Konto wählen (oder an die Authorize-URL &fake_account=anna.becker@firma.example hängen).
+#   Fehler lassen sich per HTTP auslösen, z. B. ungültiges Refresh-Token:
+#     curl -X POST localhost:11900/_fake/revoke -d '{"upn":"anna.becker@firma.example"}'   (weitere Schalter: Kopf von tools/fake-m365.ts)
+#   Echtes Microsoft trotz Dev-Stack: ZORMA_M365_LOGIN_URL= und ZORMA_M365_GRAPH_URL= (beide leer) in der .env setzen.
 # Echte Computer: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten
 # (COMPOSE_PROFILES=computers) und COMPUTER_DEV_URL= (leer) setzen – dann fragt der Server den Manager statt des Fakes.
 x-build: &build
@@ -25,13 +34,21 @@ x-build: &build
 x-computer-dev: &computer-dev
   COMPUTER_DEV_URL: "${COMPUTER_DEV_URL-http://fake-computer:11700}"
 
+# Entra ID und Graph zeigen auf den Fake (leer = echtes Microsoft). Der Browser erreicht den Fake unter dem Namen „fake-m365“
+# (Eintrag in /etc/hosts), damit die Adresse für Browser und Server dieselbe ist – auch der Aussteller (iss) im ID-Token.
+x-m365-dev: &m365-dev
+  ZORMA_M365_LOGIN_URL: "${ZORMA_M365_LOGIN_URL-http://fake-m365:11900}"
+  ZORMA_M365_GRAPH_URL: "${ZORMA_M365_GRAPH_URL-http://fake-m365:11900/v1.0}"
+
 services:
   server:
     <<: *build
-    environment: *computer-dev
+    environment:
+      <<: [*computer-dev, *m365-dev]
   worker:
     <<: *build
-    environment: *computer-dev
+    environment:
+      <<: [*computer-dev, *m365-dev]
   computers:
     build: deploy/computers
   gateway: *build
@@ -79,4 +96,8 @@ services:
     environment:
       PORT: "11900"
       FAKE_M365_TENANT_ID: "7e2f4c1a-5b3d-4e8f-9a6c-1d2e3f4a5b6c"
+      FAKE_M365_CLIENT_ID: "11111111-2222-4333-8444-555555555555"
       FAKE_M365_CLIENT_SECRET: "dev-secret"
+      # Muss mit ZORMA_M365_LOGIN_URL übereinstimmen: Der Server erwartet im ID-Token den Aussteller <Login-Adresse>/<Tenant>/v2.0
+      FAKE_M365_ISSUER_BASE: "http://fake-m365:11900"
+      FAKE_M365_REDIRECT_URIS: "http://localhost:8080/api/v1/auth/m365/callback,http://localhost:8080/api/v1/integrations/m365/callback"

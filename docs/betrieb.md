@@ -174,7 +174,18 @@ Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach e
 
 **Trennen:** Die Person schreibt „trenn mein Microsoft-Konto“, oder ein Admin klickt im Abschnitt *Persönliche Integrationen* bei der Person auf *Trennen*. Das gespeicherte Token wird gelöscht. Die Zustimmung bei Microsoft kann die Person zusätzlich unter https://myapplications.microsoft.com widerrufen. Ein **Wechsel von Tenant oder App** im Abschnitt Microsoft 365 löscht alle persönlichen Verbindungen.
 
-**Für Entwicklung und Tests:** Die Adressen von Entra ID und Microsoft Graph lassen sich mit den Umgebungsvariablen `ZORMA_M365_LOGIN_URL` (Standard `https://login.microsoftonline.com`) und `ZORMA_M365_GRAPH_URL` (Standard `https://graph.microsoft.com/v1.0`) auf einen Fake-Dienst umstellen.
+**Für Entwicklung und Tests:** Die Adressen von Entra ID und Microsoft Graph lassen sich mit den Umgebungsvariablen `ZORMA_M365_LOGIN_URL` (Standard `https://login.microsoftonline.com`) und `ZORMA_M365_GRAPH_URL` (Standard `https://graph.microsoft.com/v1.0`) auf einen Fake-Dienst umstellen. Der Server erwartet im ID-Token den Aussteller `<ZORMA_M365_LOGIN_URL>/<Tenant-ID>/v2.0`; der Fake muss ihn entsprechend ausstellen (`FAKE_M365_ISSUER_BASE`).
+
+**Lokal ohne Microsoft-Tenant testen (`tools/fake-m365.ts`):** Der Fake spielt Entra ID und Graph mit den Testkonten `anna.becker@`, `ben.schmidt@` und `clara.neumann@firma.example` (Termine, Mails und eine Prompt-Injection-Mail inklusive). Im Dev-Stack ist er schon verdrahtet:
+
+1. `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build` – Server und Worker bekommen `ZORMA_M365_LOGIN_URL=http://fake-m365:11900` und `ZORMA_M365_GRAPH_URL=http://fake-m365:11900/v1.0`, der Fake stellt ID-Tokens mit dem Aussteller `http://fake-m365:11900/<Tenant>/v2.0` aus.
+2. Auf dem Rechner mit dem Browser in `/etc/hosts` den Eintrag `127.0.0.1 fake-m365` ergänzen. Der Browser öffnet die Anmeldeseite unter derselben Adresse wie der Server (Port 11900 ist auf localhost veröffentlicht).
+3. Im Dashboard unter *Microsoft 365* eintragen: Verzeichnis-ID `7e2f4c1a-5b3d-4e8f-9a6c-1d2e3f4a5b6c`, Anwendungs-ID `11111111-2222-4333-8444-555555555555`, Client-Secret `dev-secret`, Adresse des Dashboards `http://localhost:8080`. (Bei anderem `ZORMA_HTTP_BIND` die Adresse ändern und `FAKE_M365_REDIRECT_URIS` am Dienst `fake-m365` ergänzen.)
+4. Unter *Persönliche Integrationen* einschalten und Bereiche wählen. Einen Nutzer mit der E-Mail-Adresse eines Testkontos anlegen (z. B. `anna.becker@firma.example`), ihm einen persönlichen Agenten geben und im Direktchat „Verbinde mein Microsoft-Konto“ schreiben. Auf der Anmeldeseite des Fakes das Konto wählen; mit `&fake_account=anna.becker@firma.example` an der Authorize-Adresse geht es ohne Klick.
+5. Fehlerfälle per HTTP auslösen, z. B. `curl -X POST localhost:11900/_fake/revoke -d '{"upn":"anna.becker@firma.example"}'` (Refresh-Token widerrufen → Verbindung „ungültig“) oder `…/_fake/invalidate` (Zugriffstoken ungültig → Refresh mit Rotation). Alle Schalter stehen im Kopf von `tools/fake-m365.ts`.
+6. Echtes Microsoft trotz Dev-Stack: `ZORMA_M365_LOGIN_URL=` und `ZORMA_M365_GRAPH_URL=` (beide leer) in die `.env`.
+
+Der automatische Test dazu ist `apps/server/test/m365-fake.db.test.ts` (Verbinden, Tools, Rotation, `invalid_grant`, Fremdkonto, Replay, Prompt-Injection). Er startet den Fake im Prozess und braucht wie die anderen `*.db.test.ts` eine Wegwerf-Datenbank in `ZORMA_TEST_DATABASE_URL`.
 
 ### Tools über MCP-Server
 

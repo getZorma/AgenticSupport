@@ -42,6 +42,8 @@
  *   PORT = 11900, FAKE_M365_TENANT_ID, FAKE_M365_CLIENT_ID, FAKE_M365_CLIENT_SECRET (leer = nicht prüfen),
  *   FAKE_M365_REDIRECT_URIS (kommagetrennt, leer = jede), FAKE_M365_ISSUER_BASE
  * Als Modul importierbar (createFakeM365), ohne dass ein Port geöffnet wird.
+ * Im Dev-Stack ist der Fake mit dem Server verdrahtet (docker-compose.dev.yml); Anleitung: docs/betrieb.md, „Lokal ohne Microsoft-Tenant testen“.
+ * Ende-zu-Ende-Test gegen den echten Server: apps/server/test/m365-fake.db.test.ts.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";

@@ -256,12 +256,14 @@ export function m365Prompt(access: PersonalM365Access | undefined, opts: { confi
   if (access.areas.calendarWrite || access.areas.mailSend) {
     lines.push(
       opts.confirm
-        ? "- Termine anlegen, ändern, absagen und Mails senden (nach gelesenen Mails, Terminen oder Webseiten auch Entwürfe): Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
+        ? "- Termine anlegen, ändern, absagen und Mails senden (stehen fremde Inhalte im Gespräch – Mails, Termine, Webseiten, Nachrichten anderer Agenten – auch Entwürfe und das Trennen): Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
         : "- Termine anlegen, ändern, absagen und Mails senden brauchen die Bestätigung der Person per Button. In diesem Lauf ist das nicht möglich – sag ehrlich, dass nichts ausgeführt wurde.",
     );
   }
   if (opts.confirm && (access.areas.mailRead || access.areas.calendarRead)) {
-    lines.push("- Nachdem du Mails oder Termine gelesen hast, brauchen Webabrufe, Websuchen und der Computer die Bestätigung der Person per Button (die Adresse bzw. Suchanfrage wird ihr vollständig gezeigt). Das System holt sie selbst ein – ruf das Tool einfach auf.");
+    lines.push(
+      "- Stehen Inhalte aus Mails oder Terminen in dieser Anfrage oder in den letzten Nachrichten des Gesprächs, brauchen Webabrufe, Websuchen und der Computer die Bestätigung der Person per Button (die Adresse bzw. Suchanfrage wird ihr vollständig gezeigt). E-Mails an andere als die Person selbst und neue Erinnerungen legt das System ihr mit vollständigem Text erst zur ausdrücklichen Freigabe per Button vor – ruf das Tool trotzdem direkt auf, wenn sie es möchte, und schreib nicht, es sei erledigt. Versprich nicht, dass ein „ja“ in der nächsten Nachricht genügt.",
+    );
   }
   if (missing.length > 0) {
     lines.push(`- Für ${missing.map((a) => AREA_LABELS[a]).join(", ")} fehlt der Verbindung die Berechtigung. Dafür müsste die Person neu verbinden (m365_verbinden).`);

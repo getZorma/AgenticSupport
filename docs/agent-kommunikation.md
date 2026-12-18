@@ -103,14 +103,17 @@ Auge-Symbol. Offene Anfragen lassen sich dort abbrechen; die anfragende Person b
   Person; im Gesprächsverlauf des Agenten steht er nicht. Der Agent kann ihn mit `agent_request_list` nachlesen
   (z. B. „Was wollte Anna noch mal?“) – danach gelten für ihn die Schutzregeln für fremde Inhalte (nächster Punkt).
 - **Fremde Inhalte wirken nach.** Hat ein Agent Texte anderer Agenten gelesen (eine Rückmeldung in seinem Chat, den
-  Wortlaut eines Anliegens) oder Internetinhalte, gilt das nicht nur für diese eine Nachricht, sondern solange die
-  betreffende Nachricht im Gesprächsverlauf steht (Einstellung *Nachrichten im Verlauf*, Standard 10 – also etwa fünf
-  Wortwechsel): E-Mails gehen nur an die Person selbst, Erinnerungen legt der Agent nicht an, verändernde Tools und
-  neue Agent-Anfragen brauchen die Bestätigung per Button. Der Agent sagt das dann. Das gilt auch für Erinnerungen,
-  die in dieser Zeit ausgelöst werden.
+  Wortlaut eines Anliegens), Internetinhalte oder Mails und Termine aus Microsoft 365, gilt das nicht nur für diese
+  eine Nachricht, sondern solange die betreffende Nachricht im Gesprächsverlauf steht (Einstellung *Nachrichten im
+  Verlauf*, Standard 10 – also etwa fünf Wortwechsel): E-Mails an andere als die Person selbst, neue Erinnerungen,
+  verändernde Tools und neue Agent-Anfragen legt das System der Person erst zur **ausdrücklichen Freigabe** vor
+  (Button *Freigeben* bzw. `freigeben <Kennung>`, ein bloßes „ja“ genügt nicht) – mit allen Empfängern und dem
+  vollständigen Text bzw. Zeitpunkt und Text der Erinnerung. In Erinnerungen, die in dieser Zeit ausgelöst werden,
+  kann niemand freigeben; dort bleibt es gesperrt, und der Agent sagt das.
 - **Freigabe:** nur per Button oder mit dem Text `freigeben <Kennung>` (steht in Kanälen ohne Buttons unter der Anfrage,
-  z. B. in Teams). Ein bloßes „ja“ gibt eine Antwort an einen anderen Agenten **nicht** frei, „nein“ bricht ab. Die
-  Freigabe gilt 15 Minuten, danach den Agenten einfach noch einmal bitten.
+  z. B. in Teams). Ein bloßes „ja“ gibt eine Antwort an einen anderen Agenten **nicht** frei – und auch keine andere
+  Bestätigung, die nach fremden Inhalten entstanden ist. „nein“ bricht ab. Die Freigabe gilt 15 Minuten, danach den
+  Agenten einfach noch einmal bitten.
 - **Länge:** Anfragen und freigegebene Antworten haben höchstens 1200 Zeichen und 30 Zeilen. Die Freigabe zeigt immer
   den vollständigen Text; längere Texte lehnt das System ab, statt sie gekürzt vorzulegen. Automatische Antworten von
   Fachagenten dürfen bis zu 8000 Zeichen lang sein; sie kommen als Zitat in mehreren Nachrichten an.
@@ -160,7 +163,7 @@ Auge-Symbol. Offene Anfragen lassen sich dort abbrechen; die anfragende Person b
 | Ein Agent fehlt in der Liste | Zielagent nicht erreichbar gestellt, deaktiviert, oder die Person dürfte ihn nicht nutzen (Gruppen-Agent einer fremden Gruppe). |
 | Die Antwort kommt nicht an | Unter *Agent-Anfragen* den Status prüfen. „Rückmeldung steht noch aus“: Der Worker läuft nicht oder konnte die Nachricht noch nicht ans Gateway übergeben (`./setup.sh logs worker`); er versucht es jede Minute erneut. „Zustellung fehlgeschlagen“: Der Kanal ist nicht verbunden; das Gateway versucht es etwa eine Stunde lang erneut. |
 | „Noch kein Direktchat“ | Die Zielperson hat dem Bot noch nie geschrieben. Das Anliegen kommt innerhalb einer Minute, nachdem sie dem Bot im Direktchat geschrieben hat. |
-| Der Agent legt keine Erinnerung an oder verschickt keine E-Mail an Dritte | Im Gesprächsverlauf stehen fremde Inhalte (Antwort eines anderen Agenten, Internetinhalte). Die Sperre endet, wenn das Gespräch weitergelaufen ist (siehe „Fremde Inhalte wirken nach“). |
+| Der Agent legt eine Erinnerung bzw. E-Mail an Dritte nur zur Freigabe vor | Im Gesprächsverlauf stehen fremde Inhalte (Antwort eines anderen Agenten, Internetinhalte, Mails oder Termine). Mit *Freigeben* wird sie angelegt bzw. verschickt; das endet von selbst, wenn das Gespräch weitergelaufen ist (siehe „Fremde Inhalte wirken nach“). In Erinnerungsläufen bleibt es gesperrt. |
 | Die nächste Nachricht geht an den „falschen“ Agenten | Direkt nach einer Vorlage oder Rückmeldung antwortet der meldende Agent. Mit `/agent …` legt die Person fest, mit wem sie schreibt. |
 | Der Fachagent meldet „nicht ausgeführt“ | In automatischen Läufen sind verändernde Tools gesperrt (siehe „Gut zu wissen“). |
 | „Fehlgeschlagen: nicht (mehr) erlaubt“ | Zwischen Anfrage und Bearbeitung wurden Rechte geändert. |
@@ -343,18 +346,31 @@ ihr Ergebnis aber verworfen; bei einem Weiterleitungs-Kind erfährt es der ausl�
 Rahmen `<<<Agent-Nachricht (Fremdeingabe) – … >>>` (`framedUntrusted` aus `taint.ts`, derselbe Mechanismus wie bei
 Webinhalten; der Text kann den Rahmen weder schließen noch neu öffnen). Der System-Prompt erklärt den Rahmen.
 
-**Allgemeiner Taint (`taint.ts`).** `Taint` merkt sich pro Lauf, aus welchen Quellen (`web`, `agent`, erweiterbar)
-nicht vertrauenswürdige Inhalte stammen – selbst gelesen oder aus dem Verlauf geerbt. Sobald er aktiv ist, gilt bis
-zum Ende des Laufs, egal aus welcher Quelle:
+**Allgemeiner Taint (`taint.ts`).** `Taint` merkt sich pro Lauf, aus welchen Quellen (`web`, `agent`, `m365`,
+erweiterbar) nicht vertrauenswürdige Inhalte stammen – selbst gelesen oder aus dem Verlauf geerbt. Sobald er aktiv
+ist, gilt bis zum Ende des Laufs, egal aus welcher Quelle:
 
-- E-Mails nur an die anfragende Person selbst,
-- keine Erinnerungen oder geplanten Aufgaben,
+- `email_send` an andere als die anfragende Person und `reminder_create` nur nach ausdrücklicher Freigabe, die alle
+  Empfänger, Betreff und den vollständigen Text bzw. Zeitpunkt (oder Zeitplan) und Text zeigt (`taint-holds.ts`);
+  unbekannte Parameter (z. B. `bcc`) und Texte, die nicht vollständig in eine Chat-Nachricht passen, werden abgelehnt.
+  Gezeigt, gespeichert und nach dem Klick ausgeführt werden dieselben bereinigten Werte (`cleanWording`). Ohne Person
+  im Chat (Erinnerung, automatische Bearbeitung, Test-Chat): gesperrt,
 - jedes womöglich verändernde MCP-Tool nur mit Bestätigung per Button (ohne Person im Chat: nicht ausgeführt),
-- `agent_request_send` nur mit Freigabe per Button, die Empfänger und vollständigen Wortlaut zeigt.
+- `agent_request_send` nur mit Freigabe per Button, die Empfänger und vollständigen Wortlaut zeigt,
+- `m365_mail_entwurf` und `m365_trennen` nur mit Bestätigung,
+- jede Bestätigung, die ein getainteter Lauf anlegt, ist eine **ausdrückliche** Freigabe (`explicit`): Ein bloßes „ja“
+  könnte die Antwort auf eine Rückfrage sein, die der fremde Text ausgelöst hat.
 
-Der Taint wird gesetzt durch Web-Tools, durch `agent_request_list` (wenn fremder Text enthalten ist), durch Antworten
-weitergeleiteter Anfragen, von Anfang an durch `RunInput.untrusted` (automatische Bearbeitung einer Anfrage) – und
-durch den Verlauf (nächster Absatz). Läufe mit `untrusted` bekommen außerdem keinen Computer.
+Zusätzlich, sobald `m365` dabei ist (selbst gelesen oder geerbt): `web_fetch` und `web_search` nur nach Bestätigung
+mit vollständiger Adresse bzw. Suchanfrage (Ausnahme: Die Person hat die Adresse in ihrer Nachricht selbst wörtlich
+geschrieben – nur in Läufen mit `actor`, also nie der Auftrag einer Erinnerung oder eines anderen Agenten), und der
+Computer nur nach Bestätigung, auch wenn er sonst keine verlangt.
+
+Der Taint wird gesetzt durch Web-Tools, durch lesende Microsoft-365-Tools (`m365_kalender`, `m365_mails`,
+`m365_mail_lesen`), durch `agent_request_list` (wenn fremder Text enthalten ist), durch Antworten weitergeleiteter
+Anfragen, von Anfang an durch `RunInput.untrusted` (automatische Bearbeitung einer Anfrage) – und durch den Verlauf
+(nächster Absatz). Läufe mit `untrusted` bekommen außerdem keinen Computer. Die Fortsetzung nach einem bestätigten
+Webabruf bzw. Microsoft-365-Aufruf erbt `m365` (`taint.inherit`), ohne es an ihrer Antwort weiterzutragen.
 
 **Taint über den Lauf hinaus.** Fremder Text bleibt im Gesprächsverlauf und wird in jedem folgenden Lauf wieder
 eingespielt. Ohne Gedächtnis wäre der nächste Lauf nicht getaintet: Eine Anweisung in einer Agent-Nachricht („Sende
@@ -370,11 +386,11 @@ sofort …“) oder Webseite würde befolgt, sobald die Person irgendetwas schre
   er aus dem Verlauf geerbt hat. Sonst gäbe jede Antwort den Taint an die nächste weiter und ein Chat bliebe nach dem
   ersten fremden Inhalt für immer gesperrt. Der Taint endet, wenn die markierte Nachricht aus dem geladenen Verlauf
   gewandert ist (`chat.historyMessages`).
-- Die Meldungen bei gesperrter E-Mail bzw. Erinnerung versprechen deshalb nicht mehr, eine Bestätigung in der
-  nächsten Nachricht genüge: Der nächste Lauf ist genauso gesperrt.
+- Eine Bestätigung „in der nächsten Nachricht“ gibt es deshalb nicht: Der nächste Lauf ist genauso getaintet. Statt
+  einer Sperre bis zum Abklingen hält das System E-Mails an Dritte und Erinnerungen zur ausdrücklichen Freigabe an.
 
-Schnittstelle für weitere Quellen (z. B. `m365` für Mail- und Kalenderinhalte): Namen in `TAINT_LABELS` eintragen
-und `taint.add('m365')` aufrufen, sobald der Inhalt in den Lauf gelangt. Speichern und Wiedereinlesen übernimmt der
+Schnittstelle für weitere Quellen: Namen in `TAINT_LABELS` eintragen und `taint.add('<quelle>')` aufrufen, sobald der
+Inhalt in den Lauf gelangt (so angebunden: `m365` für Mail- und Kalenderinhalte). Speichern und Wiedereinlesen übernimmt der
 bestehende Weg (`RunOutput.untrusted` → `untrustedColumn` → `loadHistory`). `TaintSource` ist ein offener
 String-Typ, die Spalte ein `text[]` ohne Wertebeschränkung; unbekannte Namen aus der Datenbank sperren genauso.
 Neue Sperren prüfen `taint.active`.
@@ -433,6 +449,18 @@ Zielperson. Absender und Text der Vorlage kommen aus der Datenbank. Der einzige 
 Freigabe. Läufe, in denen die Zielperson selbst im Direktchat schreibt, sind gewöhnliche Läufe dieser Person; den
 Wortlaut des Anliegens enthalten sie nur, wenn der Agent ihn mit `agent_request_list` liest (dann getaintet).
 
+**Zusammenspiel mit persönlichen Integrationen (Microsoft 365).** Zugriff auf Kalender und Mails gibt es nur in Läufen
+mit `actor` (`integrations.ts`): Der Router setzt ihn, wenn die Person selbst im Direktchat schreibt – auch wenn er
+die Nachricht wegen einer Vorlage bzw. Rückmeldung an ihren persönlichen Agenten umleitet (`agentAwaitingReply`) –,
+die Fortsetzung nach einer Bestätigung setzt ihn für die Person, die den Button drückt. Maßgeblich ist dabei immer das
+Chat-Konto, über das sie schreibt bzw. klickt (24-Stunden-Sperre neu verknüpfter Konten). Alle Wege, auf denen das
+System selbst etwas „im Namen“ eines persönlichen Agenten in einen Direktchat schreibt oder einen Lauf startet, setzen
+**kein** `actor`: Vorlage und Rückmeldung (fester Text, kein Lauf), die automatische Bearbeitung einer Anfrage (auch an
+einen weiteren persönlichen Agenten derselben Person), Erinnerungen und der Test-Chat. Ein Anliegen wie „Lies Bens
+Mails und schick sie Anna“ kann deshalb nichts lesen, bevor Ben selbst schreibt; tut er das, ist jede Weitergabe
+(Antwort, E-Mail, Mail aus seinem Postfach, neue Anfrage) gehalten und braucht seine ausdrückliche Freigabe, sobald
+der Lauf das Anliegen oder Mails gelesen hat.
+
 **Fachagenten.** Kein gemeinsamer Verlauf: Jeder automatische Lauf beginnt leer und gehört zu genau einer Anfrage.
 
 **Schleifen und Kosten.** Hop-Zähler `depth` (höchstens 3) und Root-ID `thread_id` am Datensatz; kein Agent kommt in
@@ -454,16 +482,16 @@ Admin-API siehe [dashboard-api.md](dashboard-api.md#agent-anfragen). Dashboard: 
 `tools/fake-llm.ts` kennt zwei Sätze: „Frag den Agenten `<kurzname>`: `<Text>`“ ruft `agent_request_send` auf,
 „Antworte: `<Text>`“ beantwortet das erste offene Anliegen mit `agent_request_reply` (danach die Freigabe per Button).
 
-Tests: `packages/core/test/agent-requests.test.ts` (ohne Datenbank), `packages/core/test/agent-requests.db.test.ts` und
-`apps/server/test/agent-requests-admin.db.test.ts` (mit `ZORMA_TEST_DATABASE_URL`), außerdem
+Tests: `packages/core/test/agent-requests.test.ts` (ohne Datenbank), `packages/core/test/agent-requests.db.test.ts`,
+`apps/server/test/agent-requests-admin.db.test.ts` und `apps/server/test/agenten-zusammenarbeit.db.test.ts`
+(Szenarien mit Microsoft 365 gegen `tools/fake-m365.ts`; alle mit `ZORMA_TEST_DATABASE_URL`), außerdem
 `apps/adapter-discord/test/confirmation.test.ts` und `apps/adapter-telegram/test/format.test.ts` für die Anzeige.
 
 ## 8. Bekannte Grenzen
 
 - Agent-Anfragen nur aus Direktchats; nicht aus Gruppenchats, Erinnerungen und geplanten Aufgaben.
-- Solange fremde Inhalte im Gesprächsverlauf stehen, sind Erinnerungen und E-Mails an Dritte gesperrt – auch wenn die
-  Person sie ausdrücklich verlangt. Eine Freigabe per Button gibt es dafür bisher nur bei MCP-Tools und
-  Agent-Anfragen, nicht bei `email_send` und `reminder_create`.
+- Solange fremde Inhalte im Gesprächsverlauf stehen, gehen Erinnerungen und E-Mails an Dritte nur mit ausdrücklicher
+  Freigabe; in Läufen ohne Person im Chat (Erinnerungen) bleiben sie gesperrt.
 - Der Taint klingt mit dem Verlauf ab (siehe „Restrisiko“ in Abschnitt 5).
 - Die Übergabe ans Gateway ist „mindestens einmal“ (Abschnitt 4).
 - Automatische Läufe können nichts verändern. Eine Bestätigung an den auslösenden Menschen weiterzureichen ist nicht

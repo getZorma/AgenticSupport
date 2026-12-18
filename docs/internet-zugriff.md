@@ -190,12 +190,13 @@ besser Computer-Use ([computer-use.md](computer-use.md)).
   sein sollen. *Erlaubte Ports* auf die üblichen Web-Ports zu beschränken (Standard) hält Verwaltungsoberflächen,
   Datenbanken und Mail-Server anderer Hosts fern.
 - **Webinhalte sind nicht vertrauenswürdig.** Zorma rahmt sie ein und weist das Modell an, Aufforderungen auf Webseiten
-  nicht zu folgen. Das ist kein vollständiger Schutz. Zusätzlich gilt: Hat ein Agent Internetinhalte gelesen,
-  verschickt er E-Mails nur an die anfragende Person selbst und legt keine Erinnerungen an. Das gilt nicht nur für
-  diese eine Anfrage, sondern solange seine Antwort darauf im Gesprächsverlauf steht (Einstellung *Nachrichten im
-  Verlauf*, Standard 10 – etwa fünf Wortwechsel): Die Webinhalte wirken über die Antwort nach, und eine Bestätigung
-  in der nächsten Nachricht kann das System nicht von einer untergeschobenen Aufforderung unterscheiden. Der Agent
-  bietet an, die E-Mail an die Person selbst zu schicken. MCP-Tools, die etwas verändern können, brauchen nach Webinhalten
+  nicht zu folgen. Das ist kein vollständiger Schutz. Zusätzlich gilt: Hat ein Agent Internetinhalte gelesen, legt
+  das System E-Mails an andere als die anfragende Person und neue Erinnerungen erst zur ausdrücklichen Freigabe per
+  Button vor – mit allen Empfängern und dem vollständigen Text bzw. Zeitpunkt und Text. Das gilt nicht nur für diese
+  eine Anfrage, sondern solange seine Antwort darauf im Gesprächsverlauf steht (Einstellung *Nachrichten im Verlauf*,
+  Standard 10 – etwa fünf Wortwechsel): Die Webinhalte wirken über die Antwort nach, und ein „ja“ in der nächsten
+  Nachricht kann das System nicht von einer untergeschobenen Aufforderung unterscheiden – deshalb nur per Button
+  bzw. `freigeben <Kennung>`. Ohne Bestätigungsmöglichkeit (Erinnerungen) bleibt es gesperrt. MCP-Tools, die etwas verändern können, brauchen nach Webinhalten
   **immer** die Bestätigung per Button – auch wenn der MCP-Server sonst keine verlangt. Als „nur lesend“ gelten dabei
   nur Tools, die der Server ausdrücklich so meldet (`readOnlyHint`). Ohne Bestätigungsmöglichkeit (geplante Aufgaben,
   E-Mail) werden sie nicht ausgeführt. Lesende Tools laufen weiter; auch über deren Parameter könnte ein Agent Daten an

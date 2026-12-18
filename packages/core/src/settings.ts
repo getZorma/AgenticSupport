@@ -4,6 +4,7 @@ import { keepSecret, maskSecret, SecretBox } from "./secrets.ts";
 import { isValidTimeZone } from "./reminders.ts";
 import { hostIpSchema, ignoreTlsErrorsSchema } from "./net.ts";
 import { m365SettingsSchema, type M365Settings } from "./m365.ts";
+import { webSettingsSchema, type WebSettings } from "./web-settings.ts";
 
 /**
  * Laufzeit-Einstellungen – gepflegt im Dashboard, gespeichert in der Tabelle `settings`.
@@ -123,6 +124,7 @@ export type Settings = {
   assist: AssistSettings;
   m365: M365Settings;
   speech: SpeechSettings;
+  web: WebSettings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
   index: IndexState | null;
 };
@@ -136,6 +138,7 @@ const SECTIONS = {
   assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
   m365: { key: "m365", schema: m365SettingsSchema, secrets: ["clientSecret"] },
   speech: { key: "speech", schema: speechSettingsSchema, secrets: ["apiKey"] },
+  web: { key: "web", schema: webSettingsSchema, secrets: ["apiKey"] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
   teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: [] },
@@ -244,6 +247,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     assist: load("assist"),
     m365: load("m365"),
     speech: load("speech"),
+    web: load("web"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },
     index: index?.dimensions ? index : null,
   };

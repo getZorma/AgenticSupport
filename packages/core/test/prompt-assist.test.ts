@@ -37,6 +37,17 @@ test("Nachrichten enthalten Profil, Fähigkeiten und Wunsch", () => {
   }
 });
 
+test("Fähigkeiten nennen den Internet-Zugriff nur, wenn er eingeschaltet ist", () => {
+  const user = (agent: Record<string, unknown>) => String(buildPromptAssistMessages(promptAssistInputSchema.parse({ mode: "create", agent }), { spaces: [], tools: [] })[1]!.content);
+  const both = user({ name: "Mia", webSearchEnabled: true, webFetchEnabled: true });
+  assert.ok(both.includes("Kann im Internet suchen") && both.includes("Kann Webseiten abrufen"));
+  const onlySearch = user({ name: "Mia", webSearchEnabled: true });
+  assert.ok(onlySearch.includes("Kann im Internet suchen") && !onlySearch.includes("Kann Webseiten abrufen"));
+  // Standard: aus
+  assert.doesNotMatch(user({ name: "Mia" }), /Internet|Webseiten/);
+  assert.deepEqual([promptAssistInputSchema.parse({ mode: "create" }).agent.webSearchEnabled, promptAssistInputSchema.parse({ mode: "create" }).agent.webFetchEnabled], [false, false]);
+});
+
 test("Überarbeiten schickt die bisherigen Anweisungen mit", () => {
   const input = promptAssistInputSchema.parse({ mode: "improve", current: "Sei nett.", request: "kürzer" });
   const text = String(buildPromptAssistMessages(input, { spaces: [], tools: [] })[1]!.content);

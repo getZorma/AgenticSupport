@@ -14,7 +14,7 @@ function toolSummary(r: Run): string {
   const computerPart = computer.length
     ? `computer: ${computer.length} Aktion${computer.length === 1 ? "" : "en"}${computer.some((t) => t.confirm === "pending") ? " (wartet auf Bestätigung)" : computer.some((t) => t.confirm === "blocked") ? " (nicht bestätigbar)" : computerFailed ? ` (${computerFailed} mit Fehler)` : ""}`
     : "";
-  const mcp = r.tools.filter((t) => t.name !== "search_knowledge" && t.server !== "computer").map((t) => `${t.server}: ${t.name}${t.confirm === "pending" ? " (wartet auf Bestätigung)" : t.confirm === "blocked" ? " (nicht bestätigbar, nicht ausgeführt)" : t.ok ? "" : " (Fehler)"}`);
+  const mcp = r.tools.filter((t) => t.name !== "search_knowledge" && t.server !== "computer").map((t) => `${t.server}: ${t.name}${t.detail ? ` „${t.detail.length > 80 ? `${t.detail.slice(0, 79)}…` : t.detail}“` : ""}${t.confirm === "pending" ? " (wartet auf Bestätigung)" : t.confirm === "blocked" ? " (nicht bestätigbar, nicht ausgeführt)" : t.ok ? "" : " (Fehler)"}`);
   return [searches ? `${searches} Suche${searches === 1 ? "" : "n"}` : "", ...mcp, computerPart].filter(Boolean).map((p) => ` · ${p}`).join("");
 }
 

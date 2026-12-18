@@ -312,6 +312,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     addressForm: z.enum(["du", "sie"]).default("du"),
     persona: z.string().default(""),
     remindersEnabled: z.boolean().default(true),
+    /** Internet-Zugriff (docs/internet-zugriff.md): wirksam nur zusammen mit den globalen Einstellungen › Internet. */
+    webSearchEnabled: z.boolean().default(false),
+    webFetchEnabled: z.boolean().default(false),
     /** Absenderadresse für E-Mails; leer = Agent kann nicht mailen. */
     email: optionalEmailInputSchema.default(null),
     /** Anzeigename als Absender; leer = Name des Agenten. */
@@ -368,9 +371,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     await checkComputerFree(b.computerId, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, web_search_enabled, web_fetch_enabled, email, email_sender_name, computer_id)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.webSearchEnabled}, ${b.webFetchEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId})
         returning id`;
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;

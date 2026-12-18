@@ -7,6 +7,7 @@
 - **Docker muss nicht vorinstalliert sein.** Fehlt Docker oder das Compose-Plugin, installiert `setup.sh` beides über das offizielle Skript von get.docker.com und startet den Dienst. Ohne Internet muss Docker vorher manuell installiert werden.
 - Ein OpenAI-kompatibler KI-Endpunkt des Kunden mit einem **Chat-Modell** und einem **Embedding-Modell** (z. B. vLLM, Ollama, LiteLLM, Azure OpenAI).
 - Für Teams zusätzlich: ein öffentlich erreichbarer HTTPS-Endpunkt (Reverse Proxy).
+- Für den Internet-Zugriff der Agenten (optional): **ausgehender HTTPS-Zugang** von Server und Worker ins Internet, siehe „Internet-Zugriff für Agenten“.
 - Für die Mobile App: das Dashboard unter einer HTTPS-Adresse, die die Handys erreichen (Internet oder VPN), siehe „Mobile App“. Für Sprachfunktionen ein Endpunkt mit Spracherkennung und/oder Sprachausgabe (siehe „Sprache“).
 
 ## 2. Installation
@@ -92,6 +93,7 @@ Außerdem im Dashboard:
   - Sichtbarkeit: global für alle, für eine Gruppe oder persönlich für eine Person.
   - Im Bereich *Ausprobieren* testet man einen Agenten aus Sicht eines bestimmten Nutzers.
 - **Tools (MCP):** externe Systeme über MCP-Server anbinden (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
+- **Internet:** Suchanbieter und Grenzen für den Internet-Zugriff der Agenten (siehe „Internet-Zugriff für Agenten“). Freigegeben wird er pro Agent im Reiter *Tools*.
 - **Computer:** Linux-Desktops mit Browser, die ein Agent selbst bedient (nur wenn eingeschaltet, siehe „Computer für Agenten“). Zugewiesen wird ein Computer beim Agenten im Reiter *Tools*.
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
@@ -269,6 +271,23 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - **Rückläufer (Bounces)** gehen an die Adresse des Agenten, z. B. wenn der Empfänger nicht existiert. Antworten und Rückläufer-Mails liest AgentHelper nicht, den Grund einer Abweisung zeigt aber der Zustellstatus unter *E-Mails*. Deshalb für jede Agentenadresse ein Postfach oder einen Alias beim eigenen Mailserver anlegen, den jemand liest.
 - Logs: `./setup.sh logs mail`. Nicht zugestellte Mails liegen in `./data/mail`.
 - Der Mail-Dienst ist optional. Fällt er aus, schlägt nur der Versand fehl, der Rest läuft weiter. Der Agent meldet den Fehler dann im Chat.
+
+### Internet-Zugriff für Agenten
+
+Agenten können im Internet recherchieren (`web_search`) und Webseiten abrufen (`web_fetch`). Beides ist **pro Agent einzeln** einzuschalten und standardmäßig **aus**. Die Einrichtung Schritt für Schritt (Brave Search, Tavily, eigenes SearXNG), Empfehlungen, Datenschutz und Fehlersuche stehen in [internet-zugriff.md](internet-zugriff.md).
+
+Kurzfassung:
+1. Im Dashboard unter **Internet** einen Suchanbieter eintragen und *Testsuche* ausführen. Der Abruf von Webseiten braucht keinen Anbieter und lässt sich mit *Testabruf* prüfen.
+2. Beim Agenten im Reiter **Tools** die Schalter *Im Internet suchen* und/oder *Webseiten abrufen* einschalten. Das Modell braucht Tool-Calling.
+3. Sicherheit: Private und interne Adressen sind für `web_fetch` **gesperrt** (Schutz vor Zugriffen auf Intranet, Datenbank und Cloud-Metadaten); Weiterleitungen werden bei jeder Station neu geprüft. Für Agenten mit vertraulichen Daten empfiehlt sich eine **Positivliste** erlaubter Domains. Private Netze nur in Ausnahmefällen erlauben.
+
+**Netzwerk.** `server` und `worker` (Agenten laufen in beiden, auch Erinnerungen) brauchen dafür **ausgehenden Internetzugang über HTTPS (Port 443)**, bei `web_fetch` auch über HTTP (Port 80), je nach Adresse:
+- zum Suchanbieter: `api.search.brave.com` (Brave) bzw. `api.tavily.com` (Tavily). Eine eigene SearXNG-Instanz muss nur intern erreichbar sein.
+- zu den abgerufenen Webseiten: beliebige Ziele. Wer das einschränken will, tut es in Zorma mit einer **Positivliste** (*Erlaubte Domains*) und zusätzlich in der Firewall.
+- Die Namensauflösung der Container nutzt den DNS-Server des Docker-Hosts (siehe „Interne Adressen“).
+- **Ein HTTP-Proxy wird derzeit nicht unterstützt**: Zorma wertet `HTTP_PROXY`/`HTTPS_PROXY` nicht aus. Auf einem Netz, das ausgehenden Verkehr nur über einen Proxy erlaubt, muss die Firewall den direkten Zugang für `server` und `worker` zu den gewünschten Zielen freigeben (oder ein transparenter Proxy dazwischenliegen). Ohne Zugang melden Testsuche und Testabruf, dass der Anbieter bzw. die Seite nicht erreichbar ist.
+
+**Datenschutz.** Suchanfragen gehen an den gewählten Anbieter, abgerufene Seiteninhalte an den KI-Endpunkt. Jeder Aufruf steht im *Protokoll*. Einzelheiten in [internet-zugriff.md](internet-zugriff.md#datenschutz).
 
 ### Computer für Agenten (Computer-Use)
 
@@ -506,6 +525,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Computer-Use ohne Docker-Zugriff: Der Fake-Computer (tools/fake-computer.ts, Port 11700) bietet die Steuer-API ohne Desktop.
 # Unter Computer einen Computer anlegen, im Agenten zuweisen und schreiben: „Öffne bitte die Webseite …“. Die Aktionen stehen im Protokoll.
 # Echte Computer im Dev-Stack: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten, COMPUTER_DEV_URL= (leer) setzen.
+# Internet ohne Internet: Fake-Web (tools/fake-web.ts, Port 11800). Unter Internet: Anbieter SearXNG, Adresse http://fake-web:11800; für Webseiten abrufen
+# zusätzlich „Interne Netze erlauben“ einschalten (nur für die Entwicklung!). Testseiten: /seiten/artikel, /seiten/injektion, /seiten/gross …
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)
 ```
 

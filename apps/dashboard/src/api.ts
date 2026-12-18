@@ -137,6 +137,28 @@ export type SpeechTestResult = {
   stt: { ok: boolean; error?: string; sample?: string } | null;
   tts: { ok: boolean; error?: string; bytes?: number } | null;
 };
+/** Internet-Zugriff der Agenten (Seite „Internet“); apiKey ist maskiert */
+export type WebSettings = {
+  provider: "" | "brave" | "tavily" | "searxng";
+  apiKey: string;
+  baseUrl: string;
+  hostIp: string;
+  ignoreTlsErrors: boolean;
+  maxResults: number; // 1–20
+  language: string; // ISO-639-1, leer = egal
+  safeSearch: "off" | "moderate" | "strict";
+  fetchEnabled: boolean;
+  fetchTimeoutSeconds: number; // 1–60
+  fetchMaxKb: number; // 16–20480
+  fetchMaxChars: number; // 1000–100000
+  allowPrivateNetworks: boolean;
+  allowedDomains: string[];
+  blockedDomains: string[];
+  userAgent: string;
+};
+export type WebSearchHit = { title: string; url: string; snippet: string; published?: string };
+export type WebSearchTestResult = { ok: boolean; results?: WebSearchHit[]; error?: string };
+export type WebFetchTestResult = { ok: boolean; status?: number; title?: string; finalUrl?: string; chars?: number; excerpt?: string; error?: string };
 /** Gemeldete Antwort aus der Mobile App (Kopie von Antwort und Frage zum Zeitpunkt der Meldung). */
 export type MessageReport = {
   id: string;
@@ -160,6 +182,9 @@ export type Settings = {
   mail: MailSettings;
   assist: AssistSettings;
   speech: SpeechSettings;
+  web: WebSettings;
+  /** Websuche eingerichtet (Anbieter samt nötiger Angaben) */
+  webSearchConfigured: boolean;
   index: { model: string; dimensions: number; textSearch: string } | null;
 };
 export type LlmTestResult = {
@@ -277,6 +302,9 @@ export type Agent = {
   addressForm: "du" | "sie";
   persona: string;
   remindersEnabled: boolean;
+  /** Internetzugriff: Websuche (web_search) und Seitenabruf (web_fetch) */
+  webSearchEnabled: boolean;
+  webFetchEnabled: boolean;
   email: string | null;
   /** Absendername der Mails; null = Name des Agenten */
   emailSenderName: string | null;
@@ -358,7 +386,7 @@ export type PlaygroundReply = { text: string; messages: string[]; sources: { tit
 
 // server: Kurzname des MCP-Servers, „email“ für das eingebaute Tool email_send oder „computer“ für die Tools computer_*
 // confirm: Aufruf wartete auf die Bestätigung per Button („pending“) bzw. wurde nicht ausgeführt, weil niemand bestätigen konnte („blocked“)
-export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked" };
+export type ToolCallLog = { name: string; server: string; ok: boolean; ms: number; confirm?: "pending" | "blocked"; /** Web-Tools: Suchanfrage bzw. aufgerufene Adresse. */ detail?: string };
 
 export type McpTransport = "auto" | "streamable-http" | "sse";
 export type McpHeader = { name: string; value: string };

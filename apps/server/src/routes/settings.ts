@@ -8,6 +8,8 @@ import {
   assistSettingsSchema,
   chatSettingsSchema,
   describeLlmError,
+  describeWebSearchError,
+  extractContent,
   getAgentBySlug,
   hostIpSchema,
   ignoreTlsErrorsSchema,
@@ -21,6 +23,12 @@ import {
   probeChat,
   probeEmbedding,
   QUEUES,
+  safeFetch,
+  WebFetchError,
+  webSearch,
+  webSearchConfigured,
+  webSettingsSchema,
+  type WebSettings,
   speechSettingsSchema,
   testSpeech,
   listSpeechModels,
@@ -48,7 +56,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   const view = () => {
     const s = store.get();
-    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, speech: store.masked("speech"), index: s.index };
+    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, speech: store.masked("speech"), web: store.masked("web"), webSearchConfigured: webSearchConfigured(s.web), index: s.index };
   };
 
   api.get("/settings", (c) => c.json(view()));
@@ -185,6 +193,68 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     }
   });
 
+  // ---- Internet ----------------------------------------------------------------------------
+  const webSchema = webSettingsSchema.superRefine((v, ctx) => {
+    if (v.baseUrl && !/^https?:\/\/[^\s/]+/i.test(v.baseUrl)) {
+      ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "Bitte eine vollständige Adresse angeben, z. B. http://searxng:8080" });
+    }
+    if (v.provider === "searxng" && !v.baseUrl) ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "Für SearXNG fehlt die Adresse der Instanz" });
+  });
+  /** Gespeicherte Einstellungen mit den (ungespeicherten) Formularwerten darüber; maskierter Schlüssel = gespeicherter Schlüssel. */
+  const effectiveWeb = (input: Record<string, unknown> | undefined): WebSettings => {
+    const stored = store.get().web;
+    const merged = { ...stored, ...(input ?? {}) } as Record<string, unknown>;
+    // Den gespeicherten Schlüssel nur für dasselbe Ziel verwenden – sonst ließe er sich an eine beliebige Adresse schicken
+    const sameTarget = merged.provider === stored.provider && (merged.baseUrl ?? "") === stored.baseUrl && (merged.hostIp ?? "") === stored.hostIp && !!merged.ignoreTlsErrors === stored.ignoreTlsErrors;
+    merged.apiKey = keepSecret(typeof merged.apiKey === "string" ? merged.apiKey : undefined, sameTarget ? stored.apiKey : "");
+    const parsed = webSchema.safeParse(merged);
+    if (!parsed.success) throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? "Ungültige Einstellungen" });
+    return parsed.data;
+  };
+
+  api.put("/settings/web", async (c) => {
+    const b = await body(c, webSchema);
+    await store.save("web", b);
+    return c.json({ settings: view() });
+  });
+
+  /** Testsuche mit den Formularwerten (ohne zu speichern). */
+  api.post("/settings/web/test", async (c) => {
+    const b = await body(c, z.object({ settings: z.record(z.string(), z.unknown()).optional(), query: z.string().trim().min(1).max(300).default("Zorma") }));
+    const web = effectiveWeb(b.settings);
+    if (!webSearchConfigured(web)) {
+      return c.json({ ok: false, error: web.provider === "" ? "Es ist kein Suchanbieter gewählt" : web.provider === "searxng" ? "Die Adresse der SearXNG-Instanz fehlt" : "Der API-Schlüssel fehlt" });
+    }
+    try {
+      return c.json({ ok: true, results: await webSearch(web, b.query, { signal: AbortSignal.timeout(20_000) }) });
+    } catch (err) {
+      return c.json({ ok: false, error: describeWebSearchError(err) });
+    }
+  });
+
+  /** Testabruf einer Seite mit den gespeicherten Einstellungen (Sicherheitsregeln wie bei web_fetch). */
+  api.post("/settings/web/fetch-test", async (c) => {
+    const b = await body(c, z.object({ url: z.string().trim().min(1, "Bitte eine Adresse angeben").max(2000) }));
+    const web = store.get().web;
+    if (!web.fetchEnabled) return c.json({ ok: false, error: "Der Abruf von Webseiten ist abgeschaltet" });
+    try {
+      const res = await safeFetch(b.url, {
+        timeoutMs: web.fetchTimeoutSeconds * 1000,
+        maxBytes: web.fetchMaxKb * 1024,
+        userAgent: web.userAgent,
+        allowPrivateNetworks: web.allowPrivateNetworks,
+        allowedDomains: web.allowedDomains,
+        blockedDomains: web.blockedDomains,
+      });
+      if (res.status >= 400) return c.json({ ok: false, status: res.status, finalUrl: res.url, error: `Die Seite antwortet mit HTTP ${res.status}` });
+      const page = await extractContent(res, { maxChars: web.fetchMaxChars });
+      return c.json({ ok: true, status: res.status, title: page.title, finalUrl: res.url, chars: page.text.length, excerpt: Array.from(page.text).slice(0, 500).join("") });
+    } catch (err) {
+      if (err instanceof WebFetchError) return c.json({ ok: false, error: err.message });
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   api.get("/models", async (c) => {
     try {
       return c.json({ models: await deps.llm.listModels() });
@@ -294,6 +364,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
         users: (counts!.linkedUsers ?? 0) > 0,
       },
       llm: { configured: llmConfigured(s), chatModel: s.llm.chatModel, embeddingModel: s.llm.embeddingModel, dimensions: s.index?.dimensions ?? null },
+      web: { searchConfigured: webSearchConfigured(s.web), provider: s.web.provider, fetchEnabled: s.web.fetchEnabled },
       channels,
       counts,
       recentRuns: await sql`

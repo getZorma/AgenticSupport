@@ -23,9 +23,13 @@ export type Agent = {
   emailSenderName: string | null;
   /** Zugewiesener Computer (Computer-Use). */
   computerId: string | null;
+  /** Darf im Internet suchen (web_search) – wirksam nur, wenn die Websuche global eingerichtet ist. */
+  webSearchEnabled: boolean;
+  /** Darf Webseiten abrufen (web_fetch) – wirksam nur, wenn der Abruf global erlaubt ist. */
+  webFetchEnabled: boolean;
 };
 
-const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id";
+const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id, web_search_enabled, web_fetch_enabled";
 
 export async function getAgentBySlug(sql: Sql, slug: string): Promise<Agent | undefined> {
   const [agent] = await sql.unsafe<Agent[]>(`select ${columns} from agents where slug = $1`, [slug]);

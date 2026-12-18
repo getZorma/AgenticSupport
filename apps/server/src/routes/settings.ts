@@ -28,6 +28,7 @@ import {
   WebFetchError,
   webSearch,
   webSearchConfigured,
+  builtinSearxngUrl,
   webSettingsSchema,
   webFetchPolicy,
   type WebSettings,
@@ -58,7 +59,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   const view = () => {
     const s = store.get();
-    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, speech: store.masked("speech"), web: store.masked("web"), webSearchConfigured: webSearchConfigured(s.web), index: s.index };
+    return { llm: store.masked("llm"), knowledge: s.knowledge, chat: s.chat, mail: s.mail, assist: s.assist, speech: store.masked("speech"), web: store.masked("web"), webSearchConfigured: webSearchConfigured(s.web), searxngBuiltin: builtinSearxngUrl() !== "", index: s.index };
   };
 
   api.get("/settings", (c) => c.json(view()));
@@ -201,6 +202,9 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
       ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "Bitte eine vollständige Adresse angeben, z. B. http://searxng:8080" });
     }
     if (v.provider === "searxng" && !v.baseUrl) ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "Für SearXNG fehlt die Adresse der Instanz" });
+    if (v.provider === "searxng-builtin" && !builtinSearxngUrl()) {
+      ctx.addIssue({ code: "custom", path: ["provider"], message: "Das inkludierte SearXNG ist auf diesem Server nicht installiert (./setup.sh --searxng)" });
+    }
   });
   /** Gespeicherte Einstellungen mit den (ungespeicherten) Formularwerten darüber; maskierter Schlüssel = gespeicherter Schlüssel. */
   const effectiveWeb = (input: Record<string, unknown> | undefined): WebSettings => {
@@ -231,7 +235,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     const b = await body(c, z.object({ settings: z.record(z.string(), z.unknown()).optional(), query: z.string().trim().min(1).max(300).default("Zorma") }));
     const web = effectiveWeb(b.settings);
     if (!webSearchConfigured(web)) {
-      return c.json({ ok: false, error: web.provider === "" ? "Es ist kein Suchanbieter gewählt" : web.provider === "searxng" ? "Die Adresse der SearXNG-Instanz fehlt" : "Der API-Schlüssel fehlt" });
+      return c.json({ ok: false, error: web.provider === "" ? "Es ist kein Suchanbieter gewählt" : web.provider === "searxng" ? "Die Adresse der SearXNG-Instanz fehlt" : web.provider === "searxng-builtin" ? "Das inkludierte SearXNG ist auf diesem Server nicht installiert (./setup.sh --searxng)" : "Der API-Schlüssel fehlt" });
     }
     try {
       return c.json({ ok: true, results: await webSearch(web, b.query, { signal: AbortSignal.timeout(20_000) }) });

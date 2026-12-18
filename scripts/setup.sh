@@ -16,7 +16,8 @@
 #  Optionen:
 #    --port <port|ip:port>      Port des Dashboards bei der Erstinstallation (Standard 8080)
 #    --images <datei.tar.gz>    Images aus einer Datei laden statt aus der Registry (ohne Internet); mehrfach möglich,
-#                               mit --computers zusätzlich zorma-computer-images-<version>.tar.gz
+#                               mit --computers zusätzlich zorma-computer-images-<version>.tar.gz,
+#                               mit --searxng zusätzlich zorma-searxng-image-<version>.tar.gz
 #    --image <name:tag>         Anderes Image verwenden, z. B. aus einer eigenen Registry
 #    --mail-hostname <fqdn>     Hostname des Mail-Dienstes für den E-Mail-Versand der Agenten (Standard: hostname -f);
 #                               sollte zum PTR-Eintrag der öffentlichen IP passen
@@ -28,6 +29,8 @@
 #    --computers                Dienst "computers" einschalten: Agenten können eigene Linux-Desktops bedienen (Computer-Use).
 #                               Er hat Zugriff auf Docker, siehe docs/betrieb.md; --no-computers schaltet ihn wieder ab
 #                               und entfernt die Computer-Container (die Volumes bleiben)
+#    --searxng                  Dienst "searxng" einschalten: eigene Suchmaschine für die Websuche der Agenten
+#                               (im Dashboard unter "Internet" als Anbieter "Inkludiertes SearXNG"); --no-searxng schaltet sie ab
 #
 #  setup.sh erzeugt docker-compose.yml und .env selbst. Beide muss niemand bearbeiten – alles
 #  Weitere (KI-Endpunkt, Kanäle, Agenten, Wissen, Nutzer) wird im Dashboard eingerichtet.
@@ -48,7 +51,7 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 
 # --- Argumente ----------------------------------------------------------------
 cmd=install; port=""; images_archives=(); image_override=""; restore_from=""; logs_service=""
-mail_hostname=""; mail_relay=""; mail_relay_user=""; updater_mode=""; computers_mode=""
+mail_hostname=""; mail_relay=""; mail_relay_user=""; updater_mode=""; computers_mode=""; searxng_mode=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     install) cmd=install ;;
@@ -66,6 +69,8 @@ while [[ $# -gt 0 ]]; do
     --no-updater) updater_mode=off ;;
     --computers) computers_mode=on ;;
     --no-computers) computers_mode=off ;;
+    --searxng) searxng_mode=on ;;
+    --no-searxng) searxng_mode=off ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unbekannte Option: $1 (Hilfe: ./setup.sh --help)" ;;
   esac
@@ -100,7 +105,7 @@ env_set() {
   cat "$tmp" > .env
   rm -f "$tmp"
 }
-# COMPOSE_PROFILES ist eine kommagetrennte Liste (updater, computers). profile_set schaltet einen Eintrag ein oder aus
+# COMPOSE_PROFILES ist eine kommagetrennte Liste (updater, computers, searxng). profile_set schaltet einen Eintrag ein oder aus
 # und lässt die übrigen unverändert.
 profile_set() {
   local name=$1 state=$2 p items=() out=()
@@ -297,6 +302,34 @@ stop_computers() {
   fi
 }
 
+# Abschnitt der .env für das inkludierte SearXNG (Dienst "searxng", siehe deploy/searxng)
+searxng_env_block() {
+  cat << 'EOF'
+
+# Inkludierte Suchmaschine (Dienst "searxng"). Ein-/Ausschalten: ./setup.sh --searxng / --no-searxng
+# ZORMA_SEARXNG_URL ist nur bei eingeschaltetem Dienst gesetzt – daran erkennt das Dashboard, dass es ihn gibt.
+ZORMA_SEARXNG_IMAGE=
+ZORMA_SEARXNG_URL=
+SEARXNG_SECRET=
+# Optional: Kontakt für Wikipedia, Wikidata und OpenStreetMap (z. B. mailto:it@firma.de) – ohne bleiben diese Quellen aus
+SEARXNG_CONTACT_URL=
+EOF
+}
+
+# SearXNG: standardmäßig aus, danach gilt die Wahl des Admins. Image und Schlüssel stehen immer in der .env,
+# weil Compose die Datei unabhängig vom Profil auswertet.
+configure_searxng() {
+  grep -q '^ZORMA_SEARXNG_IMAGE=' .env || searxng_env_block >> .env
+  env_set ZORMA_SEARXNG_IMAGE "$searxng_image"
+  [[ -n $(env_get SEARXNG_SECRET) ]] || env_set SEARXNG_SECRET "$(random_hex)"
+  if [[ $searxng_mode == on ]]; then
+    profile_set searxng on
+  elif [[ $searxng_mode == off ]]; then
+    profile_set searxng off
+  fi
+  if profile_on searxng; then env_set ZORMA_SEARXNG_URL "http://searxng:8080"; else env_set ZORMA_SEARXNG_URL ""; fi
+}
+
 # Fehlende Werte älterer Installationen ergänzen, Image-Version setzen
 upgrade_env() {
   [[ -n $(env_get SECRET_KEY) ]] || { env_set SECRET_KEY "$(random_hex)"; say "SECRET_KEY ergänzt."; }
@@ -310,6 +343,7 @@ upgrade_env() {
   grep -q '^MAIL_HOSTNAME=' .env || mail_env_block >> .env
   configure_updater
   configure_computers
+  configure_searxng
 }
 
 # Mail-Hostname und Relayhost aus den Optionen bzw. mit Standardwerten in die .env übernehmen
@@ -386,12 +420,16 @@ provide_images() {
     docker build -q -t "$image" . > /dev/null
     docker build -q -t "$mail_image" deploy/mail > /dev/null
     docker build -q -t "$updater_image" deploy/updater > /dev/null
+    if profile_on searxng; then docker build -q -t "$searxng_image" deploy/searxng > /dev/null; fi
     compose pull -q postgres
   elif docker image inspect "$image" > /dev/null 2>&1 && all_images_present; then
     say "Images sind bereits vorhanden ($image)."
   else
     say "Images werden geladen ($image) …"
-    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen und neben dem App- und dem -mail-Image auch das -updater-Image bereitstellen (oder --no-updater verwenden), mit --computers zusätzlich -computers und -computer (oder --no-computers verwenden), ohne Internet die Option --images verwenden."
+    compose pull -q || die "Images konnten nicht geladen werden. Bei einer privaten Registry vorher 'docker login' ausführen und neben dem App- und dem -mail-Image auch das -updater-Image bereitstellen (oder --no-updater verwenden), mit --computers zusätzlich -computers und -computer (oder --no-computers verwenden), mit --searxng zusätzlich -searxng (oder --no-searxng verwenden), ohne Internet die Option --images verwenden."
+  fi
+  if [[ ${#images_archives[@]} -gt 0 ]] && profile_on searxng && ! docker image inspect "$searxng_image" > /dev/null 2>&1; then
+    die "Das SearXNG-Image $searxng_image fehlt in den angegebenen Dateien. Zusätzlich zorma-searxng-image-${image##*:}.tar.gz mit --images angeben (oder --no-searxng verwenden)."
   fi
   provide_computer_images
 }
@@ -497,6 +535,8 @@ install() {
   # Computer für Agenten: Manager (Dienst "computers", Suffix -computers) und Linux-Desktop (Suffix -computer)
   computers_image="${image}-computers"
   computer_image="${image}-computer"
+  # Inkludierte Suchmaschine (Dienst "searxng", Suffix -searxng)
+  searxng_image="${image}-searxng"
 
   if [[ $first == 1 ]]; then
     say "Neue Installation in $dir"
@@ -517,6 +557,7 @@ install() {
   upgrade_env
   configure_mail "$first"
   [[ $computers_mode == off ]] && stop_computers
+  [[ $searxng_mode == off ]] && { compose --profile searxng rm -sf searxng > /dev/null 2>&1 || true; }
   prepare_dirs
   provide_images
   say "Dienste werden gestartet …"
@@ -544,6 +585,10 @@ install() {
   echo
   print_mail_hints
   if profile_on computers; then print_computers_hints; fi
+  if profile_on searxng; then
+    echo "  Websuche: im Dashboard unter \"Internet\" den Anbieter \"Inkludiertes SearXNG\" wählen. Abschalten: ./setup.sh --no-searxng"
+    echo
+  fi
 }
 
 # Hinweis zum Einrichten der Computer (nur bei aktivem Profil)
@@ -592,7 +637,7 @@ self_update() {
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
   rm -f "$tmp"  # exec führt den EXIT-Trap nicht aus
-  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater} ${computers_mode:+--$([[ $computers_mode == on ]] || echo no-)computers}
+  exec "$script_dir/setup.sh" install ${port:+--port "$port"} ${mail_hostname:+--mail-hostname "$mail_hostname"} ${mail_relay:+--mail-relay "$mail_relay"} ${mail_relay_user:+--mail-relay-user "$mail_relay_user"} ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater} ${computers_mode:+--$([[ $computers_mode == on ]] || echo no-)computers} ${searxng_mode:+--$([[ $searxng_mode == on ]] || echo no-)searxng}
 }
 
 case $cmd in

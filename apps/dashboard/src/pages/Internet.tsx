@@ -29,6 +29,8 @@ const EMPTY: WebSettings = {
   userAgent: "Mozilla/5.0 (compatible; ZormaAgent/1.0; KI-Assistent)",
 };
 
+const BUILTIN = { id: "searxng-builtin", label: "Inkludiertes SearXNG", description: "Auf diesem Server mitinstalliert, keine Einrichtung nötig" };
+const BUILTIN_MISSING = { ...BUILTIN, description: "Nicht installiert – auf dem Server ./setup.sh --searxng ausführen" };
 const PROVIDERS = [
   { id: "", label: "Aus", description: "Agenten können nicht im Internet suchen" },
   { id: "brave", label: "Brave Search", description: "API-Schlüssel von brave.com/search/api" },
@@ -110,6 +112,11 @@ export function InternetPage() {
   const f = form!;
   const set = (patch: Partial<WebSettings>) => setForm({ ...f, ...patch });
 
+  // Das inkludierte SearXNG nur anbieten, wenn es installiert ist (oder noch gewählt ist, dann mit Hinweis)
+  const builtinAvailable = q.data?.searxngBuiltin === true;
+  const isBuiltin = f.provider === "searxng-builtin";
+  const builtinMissing = isBuiltin && !builtinAvailable;
+  const providers = builtinAvailable ? [PROVIDERS[0]!, BUILTIN, ...PROVIDERS.slice(1)] : isBuiltin ? [...PROVIDERS, BUILTIN_MISSING] : PROVIDERS;
   const needsKey = f.provider === "brave" || f.provider === "tavily";
   const isSearx = f.provider === "searxng";
   const keyMissing = needsKey && f.apiKey.trim() === "";
@@ -128,7 +135,7 @@ export function InternetPage() {
     [f.fetchMaxKb, 16, 20480],
     [f.fetchMaxChars, 1000, 100000],
   ].some(([v, min, max]) => !Number.isInteger(v) || v! < min! || v! > max!);
-  const canSave = !keyMissing && !baseUrlError && !ipError && !langError && !allowedError && !blockedError && !portsErr && !networksErr && !proxyErr && !uaError && !numbersInvalid;
+  const canSave = !builtinMissing && !keyMissing && !baseUrlError && !ipError && !langError && !allowedError && !blockedError && !portsErr && !networksErr && !proxyErr && !uaError && !numbersInvalid;
   const canSearch = canSave && f.provider !== "" && query.trim() !== "";
   const canFetch = !allowedError && !blockedError && !uaError && !numbersInvalid && isHttpUrl(testUrl);
 
@@ -206,7 +213,7 @@ export function InternetPage() {
 
       <Section title="Websuche" description="Ein Suchanbieter liefert die Treffer (Titel, Adresse, Auszug). Ohne Anbieter ist die Websuche für alle Agenten aus.">
         <div className="grid gap-4 md:grid-cols-2">
-          <SelectField label="Anbieter" value={f.provider} onChange={(provider) => provider !== f.provider && set({ provider: provider as WebSettings["provider"], apiKey: "", hostIp: "", ignoreTlsErrors: false })} options={PROVIDERS} />
+          <SelectField label="Anbieter" value={f.provider} onChange={(provider) => provider !== f.provider && set({ provider: provider as WebSettings["provider"], apiKey: "", hostIp: "", ignoreTlsErrors: false })} options={providers} />
           {needsKey && (
             <SecretField
               label="API-Schlüssel"
@@ -236,6 +243,13 @@ export function InternetPage() {
             </>
           )}
         </div>
+        {builtinMissing && (
+          <div className="mt-4">
+            <Hint tone="warning">
+              Das inkludierte SearXNG ist auf diesem Server nicht (mehr) installiert. Entweder auf dem Server <code>./setup.sh --searxng</code> ausführen oder einen anderen Anbieter wählen.
+            </Hint>
+          </div>
+        )}
 
         {f.provider && (
           <>

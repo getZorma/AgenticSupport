@@ -238,3 +238,40 @@ test("PUT /settings/web: Proxy-Passwort maskiert; bleibt nur für denselben Prox
   assert.equal((await put({ proxyUrl: "http://u:p@proxy:3128" })).status, 400);
   web = webSettingsSchema.parse({});
 });
+
+test("Inkludiertes SearXNG: nur wählbar, wenn ZORMA_SEARXNG_URL gesetzt ist; Testsuche geht an diese Adresse", async () => {
+  const before = process.env.ZORMA_SEARXNG_URL;
+  try {
+    delete process.env.ZORMA_SEARXNG_URL;
+    web = webSettingsSchema.parse({});
+    assert.equal((await call("GET", "/settings")).json.searxngBuiltin, false);
+    const rejected = await call("PUT", "/settings/web", { provider: "searxng-builtin" });
+    assert.equal(rejected.status, 400);
+    assert.match(JSON.stringify(rejected.json), /setup\.sh --searxng/);
+    assert.equal(web.provider, "");
+
+    process.env.ZORMA_SEARXNG_URL = base;
+    assert.equal((await call("GET", "/settings")).json.searxngBuiltin, true);
+    // Adresse und Schlüssel aus dem Formular zählen nicht – gesucht wird beim inkludierten Dienst, ohne Schlüssel
+    searchHits = [];
+    const res = await call("POST", "/settings/web/test", { settings: { provider: "searxng-builtin", baseUrl: "http://anderswo.invalid", apiKey: "fremd" }, query: "inkl" });
+    assert.equal(res.json.ok, true, JSON.stringify(res.json));
+    assert.equal(searchHits[0]!.q, "inkl");
+    assert.equal(searchHits[0]!.auth, undefined);
+
+    const saved = await call("PUT", "/settings/web", { provider: "searxng-builtin" });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal(saved.json.settings.webSearchConfigured, true);
+
+    // Dienst wieder abgeschaltet: gespeicherte Wahl bleibt, gilt aber nicht als eingerichtet
+    delete process.env.ZORMA_SEARXNG_URL;
+    const after = (await call("GET", "/settings")).json;
+    assert.equal(after.web.provider, "searxng-builtin");
+    assert.equal(after.webSearchConfigured, false);
+    assert.equal(after.searxngBuiltin, false);
+  } finally {
+    if (before === undefined) delete process.env.ZORMA_SEARXNG_URL;
+    else process.env.ZORMA_SEARXNG_URL = before;
+    web = webSettingsSchema.parse({});
+  }
+});

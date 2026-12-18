@@ -34,6 +34,7 @@ tools/fake-llm.ts      OpenAI-kompatibler Fake für Entwicklung und Tests
 tools/fake-mcp.ts      Demo-MCP-Server für Entwicklung und Tests
 tools/fake-computer.ts Fake-Computer (Steuer-API ohne Desktop) für Entwicklung und Tests
 tools/fake-web.ts      Fake-Suchanbieter (SearXNG-Format) mit Testseiten für Entwicklung und Tests
+tools/fake-m365.ts     Fake für Microsoft Entra ID und Graph (Anmeldung, Kalender, Mail) für Entwicklung und Tests
 ```
 
 ## Schnellstart

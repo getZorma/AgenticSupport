@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   APP_CHANNEL,
   claimDueReminders,
+  cleanupIntegrationFlows,
   createBoss,
   createComputerDeps,
   createLlm,
@@ -15,6 +16,7 @@ import {
   loadEnv,
   markDocumentFailed,
   migrate,
+  processIdentityLinkEvents,
   QUEUES,
   sendJob,
   SettingsStore,
@@ -115,6 +117,21 @@ await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcu
   if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
   console.log(`Erinnerung ${job!.data.reminderId} ausgelöst (${delivery.channel})`);
 });
+
+/**
+ * Jede Minute: Hinweise an die bisherigen Chats einer Person, wenn ein weiteres Kanal-Konto mit ihr verknüpft wurde
+ * (Zustellung wie bei Erinnerungen), und abgelaufene Microsoft-Anmeldungen samt unbestätigtem Refresh-Token löschen.
+ */
+await boss.work(QUEUES.housekeeping, async () => {
+  const notices = await processIdentityLinkEvents(sql, {
+    timeZone: settings.get().chat.timezone,
+    onUnreachable: (e) => console.warn(`Neue Kanal-Verknüpfung (${e.channel}) für Nutzer ${e.userId}: kein bisheriger Chat erreichbar, Hinweis nur im Dashboard`),
+  });
+  for (const notice of notices) if (notice.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, notice satisfies DeliverJob);
+  const flows = await cleanupIntegrationFlows(sql);
+  if (flows > 0) console.log(`${flows} abgelaufene Microsoft-Anmeldung(en) gelöscht`);
+});
+await boss.schedule(QUEUES.housekeeping, "* * * * *");
 
 // Liegengebliebene Upload-Dokumente (z. B. nach Modellwechsel) erneut einreihen
 const pending = await sql<{ id: string }[]>`

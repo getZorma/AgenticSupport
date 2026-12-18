@@ -59,7 +59,9 @@ button.primary{background:#2563eb;border-color:#2563eb;color:#fff}.box{backgroun
     status as 200,
     {
       "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
+      // same-origin statt no-referrer: Sonst schicken Browser bei Formularen „Origin: null“, und die Herkunftsprüfung greift nicht.
+      // Fremde Seiten (Microsoft) bekommen weiterhin keinen Referer.
+      "referrer-policy": "same-origin",
       "x-frame-options": "DENY",
       "x-content-type-options": "nosniff",
       "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${login}; frame-ancestors 'none'; base-uri 'none'`,
@@ -96,6 +98,29 @@ function outcomePage(c: Context, outcome: ConnectOutcome) {
   return page(c, outcome.status === 200 ? "Abgebrochen" : "Verbinden nicht möglich", `<p>${esc(outcome.message)}</p><p class="muted">Du kannst dieses Fenster schließen.</p>`, outcome.status);
 }
 
+/**
+ * Formulare dieser Seiten dürfen nur von ihnen selbst kommen (Schutz gegen Login-CSRF: eine fremde Seite schickt den
+ * Browser der Person mit einem untergeschobenen Link los). Geprüft werden Sec-Fetch-Site und Origin gegen die
+ * öffentliche Adresse des Dashboards. Fehlen beide Kopfzeilen (keine Browser), wird nichts abgelehnt.
+ */
+export function sameOriginForm(headers: { origin: string | undefined; secFetchSite: string | undefined }, dashboardUrl: string): boolean {
+  const site = headers.secFetchSite?.toLowerCase();
+  if (site && site !== "same-origin") return false;
+  const origin = headers.origin;
+  if (origin === undefined) return true;
+  if (origin === "null") return site === "same-origin";
+  try {
+    return dashboardUrl !== "" && origin === new URL(dashboardUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+const formAllowed = (c: Context, deps: AppDeps) =>
+  sameOriginForm({ origin: c.req.header("origin"), secFetchSite: c.req.header("sec-fetch-site") }, deps.settings.get().m365.dashboardUrl);
+
+const FOREIGN_FORM = "Diese Anfrage kam nicht von der Verbindungsseite. Bitte öffne den Link aus dem Chat direkt im Browser.";
+
 /** Öffentliche Seiten – ohne Dashboard-Anmeldung, geschützt durch den Einmal-Link. Muss vor der Admin-API registriert werden. */
 export function registerIntegrationPublicRoutes(app: Hono, deps: AppDeps): void {
   // GET ist idempotent: Vorschau-Bots von Teams, Telegram und Discord rufen Links ab – das darf nichts auslösen
@@ -115,10 +140,13 @@ export function registerIntegrationPublicRoutes(app: Hono, deps: AppDeps): void 
   });
 
   app.post(`${BASE}/connect/:token`, async (c) => {
+    if (!formAllowed(c, deps)) return page(c, "Verbinden nicht möglich", `<p>${esc(FOREIGN_FORM)}</p>`, 403);
     const started = await startConnect(connectDeps(deps), c.req.param("token"));
     if (!started.ok) return page(c, "Verbinden nicht möglich", `<p>${esc(started.message)}</p>`, started.status);
     // Lax: Das Cookie muss beim Rücksprung von Microsoft (Top-Level-GET) mitkommen. Es enthält nur den state.
-    setCookie(c, STATE_COOKIE, started.state, { httpOnly: true, sameSite: "Lax", secure: isHttps(c), path: BASE, maxAge: COOKIE_SECONDS });
+    // Secure auch hinter einem TLS-Proxy, der die Anfrage intern per HTTP weitergibt: maßgeblich ist die öffentliche Adresse
+    const secure = isHttps(c) || deps.settings.get().m365.dashboardUrl.startsWith("https:");
+    setCookie(c, STATE_COOKIE, started.state, { httpOnly: true, sameSite: "Lax", secure, path: BASE, maxAge: COOKIE_SECONDS });
     return c.redirect(started.url, 302);
   });
 
@@ -136,6 +164,7 @@ export function registerIntegrationPublicRoutes(app: Hono, deps: AppDeps): void 
   );
 
   app.post(`${BASE}/confirm`, async (c) => {
+    if (!formAllowed(c, deps)) return page(c, "Verbinden nicht möglich", `<p>${esc(FOREIGN_FORM)}</p>`, 403);
     const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
     const token = typeof form.token === "string" ? form.token : undefined;
     return outcomePage(c, await confirmConnect(connectDeps(deps), { cookieState: getCookie(c, STATE_COOKIE), confirmToken: token, cancel: form.action === "cancel" }));

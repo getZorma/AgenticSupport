@@ -93,7 +93,8 @@ export async function revokeAppSessions(sql: Sql, userId: string, sessionId?: st
 export async function ensureAppIdentity(sql: Sql, user: Pick<User, "id" | "displayName">): Promise<void> {
   await sql`
     insert into channel_identities (channel, external_id, user_id, display_name) values (${APP_CHANNEL}, ${user.id}, ${user.id}, ${user.displayName})
-    on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name
+    on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name,
+      linked_at = case when channel_identities.user_id = excluded.user_id then channel_identities.linked_at else now() end
     where channel_identities.user_id <> excluded.user_id or channel_identities.display_name is distinct from excluded.display_name`;
 }
 

@@ -98,8 +98,8 @@ Gespeichert im Einstellungsschlüssel `integrations.m365`; Verbindungen in der T
 | Methode & Pfad | Body | Antwort |
 |---|---|---|
 | `GET /integrations/m365` | – | `PersonalM365` |
-| `PUT /integrations/m365` | `{ enabled, calendarRead, calendarWrite, mailRead, mailSend, mailDraft }` | `PersonalM365`. `calendarWrite` schließt `calendarRead` ein. 400 beim Einschalten ohne App-Registrierung, ohne `dashboardUrl` (Abschnitt `m365`) oder ohne Bereich. |
-| `DELETE /integrations/m365/connections/:id` | – | 204, 404 wenn unbekannt. Löscht die Verbindung samt Refresh-Token; der Agent verliert sofort den Zugriff. |
+| `PUT /integrations/m365` | `{ enabled, calendarRead, calendarWrite, mailRead, mailSend, mailDraft }` – immer der **ganze Satz**: Fehlende Felder gelten als Standardwert (`enabled`, `calendarWrite`, `mailRead`, `mailSend`, `mailDraft` = false, `calendarRead` = true), nicht als „unverändert“. | `PersonalM365`. `calendarWrite` schließt `calendarRead` ein. 400 beim Einschalten ohne App-Registrierung, ohne `dashboardUrl` (Abschnitt `m365`) oder ohne Bereich. |
+| `DELETE /integrations/m365/connections/:id` | – | 204, 404 wenn unbekannt. Löscht die Verbindung samt Refresh-Token; der Agent verliert sofort den Zugriff. Bei Microsoft wird nichts widerrufen (Zustimmung bleibt; die Person kann sie unter https://myapplications.microsoft.com zurückziehen). |
 
 ```ts
 PersonalM365 = { enabled: boolean; calendarRead: boolean; calendarWrite: boolean; mailRead: boolean; mailSend: boolean; mailDraft: boolean;
@@ -122,9 +122,9 @@ Tokens verlassen den Server nie, auch nicht maskiert.
 | Methode & Pfad | Zweck |
 |---|---|
 | `GET /integrations/m365/connect/:token` | Landeseite des Links: wer, welcher Agent, welche Bereiche. Ändert nichts (Link-Vorschauen der Chat-Apps). 410, wenn abgelaufen oder benutzt. |
-| `POST /integrations/m365/connect/:token` | Startet die Anmeldung: Zustand (state, nonce, PKCE-Verifier) serverseitig in `integration_oauth_flows`, Cookie `zorma_integration_state` (nur state, SameSite=Lax, Pfad `/api/v1/integrations/m365`), 302 zu Microsoft. |
+| `POST /integrations/m365/connect/:token` | Startet die Anmeldung: Zustand (state, nonce, PKCE-Verifier) serverseitig in `integration_oauth_flows`, Cookie `zorma_integration_state` (nur state, SameSite=Lax, Pfad `/api/v1/integrations/m365`, Secure bei `https:`-Adresse des Dashboards), 302 zu Microsoft mit `prompt=select_account`. 403, wenn `Origin` bzw. `Sec-Fetch-Site` nicht zur Adresse des Dashboards passen. |
 | `GET /integrations/m365/callback` | Rücksprung von Microsoft. Verbraucht den Zustand genau einmal, prüft ID-Token und Identität. Ergebnis: verbunden, Bestätigungsseite oder Fehler (400/403/409/410). |
-| `POST /integrations/m365/confirm` | Formular der Bestätigungsseite (`token`, `action=confirm\|cancel`), nur mit passendem Cookie, genau einmal. |
+| `POST /integrations/m365/confirm` | Formular der Bestätigungsseite (`token`, `action=confirm\|cancel`), nur mit passendem Cookie, genau einmal. Herkunftsprüfung wie oben. |
 
 ```ts
 SpeechSettings = {
@@ -194,7 +194,8 @@ Ein Agent bekommt `web_search` nur, wenn `Agent.webSearchEnabled` **und** `webSe
 
 ## Nutzer & Gruppen
 
-- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId}[], groups: {id, name}[], createdAt }[]`
+- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId, displayName, linkedAt, noticeUndelivered}[], groups: {id, name}[], createdAt }[]`
+  - `linkedAt`: seit wann das Chat-Konto mit der Person verknüpft ist (Microsoft 365 erst 24 h danach, siehe betrieb.md). `noticeUndelivered`: Der Sicherheitshinweis zu dieser neuen Verknüpfung hat keinen bisherigen Chat der Person erreicht.
 - `POST /users` `{ displayName, email?, role? }` → User
 - `PATCH /users/:id` `{ displayName?, email?, role?, password? /* setzt das Passwort für Dashboard (nur Admins) und App (alle Nutzer), mind. 10 Zeichen */ }` → User
 - `DELETE /users/:id` → 204 (eigener Account: 400)

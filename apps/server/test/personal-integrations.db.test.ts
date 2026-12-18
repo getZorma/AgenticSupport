@@ -62,7 +62,7 @@ const idToken = (payload: Record<string, unknown>) => {
   return `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
 };
 /** Wer sich beim nächsten Code-Tausch „anmeldet“, und mit welcher nonce (aus der Authorize-URL). */
-let login: { oid: string; email: string; nonce: string } = { oid: "", email: "", nonce: "" };
+let login: { oid: string; email: string; nonce: string; graph?: Record<string, unknown> } = { oid: "", email: "", nonce: "" };
 const tokenRequests: URLSearchParams[] = [];
 const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const u = String(input);
@@ -80,13 +80,13 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
       id_token: idToken({ iss: `https://login.microsoftonline.com/${TENANT}/v2.0`, aud: CLIENT, tid: TENANT, oid: login.oid, nonce: login.nonce, name: "Microsoft-Person", preferred_username: login.email, iat: now, nbf: now, exp: now + 3600 }),
     });
   }
-  if (u.includes("/me?")) return json({ userPrincipalName: login.email, mail: login.email });
+  if (u.includes("/me?")) return json(login.graph ?? { id: login.oid, userPrincipalName: login.email, mail: login.email, userType: "Member" });
   return json({ error: { message: `unerwartet: ${u}` } }, 404);
 }) as typeof fetch;
 
 let sql: Sql;
 let app: ReturnType<typeof createApp>;
-const ids = { anna: "", ben: "", carl: "", dora: "", eve: "", agent: "" };
+const ids = { anna: "", ben: "", carl: "", dora: "", eve: "", frank: "", gina: "", agent: "" };
 const mail = (n: string) => `${n}-${tag}@firma.test`;
 
 before(async () => {
@@ -102,6 +102,8 @@ before(async () => {
   ids.carl = await user("Carl Ohnemail", null, null);
   ids.dora = await user("Dora Dritte", mail("dora"), null);
   ids.eve = await user("Eve Doppelt", mail("eve"), `oid-ben-${tag}`);
+  ids.frank = await user("Frank Fremd", mail("frank"), null);
+  ids.gina = await user("Gina Gast", mail("gina"), null);
   const [agent] = await sql<{ id: string }[]>`
     insert into agents (slug, name, visibility, owner_user_id, retrieval_mode, instructions) values (${`pi-${tag}`}, 'Annas Assistent', 'personal', ${ids.anna}, 'off', '') returning id`;
   ids.agent = agent!.id;
@@ -120,8 +122,8 @@ const newLink = async (userId: string) => (await store().createLink(userId, ids.
 const cookieOf = (res: Response) => /zorma_integration_state=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1];
 
 /** Link öffnen, Start klicken, bei Microsoft als `who` anmelden, Rücksprung. */
-async function connect(userId: string, who: { oid: string; email: string }, opts: { cookie?: string | null } = {}) {
-  const token = await newLink(userId);
+async function connect(userId: string, who: { oid: string; email: string; graph?: Record<string, unknown> }, opts: { cookie?: string | null; origin?: { channel: string; externalId: string } } = {}) {
+  const token = (await store().createLink(userId, ids.agent, "m365", undefined, opts.origin)).token;
   const start = await app.request(`/api/v1/integrations/m365/connect/${token}`, { method: "POST" });
   assert.equal(start.status, 302);
   const location = new URL(start.headers.get("location")!);
@@ -153,7 +155,8 @@ test("Link-Seite: GET ist idempotent (Vorschau-Bots), Start per POST mit PKCE, o
   assert.match(location.searchParams.get("scope")!, /offline_access.*Calendars\.Read.*Mail\.Read.*Mail\.Send/);
   assert.equal(location.searchParams.get("login_hint"), mail("anna"));
   assert.equal(location.searchParams.get("code_challenge_method"), "S256");
-  assert.match(start.headers.get("set-cookie")!, /zorma_integration_state=.*Path=\/api\/v1\/integrations\/m365.*HttpOnly.*SameSite=Lax/i);
+  assert.equal(location.searchParams.get("prompt"), "select_account", "immer die Kontoauswahl");
+  assert.match(start.headers.get("set-cookie")!, /zorma_integration_state=.*Path=\/api\/v1\/integrations\/m365.*HttpOnly.*Secure.*SameSite=Lax/i);
   // Der state liegt serverseitig als Hash, nicht im Klartext
   const [flow] = await sql<{ id: string; secret: string }[]>`select id, secret from integration_oauth_flows where user_id = ${ids.anna} order by created_at desc limit 1`;
   assert.notEqual(flow!.id, location.searchParams.get("state"));
@@ -270,6 +273,56 @@ test("Admin-API: Einstellungen, Liste ohne Tokens, Trennen; nur mit Anmeldung", 
   assert.equal(del.status, 204);
   assert.equal(await rowFor(ids.anna), undefined);
   assert.equal((await app.request(`/api/v1/integrations/m365/connections/${anna.id}`, { method: "DELETE", headers: admin })).status, 404);
+});
+
+test("Formulare nur von den Verbindungsseiten selbst: fremde Origin bzw. Sec-Fetch-Site → 403, eigene Adresse → weiter", { skip }, async () => {
+  const token = await newLink(ids.dora);
+  const post = (headers: Record<string, string>) => app.request(`/api/v1/integrations/m365/connect/${token}`, { method: "POST", headers });
+  const foreign: Record<string, string>[] = [{ origin: "https://boese.example" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site", origin: DASH }, { origin: "null" }];
+  for (const headers of foreign) {
+    const res = await post(headers);
+    assert.equal(res.status, 403, JSON.stringify(headers));
+    assert.match(await res.text(), /nicht von der Verbindungsseite/);
+  }
+  assert.equal((await sql`select 1 from integration_oauth_flows where link_token_hash = ${(await import("@zorma/core")).linkTokenHash(token)}`).length, 0, "nichts gestartet");
+  const ok = await post({ origin: DASH, "sec-fetch-site": "same-origin" });
+  assert.equal(ok.status, 302);
+  // Die Seiten schicken die eigene Origin mit (sonst käme bei no-referrer „Origin: null“)
+  const page = await app.request(`/api/v1/integrations/m365/connect/${await newLink(ids.dora)}`);
+  assert.equal(page.headers.get("referrer-policy"), "same-origin");
+  const confirm = await app.request("/api/v1/integrations/m365/confirm", { method: "POST", headers: { origin: "https://boese.example" }, body: new URLSearchParams({ token: "x" }) });
+  assert.equal(confirm.status, 403);
+});
+
+test("Zuordnung über Graph /me statt ID-Token: passender preferred_username reicht nicht; Gastkonten abgelehnt", { skip }, async () => {
+  // ID-Token behauptet Franks Adresse, Graph kennt das Konto aber als jemand anderen
+  const spoofed = await connect(ids.frank, { oid: `oid-frank-${tag}`, email: mail("frank"), graph: { id: `oid-frank-${tag}`, userPrincipalName: `mallory-${tag}@firma.test`, mail: null, userType: "Member" } });
+  assert.equal(spoofed.res.status, 403, spoofed.html);
+  assert.match(spoofed.html, /passt nicht zu Frank Fremd/);
+  assert.equal(await rowFor(ids.frank), undefined);
+
+  // Umgekehrt: Graph-Postfach passt, preferred_username nicht → Bestätigungsseite mit der Adresse aus Graph
+  const viaGraph = await connect(ids.frank, { oid: `oid-frank-${tag}`, email: `alias-${tag}@firma.test`, graph: { id: `oid-frank-${tag}`, userPrincipalName: `frank.f-${tag}@firma.test`, mail: mail("frank").toUpperCase(), userType: "Member" } });
+  assert.equal(viaGraph.res.status, 200, viaGraph.html);
+  assert.match(viaGraph.html, /Verbindung bestätigen/);
+  assert.ok(viaGraph.html.includes(mail("frank")));
+
+  const guest = await connect(ids.gina, { oid: `oid-gina-${tag}`, email: mail("gina"), graph: { id: `oid-gina-${tag}`, userPrincipalName: `gina_extern.example#EXT#@firma.test`, mail: mail("gina"), userType: "Guest" } });
+  assert.equal(guest.res.status, 403);
+  assert.match(guest.html, /Gastkonten/);
+  assert.equal(await rowFor(ids.gina), undefined);
+
+  const mismatch = await connect(ids.gina, { oid: `oid-gina-${tag}`, email: mail("gina"), graph: { id: `oid-anders-${tag}`, userPrincipalName: mail("gina"), mail: mail("gina") } });
+  assert.equal(mismatch.res.status, 403);
+  assert.match(mismatch.html, /widersprüchliche Angaben/);
+});
+
+test("Verbindung merkt sich das Chat-Konto, aus dem der Link angefordert wurde", { skip }, async () => {
+  const r = await connect(ids.anna, { oid: `oid-anna-${tag}`, email: mail("anna") }, { origin: { channel: "telegram", externalId: `tg-anna-${tag}` } });
+  assert.equal(r.res.status, 200, r.html);
+  const [row] = await sql<{ connectedChannel: string; connectedExternalId: string }[]>`
+    select connected_channel, connected_external_id from user_integrations where user_id = ${ids.anna} and provider = 'm365'`;
+  assert.deepEqual({ ...row }, { connectedChannel: "telegram", connectedExternalId: `tg-anna-${tag}` });
 });
 
 test("Wechsel von Tenant oder App löscht alle persönlichen Microsoft-Verbindungen", { skip }, async () => {

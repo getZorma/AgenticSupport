@@ -221,7 +221,8 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       email: { userId: user.id, conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId, ...(msg.conversationType === "group" ? { group: true } : {}) },
       // Persönliche Integrationen: handelnde Person und Art des Chats (Gruppenchat → nie Zugriff auf Mails/Kalender)
-      actor: { userId: user.id, conversationType: msg.conversationType },
+      // Nur hier (Mensch schreibt selbst) und bei Bestätigungen – nie in Läufen für Anfragen anderer (integrations.ts)
+      actor: { userId: user.id, conversationType: msg.conversationType, origin: "human-direct", channel: msg.channel, externalId: msg.channelUserId },
     });
     const replyId = await sql.begin(async (tx) => {
       if (log?.userMessageId) {

@@ -28,6 +28,7 @@ import {
   type ComputerPromptInfo,
 } from "./computer-use.ts";
 import {
+  CONFIRMATION_TTL_MS,
   confirmationRequest,
   confirmationSummary,
   grantCovers,
@@ -40,10 +41,10 @@ import {
 } from "./confirmations.ts";
 import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
-import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
+import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webArgsFromConfirmation, webConfirmation, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
 import type { WebSettings } from "./web-settings.ts";
 import { personalIntegrationGate, personalM365Access, sqlIntegrationStore, type IntegrationActor, type IntegrationStore, type PersonalM365Access } from "./integrations.ts";
-import { M365_CONFIRM_TOOLS, M365_SERVER, M365_TOOL_NAMES, m365Prompt, M365Tools, m365ToolsFor, type M365ToolDeps } from "./m365-tools.ts";
+import { M365_CONFIRM_TOOLS, M365_SERVER, M365_TAINT_CONFIRM_TOOLS, M365_TOOL_NAMES, m365Prompt, M365Tools, m365ToolsFor, type M365ToolDeps } from "./m365-tools.ts";
 
 /** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
 export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
@@ -416,6 +417,9 @@ const M365_TAINT_REMINDER_RESULT =
 const M365_TAINT_TOOL_RESULT =
   "Nicht ausgeführt: In diesem Lauf wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Tools, die etwas verändern können, " +
   "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
+const M365_TAINT_WEB_RESULT =
+  "Nicht ausgeführt: In diesem Lauf wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Webabrufe und Websuchen die Bestätigung der Person per Button " +
+  "(über Adresse oder Suchanfrage könnten sonst private Daten nach außen gehen) – in diesem Lauf ist das nicht möglich. Sag ehrlich, dass nichts abgerufen wurde.";
 const M365_TAINT_DISCONNECT_RESULT =
   "Nicht ausgeführt: In dieser Anfrage wurden fremde Inhalte gelesen (E-Mails, Kalender oder Internet). Trennen geht dann nur, wenn die Person es in ihrer nächsten Nachricht selbst verlangt.";
 
@@ -481,13 +485,27 @@ async function runLoop(
   let webRead = false;
   // Dasselbe für Inhalte aus Mails und Kalendern (persönliche Integration Microsoft 365)
   let m365Read = false;
+  // Nach der Bestätigung abgerufene Adressen: Weiterlesen derselben Seite (offset) braucht keine neue Bestätigung
+  const approvedWebUrls = new Set<string>();
   const m365 = ctx.m365?.tools;
   const toolTrace: ChatMessage[] = [];
+  /** Webabruf ohne Bestätigung trotz Mailinhalten: Adresse steht wörtlich in der Nachricht der Person oder wurde schon bestätigt. */
+  const webTargetApproved = (fn: string, raw: string): boolean => {
+    if (fn !== "web_fetch") return false;
+    const url = parseArguments(raw)?.url;
+    if (typeof url !== "string" || !url.trim()) return false;
+    if (!input.resume && input.text.includes(url.trim())) return true;
+    try {
+      return approvedWebUrls.has(new URL(url.trim()).href.replaceAll("`", "%60"));
+    } catch {
+      return false;
+    }
+  };
 
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm }) } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -525,9 +543,36 @@ async function runLoop(
         ? "Die Person hat die Nutzung des Computers für diese Anfrage per Button freigegeben. Führe die Aufgabe aus dem Gespräch jetzt aus und berichte ehrlich, was der Bildschirm zeigt."
         : "Die Person hat die Nutzung des Computers per Button bestätigt, aber der Computer ist nicht mehr verfügbar. Das Ergebnis steht oben. Sag der Person ehrlich, dass nichts ausgeführt wurde.",
     });
+  } else if (input.resume && isWebResume(input.resume)) {
+    // Bestätigter Webabruf bzw. bestätigte Websuche nach gelesenen Mails: genau die angezeigte Adresse bzw. Anfrage
+    const { resume } = input;
+    // Gehalten wurde der Aufruf, weil vorher Mails oder Termine gelesen wurden – der Verlauf gilt weiter als fremd
+    m365Read = true;
+    let result: string;
+    let ok = false;
+    if (!web) {
+      result = "Der Internet-Zugriff ist für diesen Agenten nicht mehr freigegeben. Es wurde nichts abgerufen.";
+      log.push({ name: resume.functionName, server: WEB_SERVER, ok: false, ms: 0 });
+    } else {
+      const r = await web.call(resume.functionName, webArgsFromConfirmation(resume.functionName, resume.arguments), AbortSignal.timeout(WEB_RUN_BUDGET_MS));
+      webRead = true;
+      result = r.text;
+      ok = r.ok;
+      for (const source of r.sources) sources.addWeb(source);
+      if (resume.functionName === "web_fetch" && typeof resume.arguments.url === "string") approvedWebUrls.add(resume.arguments.url);
+      log.push(web.log.at(-1)!);
+    }
+    toolCalls++;
+    await resume.onExecuted?.({ text: ok ? "Abgerufen." : result, ok });
+    messages.push(...toolCallTrace(resume.functionName, resume.arguments, result), {
+      role: "system",
+      content: `Die Person hat ${resume.functionName} per Button bestätigt, das Ergebnis steht oben. Beantworte damit die Anfrage aus dem Gespräch.`,
+    });
   } else if (input.resume && isM365Resume(input.resume)) {
     // Bestätigter Microsoft-365-Aufruf: Die Zugriffsregel wird hier erneut geprüft (M365Tools.execute), Argumente ebenso
     const { resume } = input;
+    // Der Verlauf kann Inhalte aus Mails und Kalender enthalten – Sperren wie nach dem Lesen
+    m365Read = true;
     let result: string;
     let ok = false;
     if (!m365) {
@@ -715,6 +760,39 @@ async function runLoop(
         if (ok) emailsDelivered++;
         else lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
+      } else if (web && m365Read && WEB_TOOL_NAMES.includes(call.function.name) && !webTargetApproved(call.function.name, call.function.arguments)) {
+        // Nach Mails/Kalender: Über Adresse oder Suchanfrage könnten private Daten nach außen gehen – nur nach Bestätigung,
+        // bei der die Person die vollständige Adresse bzw. Anfrage sieht. Ausnahme: Adresse steht wörtlich in ihrer Nachricht.
+        const fn = call.function.name;
+        const args = parseArguments(call.function.arguments);
+        const prepared = args
+          ? webConfirmation(fn, args, ctx.web!.settings, { requesterFirstName, ...(input.confirm?.group ? { group: true } : {}), ttlMinutes: CONFIRMATION_TTL_MS / 60_000 })
+          : ({ ok: false, text: "Fehler: Ungültige Argumente – erwartet wird ein JSON-Objekt." } as const);
+        if (!prepared.ok) {
+          result = prepared.text;
+          log.push({ name: fn, server: WEB_SERVER, ok: false, ms: 0 });
+        } else if (!input.confirm) {
+          result = M365_TAINT_WEB_RESULT;
+          log.push({ name: fn, server: WEB_SERVER, ok: false, ms: 0, confirm: "blocked" });
+        } else {
+          const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+          const { id, expiresAt } = await store.create({
+            userId: input.confirm.userId,
+            conversationId: input.confirm.conversationId,
+            agentId: agent.id,
+            spaceIds: input.spaceIds,
+            serverId: null,
+            serverSlug: WEB_SERVER,
+            toolName: fn,
+            functionName: fn,
+            toolCallId: call.id,
+            arguments: prepared.args,
+            summary: prepared.summary,
+          });
+          held.push({ id, summary: prepared.summary, expiresAt });
+          result = PENDING_RESULT;
+          log.push({ name: fn, server: WEB_SERVER, ok: true, ms: 0, confirm: "pending" });
+        }
       } else if (web && WEB_TOOL_NAMES.includes(call.function.name)) {
         // Fehler kommen als Text zurück; ob das einzelne Tool freigegeben ist, prüft WebTools selbst
         // Zeitbudget ab Beginn des Laufs: Danach bricht der laufende Abruf ab, weitere starten nicht mehr
@@ -734,8 +812,9 @@ async function runLoop(
         if (fn === "m365_trennen" && (webRead || m365Read)) {
           result = M365_TAINT_DISCONNECT_RESULT;
           log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0 });
-        } else if (M365_CONFIRM_TOOLS.includes(fn)) {
-          // Termine anlegen/ändern/absagen, Mails senden: nie direkt, immer erst nach der Bestätigung der Person
+        } else if (M365_CONFIRM_TOOLS.includes(fn) || (M365_TAINT_CONFIRM_TOOLS.includes(fn) && (webRead || m365Read))) {
+          // Termine anlegen/ändern/absagen, Mails senden: nie direkt, immer erst nach der Bestätigung der Person.
+          // Entwürfe nach fremden Inhalten ebenso – sonst könnte eine Mail einen Entwurf mit Daten an Fremde vorbereiten lassen.
           if (!input.confirm) {
             result = UNCONFIRMABLE_RESULT;
             log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0, confirm: "blocked" });
@@ -767,15 +846,21 @@ async function runLoop(
         } else {
           const r = await m365.call(fn, call.function.arguments);
           result = r.text;
-          if (r.untrusted) m365Read = true;
+          if (r.untrusted) {
+            m365Read = true;
+            // Eine vorher erteilte Freigabe des Computers gilt nach fremden Inhalten nicht weiter
+            computerGranted = false;
+          }
           log.push(m365.log.at(-1)!);
         }
       } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const { computer } = session;
-        const holdExec = fn === "computer_exec" && computer.allowShell && computer.requireConfirmation && typeof args?.command === "string";
-        const holdUse = fn !== "computer_exec" && computer.requireConfirmation && !computerGranted && !!args;
+        // Nach gelesenen Mails oder Terminen immer bestätigen – auch wenn der Computer sonst keine Bestätigung verlangt
+        const confirmComputer = computer.requireConfirmation || m365Read;
+        const holdExec = fn === "computer_exec" && computer.allowShell && confirmComputer && typeof args?.command === "string";
+        const holdUse = fn !== "computer_exec" && confirmComputer && !computerGranted && !!args;
         if (++computerCalls > COMPUTER_MAX_CALLS_PER_STEP) {
           result = `Nicht ausgeführt: höchstens ${COMPUTER_MAX_CALLS_PER_STEP} Computer-Aktionen pro Zug. Sieh dir erst den Bildschirm an.`;
           log.push({ name: fn, server: COMPUTER_SERVER, ok: false, ms: 0 });
@@ -898,9 +983,15 @@ function isComputerResume(resume: ResumeCall): boolean {
   );
 }
 
-/** Fortsetzung nach der Bestätigung eines Microsoft-365-Aufrufs (Termin, Mail). */
+/** Fortsetzung nach der Bestätigung eines Microsoft-365-Aufrufs (Termin, Mail, Entwurf). */
 function isM365Resume(resume: ResumeCall): boolean {
-  return resume.expect.serverId === null && M365_CONFIRM_TOOLS.includes(resume.expect.toolName) && resume.functionName === resume.expect.toolName;
+  const tools = [...M365_CONFIRM_TOOLS, ...M365_TAINT_CONFIRM_TOOLS];
+  return resume.expect.serverId === null && tools.includes(resume.expect.toolName) && resume.functionName === resume.expect.toolName;
+}
+
+/** Fortsetzung nach der Bestätigung eines Webabrufs bzw. einer Websuche (nach gelesenen Mails). */
+function isWebResume(resume: ResumeCall): boolean {
+  return resume.expect.serverId === null && WEB_TOOL_NAMES.includes(resume.expect.toolName) && resume.functionName === resume.expect.toolName;
 }
 
 /** Hat der Lauf Inhalte aus Mails oder Kalendern gelesen bzw. Microsoft-365-Tools genutzt? Dann keine Link-Vorschauen. */

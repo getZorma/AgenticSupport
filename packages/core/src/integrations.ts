@@ -26,21 +26,44 @@ import type { SecretBox } from "./secrets.ts";
 export const M365_PROVIDER = "m365";
 /** So lange gilt ein Link zum Verbinden. */
 export const INTEGRATION_LINK_TTL_MS = 15 * 60_000;
+/**
+ * So lange muss ein Kanal-Konto mit der Person verknüpft sein, bevor es an Kalender und Mails kommt – es sei denn, die
+ * Verbindung zu Microsoft wurde aus genau diesem Kanal-Konto heraus hergestellt. Schutz gegen fremd eingelöste Codes.
+ */
+export const IDENTITY_GRACE_MS = 24 * 60 * 60_000;
+/** Höchstdauer der Token-Anfrage, während die Zeile der Verbindung gesperrt ist. */
+const REFRESH_TIMEOUT_MS = 8_000;
+/** OAuth-Fehler beim Erneuern, nach denen nur ein neues Verbinden hilft. */
+const INVALIDATING_OAUTH_ERRORS = new Set(["invalid_grant", "interaction_required", "consent_required", "login_required"]);
 
 // ---- Zugriffsregel --------------------------------------------------------------------------------------------------
 
 /**
- * Wer handelt in diesem Lauf, und wo? Ohne diese Angabe (Test-Chat im Dashboard, unbekannte Herkunft) gibt es keinen
- * Zugriff auf persönliche Integrationen. Das Feature „Inter-Agent-Kommunikation“ setzt hier den Besitzer des Agenten ein.
+ * Wer handelt in diesem Lauf, und wo? Gesetzt wird das NUR, wenn ein Mensch selbst in seinem Chat schreibt bzw. eine
+ * Bestätigung anklickt (router.ts, confirmation-flow.ts). Ohne diese Angabe (Test-Chat im Dashboard, Erinnerungen,
+ * automatische Läufe) gibt es keinen Zugriff auf persönliche Integrationen.
+ *
+ * Läufe, die Anfragen anderer Agenten bzw. anderer Personen bearbeiten (z. B. Inter-Agent-Kommunikation), setzen KEIN
+ * actor – auch nicht den Besitzer des Agenten. Sonst könnte jemand über den Agenten eines anderen dessen Mails lesen
+ * lassen (Confused Deputy). `origin` ist deshalb Pflicht und wird von der Zugriffsregel verlangt.
  */
-export type IntegrationActor = { userId: string; conversationType: "direct" | "group" };
+export type IntegrationActor = {
+  userId: string;
+  conversationType: "direct" | "group";
+  /** Herkunft des Laufs: nur „ein Mensch schreibt bzw. bestätigt selbst in seinem Chat“ bekommt Zugriff. */
+  origin: "human-direct";
+  /** Kanal-Konto, über das die Person schreibt (channel_identities) – für die Wartezeit neu verknüpfter Konten. */
+  channel: string;
+  externalId: string;
+};
 
-export type PersonalAccessDenial = "no-actor" | "agent-disabled" | "not-personal" | "not-owner" | "not-direct" | "feature-disabled" | "not-configured";
+export type PersonalAccessDenial = "no-actor" | "not-human" | "agent-disabled" | "not-personal" | "not-owner" | "not-direct" | "feature-disabled" | "not-configured";
 
 export type PersonalIntegrationGate = { ok: true } | { ok: false; reason: PersonalAccessDenial; message: string };
 
 const DENIAL_TEXT: Record<PersonalAccessDenial, string> = {
   "no-actor": "In diesem Lauf ist nicht bekannt, wer fragt.",
+  "not-human": "Dieser Lauf wurde nicht von der Person selbst in ihrem Chat ausgelöst.",
   "agent-disabled": "Der Agent ist deaktiviert.",
   "not-personal": "Persönliche Integrationen gibt es nur für persönliche Agenten.",
   "not-owner": "Nur die Besitzerin bzw. der Besitzer des persönlichen Agenten hat Zugriff.",
@@ -69,6 +92,7 @@ export function personalIntegrationGate(
   settings: { m365?: M365Settings; personalM365?: PersonalM365Settings },
 ): PersonalIntegrationGate {
   if (!actor?.userId) return deny("no-actor");
+  if (actor.origin !== "human-direct" || !actor.channel || !actor.externalId) return deny("not-human");
   if (!agent.enabled) return deny("agent-disabled");
   if (agent.visibility !== "personal") return deny("not-personal");
   if (!agent.ownerUserId || agent.ownerUserId !== actor.userId) return deny("not-owner");
@@ -88,15 +112,21 @@ export type PersonalM365Access =
       allowed: PersonalM365Areas;
       /** Wirksame Bereiche: erlaubt UND in einer aktiven Verbindung erteilt. Ohne aktive Verbindung alle false. */
       areas: PersonalM365Areas;
+      /**
+       * Das Kanal-Konto, über das die Person schreibt, ist erst kürzlich verknüpft (und die Verbindung stammt nicht von
+       * dort): keine Bereiche, nur „verbinden“. `message` erklärt der Person, warum.
+       */
+      identityHold: { until: Date | null; message: string } | null;
     };
 
 /**
  * Zugriffsregel samt Verbindung (Bedingung e). Mit `agentId` wird der Agent frisch geladen – so greifen Änderungen
  * (Sichtbarkeit, Besitzer, deaktiviert) auch zwischen Anbieten und Ausführen bzw. vor einer bestätigten Ausführung.
- * Exportiert für andere Abläufe, die im Namen des Besitzers handeln (z. B. Anfragen anderer Agenten).
+ * Läufe, die Anfragen anderer Agenten oder Personen bearbeiten, rufen das NIE mit dem Besitzer als actor auf (siehe
+ * IntegrationActor) – sie bekommen keinen Zugriff auf persönliche Integrationen.
  */
 export async function personalM365Access(
-  deps: { store: IntegrationStore; settings: { get(): { m365?: M365Settings; personalM365?: PersonalM365Settings } } },
+  deps: { store: IntegrationStore; settings: { get(): { m365?: M365Settings; personalM365?: PersonalM365Settings } }; now?: () => Date },
   agent: Pick<Agent, "visibility" | "ownerUserId" | "enabled"> | { id: string },
   actor: IntegrationActor | undefined,
 ): Promise<PersonalM365Access> {
@@ -107,8 +137,32 @@ export async function personalM365Access(
   if (!gate.ok) return { ok: false, reason: gate.reason, message: gate.message };
   const allowed = allowedAreas(settings.personalM365 ?? personalM365SettingsSchema.parse({}));
   const connection = (await deps.store.connection(actor!.userId, M365_PROVIDER)) ?? null;
-  const areas = connection?.status === "active" ? intersectAreas(allowed, areasFromScopes(connection.scopes)) : noAreas();
-  return { ok: true, connection, allowed, areas };
+  const identityHold = connection ? await holdForIdentity(deps.store, actor!, connection, (deps.now?.() ?? new Date()).getTime()) : null;
+  const areas = connection?.status === "active" && !identityHold ? intersectAreas(allowed, areasFromScopes(connection.scopes)) : noAreas();
+  return { ok: true, connection, allowed, areas, identityHold };
+}
+
+/**
+ * Wartezeit für neu verknüpfte Kanal-Konten: Wer (z. B. mit einem fremden Code) ein Chat-Konto an eine Person hängt, kommt
+ * erst nach IDENTITY_GRACE_MS an deren Kalender und Mails – die Person bekommt in ihren bisherigen Chats einen Hinweis
+ * (housekeeping.ts) und kann reagieren. Sofort geht es nur, wenn die Verbindung aus genau diesem Kanal-Konto heraus
+ * hergestellt wurde: Dafür musste sich die Person bei Microsoft mit dem eigenen Konto anmelden.
+ */
+async function holdForIdentity(store: IntegrationStore, actor: IntegrationActor, connection: IntegrationConnection, now: number): Promise<{ until: Date | null; message: string } | null> {
+  if (connection.connectedChannel === actor.channel && connection.connectedExternalId === actor.externalId) return null;
+  const linkedAt = await store.identityLinkedAt(actor.userId, actor.channel, actor.externalId);
+  if (!linkedAt) {
+    return { until: null, message: "Dieses Chat-Konto ist nicht (mehr) mit dem Konto der Person verknüpft. Kalender und Mails gibt es hier deshalb nicht." };
+  }
+  const until = new Date(new Date(linkedAt).getTime() + IDENTITY_GRACE_MS);
+  if (until.getTime() <= now) return null;
+  return {
+    until,
+    message:
+      "Dieses Chat-Konto wurde erst vor Kurzem mit dem Konto der Person verknüpft. Aus Sicherheitsgründen kommt es erst 24 Stunden danach an Kalender und Mails " +
+      "– damit niemand mit einem fremden Zugangscode an private Daten kommt. Sofort geht es, wenn die Person ihr Microsoft-Konto von hier aus neu verbindet (m365_verbinden); " +
+      "dafür meldet sie sich bei Microsoft mit ihrem eigenen Konto an.",
+  };
 }
 
 // ---- Speicher -------------------------------------------------------------------------------------------------------
@@ -126,11 +180,18 @@ export type IntegrationConnection = {
   lastError: string | null;
   connectedAt: Date;
   lastUsedAt: Date | null;
+  /** Kanal-Konto, aus dem heraus die Verbindung hergestellt wurde (Link aus diesem Chat); null = unbekannt. */
+  connectedChannel: string | null;
+  connectedExternalId: string | null;
 };
 
-export type NewIntegrationConnection = Pick<IntegrationConnection, "userId" | "provider" | "externalId" | "accountName" | "accountEmail" | "accountDisplayName" | "scopes"> & {
-  refreshToken: string;
-};
+export type NewIntegrationConnection = Pick<IntegrationConnection, "userId" | "provider" | "externalId" | "accountName" | "accountEmail" | "accountDisplayName" | "scopes"> &
+  Partial<Pick<IntegrationConnection, "connectedChannel" | "connectedExternalId">> & {
+    refreshToken: string;
+  };
+
+/** Kanal-Konto, aus dessen Chat ein Link zum Verbinden angefordert wurde. */
+export type IntegrationOrigin = { channel: string; externalId: string };
 
 export type IntegrationLink = { userId: string; agentId: string | null; provider: string; expiresAt: Date };
 
@@ -156,11 +217,18 @@ export type IntegrationStore = {
   /** Legt die Verbindung an bzw. ersetzt die bisherige der Person. Wirft IntegrationError (409), wenn das Konto schon jemand anderem gehört. */
   save(c: NewIntegrationConnection): Promise<IntegrationConnection>;
   touch(connectionId: string): Promise<void>;
-  markInvalid(connectionId: string, error: string): Promise<void>;
+  /**
+   * Markiert die Verbindung als ungültig – aber nur, wenn sie nicht neuer ist als `connectedAt` (die gelesene). Hat die
+   * Person inzwischen neu verbunden, bleibt die neue Verbindung unberührt.
+   */
+  markInvalid(connectionId: string, error: string, connectedAt: Date): Promise<void>;
   /** Löscht die Verbindung der Person. true, wenn es eine gab. */
   remove(userId: string, provider: string): Promise<boolean>;
-  createLink(userId: string, agentId: string | null, provider: string, ttlMs?: number): Promise<{ token: string; expiresAt: Date }>;
+  /** `origin`: Chat-Konto, in dem der Link angefordert wurde – die Verbindung merkt es sich (Wartezeit, holdForIdentity). */
+  createLink(userId: string, agentId: string | null, provider: string, ttlMs?: number, origin?: IntegrationOrigin): Promise<{ token: string; expiresAt: Date }>;
   agent(id: string): Promise<Agent | undefined>;
+  /** Seit wann ist das Kanal-Konto mit dieser Person verknüpft? undefined = gar nicht (mehr). */
+  identityLinkedAt(userId: string, channel: string, externalId: string): Promise<Date | undefined>;
 };
 
 export const linkTokenHash = (token: string) => createHash("sha256").update(`zorma-integration-link:${token}`).digest("hex");
@@ -168,7 +236,8 @@ export const linkTokenHash = (token: string) => createHash("sha256").update(`zor
 export const refreshTokenContext = (userId: string, provider: string) => `user_integrations:${userId}:${provider}`;
 
 const CONNECTION_COLUMNS = (sql: Sql) =>
-  sql`id, user_id, provider, external_id, account_name, account_email, account_display_name, scopes, status, last_error, connected_at, last_used_at`;
+  sql`id, user_id, provider, external_id, account_name, account_email, account_display_name, scopes, status, last_error, connected_at, last_used_at,
+      connected_channel, connected_external_id`;
 
 const DUPLICATE_ACCOUNT = "Dieses Microsoft-Konto ist bereits mit einer anderen Person verbunden.";
 
@@ -181,6 +250,8 @@ export function sqlIntegrationStore(sql: Sql, box: SecretBox): IntegrationStore 
     },
     async withRefreshToken(connectionId, fn) {
       return sql.begin(async (tx) => {
+        // Nicht ewig auf eine Sperre warten (Server und Worker erneuern gleichzeitig); die Token-Anfrage selbst ist kurz begrenzt
+        await tx`set local lock_timeout = '15s'`;
         const [row] = await tx<{ userId: string; provider: string; refreshToken: string; status: string }[]>`
           select user_id, provider, refresh_token, status from user_integrations where id = ${connectionId} for update`;
         if (!row || row.status !== "active") throw new IntegrationInvalidError("Die Verbindung besteht nicht mehr.");
@@ -201,12 +272,14 @@ export function sqlIntegrationStore(sql: Sql, box: SecretBox): IntegrationStore 
       if (taken) throw new IntegrationError(DUPLICATE_ACCOUNT, 409);
       try {
         const [row] = await sql<IntegrationConnection[]>`
-          insert into user_integrations (user_id, provider, external_id, account_name, account_email, account_display_name, scopes, refresh_token)
+          insert into user_integrations (user_id, provider, external_id, account_name, account_email, account_display_name, scopes, refresh_token,
+                                         connected_channel, connected_external_id)
           values (${c.userId}, ${c.provider}, ${c.externalId}, ${c.accountName}, ${c.accountEmail}, ${c.accountDisplayName}, ${c.scopes}::text[],
-                  ${box.encryptBound(c.refreshToken, refreshTokenContext(c.userId, c.provider))})
+                  ${box.encryptBound(c.refreshToken, refreshTokenContext(c.userId, c.provider))}, ${c.connectedChannel ?? null}, ${c.connectedExternalId ?? null})
           on conflict (user_id, provider) do update set
             external_id = excluded.external_id, account_name = excluded.account_name, account_email = excluded.account_email,
             account_display_name = excluded.account_display_name, scopes = excluded.scopes, refresh_token = excluded.refresh_token,
+            connected_channel = excluded.connected_channel, connected_external_id = excluded.connected_external_id,
             status = 'active', last_error = null, connected_at = now(), last_used_at = null, updated_at = now()
           returning ${CONNECTION_COLUMNS(sql)}`;
         return row!;
@@ -219,21 +292,31 @@ export function sqlIntegrationStore(sql: Sql, box: SecretBox): IntegrationStore 
       // höchstens einmal pro Minute schreiben
       await sql`update user_integrations set last_used_at = now() where id = ${connectionId} and (last_used_at is null or last_used_at < now() - interval '1 minute')`;
     },
-    async markInvalid(connectionId, error) {
-      await sql`update user_integrations set status = 'invalid', last_error = ${error.slice(0, 500)}, updated_at = now() where id = ${connectionId}`;
+    async markInvalid(connectionId, error, connectedAt) {
+      // Eine inzwischen neu hergestellte Verbindung (connected_at später) darf der alte Fehler nicht treffen
+      await sql`
+        update user_integrations set status = 'invalid', last_error = ${error.slice(0, 500)}, updated_at = now()
+        where id = ${connectionId} and connected_at <= ${new Date(connectedAt)}::timestamptz + interval '1 millisecond'`;
     },
     async remove(userId, provider) {
       const rows = await sql`delete from user_integrations where user_id = ${userId} and provider = ${provider} returning id`;
       return rows.length > 0;
     },
-    async createLink(userId, agentId, provider, ttlMs = INTEGRATION_LINK_TTL_MS) {
+    async createLink(userId, agentId, provider, ttlMs = INTEGRATION_LINK_TTL_MS, origin) {
       const token = randomBytes(32).toString("base64url");
       const expiresAt = new Date(Date.now() + ttlMs);
       await sql`delete from integration_link_requests where expires_at < now() - interval '1 day'`;
-      await sql`insert into integration_link_requests (token_hash, user_id, agent_id, provider, expires_at) values (${linkTokenHash(token)}, ${userId}, ${agentId}, ${provider}, ${expiresAt})`;
+      await sql`
+        insert into integration_link_requests (token_hash, user_id, agent_id, provider, expires_at, origin_channel, origin_external_id)
+        values (${linkTokenHash(token)}, ${userId}, ${agentId}, ${provider}, ${expiresAt}, ${origin?.channel ?? null}, ${origin?.externalId ?? null})`;
       return { token, expiresAt };
     },
     agent: (id) => getAgentById(sql, id),
+    async identityLinkedAt(userId, channel, externalId) {
+      const [row] = await sql<{ linkedAt: Date }[]>`
+        select linked_at from channel_identities where user_id = ${userId} and channel = ${channel} and external_id = ${externalId}`;
+      return row?.linkedAt;
+    },
   };
 }
 
@@ -260,7 +343,8 @@ export const clearIntegrationTokenCache = (connectionId?: string) => {
 /**
  * Zugriffstoken für Microsoft Graph im Namen der Person. Holt es per Refresh-Token (Zeile gesperrt), speichert ein
  * rotiertes Refresh-Token und hält das Zugriffstoken bis kurz vor Ablauf im Speicher. Angefragt werden nur die
- * Berechtigungen der wirksamen Bereiche. `invalid_grant` markiert die Verbindung als ungültig (IntegrationInvalidError).
+ * Berechtigungen der wirksamen Bereiche. `invalid_grant`, `interaction_required`, `consent_required` und `login_required`
+ * markieren die Verbindung als ungültig (IntegrationInvalidError) – die Person muss neu verbinden.
  */
 export async function m365AccessToken(
   deps: { store: IntegrationStore; m365: M365Settings; fetch?: typeof fetch; now?: () => number },
@@ -286,7 +370,7 @@ export async function m365AccessToken(
     try {
       const r = await deps.store.withRefreshToken(connection.id, async (refreshToken) => {
         try {
-          const fresh = await refreshDelegatedToken(deps.m365, refreshToken, scopes, deps.fetch ?? fetch);
+          const fresh = await refreshDelegatedToken(deps.m365, refreshToken, scopes, deps.fetch ?? fetch, { timeoutMs: REFRESH_TIMEOUT_MS });
           return { refreshToken: fresh.refreshToken, value: fresh };
         } catch (err) {
           // Fehlertexte von Microsoft dürfen das Refresh-Token nie weitertragen (Protokoll, Tool-Ergebnis, Log)
@@ -297,9 +381,10 @@ export async function m365AccessToken(
       tokenCache.set(key, { token: r.accessToken, expiresAt: now() + r.expiresIn * 1000, scopeKey });
       return r.accessToken;
     } catch (err) {
-      if (err instanceof M365Error && err.oauthError === "invalid_grant") {
+      if (err instanceof M365Error && err.oauthError && INVALIDATING_OAUTH_ERRORS.has(err.oauthError)) {
+        // Abgelaufen, widerrufen, Passwort geändert, neue Zustimmung oder Anmeldung nötig: nur neu verbinden hilft
         tokenCache.delete(key);
-        await deps.store.markInvalid(connection.id, err.message);
+        await deps.store.markInvalid(connection.id, err.message, connection.connectedAt);
         throw new IntegrationInvalidError(err.message);
       }
       throw err;

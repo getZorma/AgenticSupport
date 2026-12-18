@@ -285,7 +285,8 @@ export type User = {
   hasPassword: boolean;
   m365Linked: boolean;
   defaultAgentId: string | null;
-  identities: { channel: string; externalId: string }[];
+  /** `noticeUndelivered`: Neue Verknüpfung, deren Sicherheitshinweis keinen bisherigen Chat erreicht hat. */
+  identities: { channel: string; externalId: string; linkedAt?: string; noticeUndelivered?: boolean }[];
   groups: { id: string; name: string }[];
   createdAt: string;
 };

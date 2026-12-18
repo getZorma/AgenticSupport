@@ -341,6 +341,10 @@ function EditUserDialog({ user, isMe, m365Login, onClose }: { user: User; isMe: 
               <li key={i.channel} className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm">
                 <span>
                   {CHANNEL_LABELS[i.channel] ?? i.channel} <span className="text-xs text-muted">({i.externalId})</span>
+                  {i.linkedAt && <span className="block text-xs text-muted">verknüpft {formatDate(i.linkedAt)}</span>}
+                  {i.noticeUndelivered && (
+                    <span className="block text-xs text-danger">Hinweis an die bisherigen Chats konnte nicht zugestellt werden – bitte prüfen, ob die Verknüpfung gewollt war.</span>
+                  )}
                 </span>
                 <ConfirmButton
                   title="Verknüpfung lösen?"

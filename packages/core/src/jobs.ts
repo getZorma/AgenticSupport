@@ -9,6 +9,8 @@ export const QUEUES = {
   reminderTick: "reminder.tick",
   /** Eine Erinnerung ausführen – Agent formuliert die Nachricht (Worker). */
   reminderFire: "reminder.fire",
+  /** Jede Minute: Hinweise zu neuen Kanal-Verknüpfungen, abgelaufene Anmeldungen aufräumen (Worker). */
+  housekeeping: "housekeeping.tick",
   /** Eine vom Bot ausgehende Nachricht zustellen (Gateway). */
   deliver: "channel.deliver",
 } as const;
@@ -32,6 +34,7 @@ export async function createBoss(config: Pick<Env, "DATABASE_URL">, opts: { work
   await boss.createQueue(QUEUES.syncSource, { policy: "stately" });
   await boss.createQueue(QUEUES.syncAllSources, { policy: "stately" });
   await boss.createQueue(QUEUES.reminderTick, { policy: "stately" });
+  await boss.createQueue(QUEUES.housekeeping, { policy: "stately" });
   await boss.createQueue(QUEUES.reminderFire, { retryLimit: 2, retryDelay: 30 });
   // Kanal kurz weg (Neustart, Token gewechselt)? Mit wachsendem Abstand rund eine Stunde lang erneut versuchen.
   await boss.createQueue(QUEUES.deliver, { retryLimit: 8, retryDelay: 15, retryBackoff: true });

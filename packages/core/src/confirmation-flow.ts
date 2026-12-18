@@ -16,7 +16,7 @@ import type { User } from "./identity.ts";
 import { findUserByChannel } from "./identity.ts";
 import type { ChatMessage } from "./llm.ts";
 import { loadHistory, m365ToolDeps, runAgent, toolCallTrace, touchedM365, type RunOutput, type RuntimeDeps } from "./runtime.ts";
-import { personalM365Access } from "./integrations.ts";
+import { personalM365Access, type IntegrationActor } from "./integrations.ts";
 import { M365_SERVER } from "./m365-tools.ts";
 
 /**
@@ -81,7 +81,7 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
       const reply = await persistDecision(deps, c, DENIED_TEXT, toolCallTrace(c.functionName, c.arguments, DENIED_RESULT), agent, undefined, log);
       return { notice: "Abgebrochen.", settled: "denied", reply };
     }
-    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, log) };
+    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, answer, log) };
   } catch (err) {
     console.error("[confirmation]", err);
     await store.finish(c.id, "failed", err instanceof Error ? err.message : String(err)).catch(() => {});
@@ -91,13 +91,22 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
 }
 
 /** Führt den bestätigten Aufruf aus und lässt das Modell das Ergebnis berichten. */
-async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredConfirmation, user: User, agent: Agent | undefined, log?: MessageLog): Promise<OutboundReply> {
+async function execute(
+  deps: RuntimeDeps,
+  store: ConfirmationStore,
+  c: StoredConfirmation,
+  user: User,
+  agent: Agent | undefined,
+  answer: Pick<ConfirmationAnswer, "channel" | "channelUserId">,
+  log?: MessageLog,
+): Promise<OutboundReply> {
   const { sql } = deps;
   if (!agent || !agent.enabled || !(await canUseAgent(sql, user.id, agent.id))) {
     await store.finish(c.id, "failed", "Agent nicht mehr verfügbar");
     return textReply("Das geht gerade nicht mehr, der Assistent ist nicht mehr für dich erreichbar. Es wurde nichts ausgeführt.", agent);
   }
-  const actor = { userId: user.id, conversationType: c.conversationType };
+  // Die Person bestätigt selbst in ihrem Chat; maßgeblich ist das Chat-Konto, über das sie den Button drückt
+  const actor: IntegrationActor = { userId: user.id, conversationType: c.conversationType, origin: "human-direct", channel: answer.channel, externalId: answer.channelUserId };
   if (c.serverId === null && c.serverSlug === M365_SERVER) {
     // Persönliche Integration: Zugriffsregel vor der Ausführung erneut (Besitzer, persönlicher Agent, Direktchat, Freigabe, Verbindung)
     const access = await personalM365Access(m365ToolDeps(deps), agent, actor);

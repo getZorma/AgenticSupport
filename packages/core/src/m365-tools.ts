@@ -44,6 +44,8 @@ type M365ToolName = keyof typeof TOOL_AREAS;
 export const M365_TOOL_NAMES: string[] = Object.keys(TOOL_AREAS);
 /** Diese Tools führt nur das Programm nach der Bestätigung der Person aus. */
 export const M365_CONFIRM_TOOLS: string[] = ["m365_termin_anlegen", "m365_termin_aendern", "m365_termin_absagen", "m365_mail_senden"];
+/** Diese Tools brauchen eine Bestätigung, sobald im Lauf fremde Inhalte (Mails, Kalender, Internet) gelesen wurden. */
+export const M365_TAINT_CONFIRM_TOOLS: string[] = ["m365_mail_entwurf"];
 /** Diese Tools liefern Inhalte aus Mails bzw. Kalendern (Fremdeingabe). */
 export const M365_READ_TOOLS: string[] = ["m365_kalender", "m365_mails", "m365_mail_lesen"];
 /** Anfang jedes eingerahmten Inhalts aus Microsoft 365; das Ende ist `>>>`. */
@@ -60,6 +62,15 @@ const MAX_TEXT_CHARS = 20_000;
 const MAX_SUBJECT_CHARS = 255;
 /** Discord zeigt höchstens 2000 Zeichen pro Nachricht; die Bestätigung muss vollständig hineinpassen. */
 const MAX_SUMMARY_CHARS = 1800;
+const GRAPH_TIMEOUT_MS = 20_000;
+/** Lesende Aufrufe werden bei 429/503 höchstens so oft wiederholt … */
+const GRAPH_RETRIES = 2;
+/** … und dafür höchstens so lange gewartet (Retry-After). */
+const RETRY_MAX_WAIT_MS = 5_000;
+const UNCLEAR_WRITE_TEXT =
+  "Microsoft 365 hat nicht rechtzeitig geantwortet. Ergebnis unklar – es kann trotzdem ausgeführt worden sein. Bitte in Outlook prüfen, bevor du es noch einmal versuchst.";
+const ALL_DAY_TEXT =
+  "Fehler: Das ist ein ganztägiger Termin. Dessen Zeit lässt sich hier nicht ändern – bitte direkt in Outlook. Betreff, Ort und Beschreibung lassen sich ändern.";
 const TOO_LONG_EVENT = "Die Angaben sind zu lang, um sie vollständig zur Bestätigung anzuzeigen (Beschreibung oder Teilnehmerliste kürzen).";
 
 // ---- Tool-Definitionen -----------------------------------------------------------------------------------------------
@@ -67,6 +78,10 @@ const TOO_LONG_EVENT = "Die Angaben sind zu lang, um sie vollständig zur Bestä
 const TIME_HINT = "Ortszeit der Person im Format JJJJ-MM-TTTHH:MM, z. B. 2026-12-19T10:00";
 const RECIPIENTS = { type: "array", items: { type: "string" }, maxItems: MAX_RECIPIENTS };
 
+/**
+ * Parameternamen ohne Unterstriche: Gehaltene Aufrufe liegen als jsonb in tool_confirmations, und die Datenbankschicht
+ * schreibt beim Lesen snake_case-Schlüssel in camelCase um (db.ts, postgres.camel).
+ */
 const DEFINITIONS: Record<M365ToolName, { description: string; properties: Record<string, unknown>; required?: string[] }> = {
   m365_verbinden: {
     description:
@@ -89,11 +104,12 @@ const DEFINITIONS: Record<M365ToolName, { description: string; properties: Recor
   m365_freie_zeiten: {
     description:
       "Findet freie Zeiten im Kalender der Person – auf Wunsch gemeinsam mit anderen Personen der Organisation (deren Frei/Gebucht-Zeiten). " +
-      "Liefert Zeitfenster, in denen niemand der Genannten einen Termin hat.",
+      "Liefert Zeitfenster, in denen niemand der Genannten einen Termin hat. Für alle gilt dieselbe Tagesspanne (tagesbeginn/tagesende in der Zeitzone der Person); " +
+      "die in Outlook hinterlegten Arbeitszeiten der anderen werden NICHT berücksichtigt – frag bei Bedarf nach.",
     properties: {
       von: { type: "string", description: `Frühester Beginn, ${TIME_HINT}, oder ein Datum (Standard: jetzt)` },
       bis: { type: "string", description: `Spätestes Ende, ${TIME_HINT}, oder ein Datum einschließlich (Standard: 7 Tage nach von, höchstens ${MAX_SLOT_RANGE_DAYS} Tage)` },
-      dauer_minuten: { type: "integer", minimum: 15, maximum: 480, description: "Benötigte Dauer in Minuten (Standard 30)" },
+      dauerMinuten: { type: "integer", minimum: 15, maximum: 480, description: "Benötigte Dauer in Minuten (Standard 30)" },
       teilnehmer: { ...RECIPIENTS, description: "E-Mail-Adressen weiterer Personen, die ebenfalls frei sein müssen" },
       tagesbeginn: { type: "string", description: "Frühester Beginn pro Tag, HH:MM (Standard 08:00)" },
       tagesende: { type: "string", description: "Spätestes Ende pro Tag, HH:MM (Standard 18:00)" },
@@ -102,12 +118,13 @@ const DEFINITIONS: Record<M365ToolName, { description: string; properties: Recor
   },
   m365_termin_anlegen: {
     description:
-      "Legt einen Termin im Kalender der Person an. Mit Teilnehmenden verschickt Microsoft 365 automatisch Einladungen. Die Person bestätigt vorher per Button.",
+      "Legt einen Termin im Kalender der Person an. Mit Teilnehmenden verschickt Microsoft 365 automatisch Einladungen. Die Person bestätigt vorher per Button. " +
+      "Ganztägige Termine lassen sich hier nicht anlegen (dann in Outlook).",
     properties: {
       betreff: { type: "string", maxLength: MAX_SUBJECT_CHARS, description: "Betreff des Termins" },
       beginn: { type: "string", description: `Beginn, ${TIME_HINT}` },
-      ende: { type: "string", description: `Ende, ${TIME_HINT}. Alternativ dauer_minuten.` },
-      dauer_minuten: { type: "integer", minimum: 5, maximum: 1440, description: "Dauer in Minuten, falls kein Ende angegeben ist (Standard 30)" },
+      ende: { type: "string", description: `Ende, ${TIME_HINT}. Alternativ dauerMinuten.` },
+      dauerMinuten: { type: "integer", minimum: 5, maximum: 1440, description: "Dauer in Minuten, falls kein Ende angegeben ist (Standard 30)" },
       teilnehmer: { ...RECIPIENTS, description: "E-Mail-Adressen der eingeladenen Personen" },
       ort: { type: "string", maxLength: 255, description: "Ort, z. B. Besprechungsraum" },
       beschreibung: { type: "string", maxLength: 4000, description: "Text der Einladung" },
@@ -116,39 +133,41 @@ const DEFINITIONS: Record<M365ToolName, { description: string; properties: Recor
     required: ["betreff", "beginn"],
   },
   m365_termin_aendern: {
-    description: "Ändert einen Termin, den die Person selbst organisiert (Betreff, Zeit, Ort, Beschreibung). Teilnehmende werden benachrichtigt. Die Person bestätigt vorher per Button.",
+    description:
+      "Ändert einen Termin, den die Person selbst organisiert (Betreff, Zeit, Ort, Beschreibung). Teilnehmende werden benachrichtigt. Die Person bestätigt vorher per Button. " +
+      "Bei ganztägigen Terminen lässt sich die Zeit nicht ändern.",
     properties: {
-      termin_id: { type: "string", description: "ID des Termins aus m365_kalender" },
+      terminId: { type: "string", description: "ID des Termins aus m365_kalender" },
       betreff: { type: "string", maxLength: MAX_SUBJECT_CHARS },
       beginn: { type: "string", description: `Neuer Beginn, ${TIME_HINT}. Ohne neues Ende bleibt die Dauer gleich.` },
       ende: { type: "string", description: `Neues Ende, ${TIME_HINT}` },
       ort: { type: "string", maxLength: 255 },
       beschreibung: { type: "string", maxLength: 4000 },
     },
-    required: ["termin_id"],
+    required: ["terminId"],
   },
   m365_termin_absagen: {
     description:
       "Sagt einen Termin ab. Organisiert die Person ihn selbst, bekommen alle Teilnehmenden eine Absage; sonst lehnt sie die Einladung ab. Die Person bestätigt vorher per Button.",
     properties: {
-      termin_id: { type: "string", description: "ID des Termins aus m365_kalender" },
+      terminId: { type: "string", description: "ID des Termins aus m365_kalender" },
       kommentar: { type: "string", maxLength: 1000, description: "Kurze Nachricht an die anderen (optional)" },
     },
-    required: ["termin_id"],
+    required: ["terminId"],
   },
   m365_mails: {
     description: "Listet bzw. durchsucht E-Mails der Person. Liefert Absender, Betreff, Datum, einen kurzen Auszug und die Mail-ID.",
     properties: {
       suche: { type: "string", maxLength: 200, description: "Suchbegriffe (Absender, Betreff, Inhalt). Ohne Suche: die neuesten Mails." },
       ordner: { type: "string", enum: ["posteingang", "gesendet", "entwuerfe", "alle"], description: "Ordner (Standard: posteingang)" },
-      nur_ungelesen: { type: "boolean", description: "Nur ungelesene Mails" },
+      nurUngelesen: { type: "boolean", description: "Nur ungelesene Mails" },
       anzahl: { type: "integer", minimum: 1, maximum: 25, description: "Anzahl (Standard 10)" },
     },
   },
   m365_mail_lesen: {
     description: "Liest eine E-Mail vollständig (Absender, Empfänger, Datum, Text).",
-    properties: { mail_id: { type: "string", description: "ID der Mail aus m365_mails" } },
-    required: ["mail_id"],
+    properties: { mailId: { type: "string", description: "ID der Mail aus m365_mails" } },
+    required: ["mailId"],
   },
   m365_mail_senden: {
     description: "Schickt eine E-Mail aus dem Postfach der Person (nur Text). Die Person bestätigt vorher per Button.",
@@ -161,7 +180,8 @@ const DEFINITIONS: Record<M365ToolName, { description: string; properties: Recor
     required: ["an", "betreff", "text"],
   },
   m365_mail_entwurf: {
-    description: "Legt eine E-Mail als Entwurf im Postfach der Person ab (Ordner Entwürfe). Verschickt nichts.",
+    description:
+      "Legt eine E-Mail als Entwurf im Postfach der Person ab (Ordner Entwürfe). Verschickt nichts. Wurden vorher Mails, Termine oder Webseiten gelesen, bestätigt die Person vorher per Button.",
     properties: {
       an: { ...RECIPIENTS, description: "Empfänger (E-Mail-Adressen, optional)" },
       cc: { ...RECIPIENTS, description: "Kopie an (optional)" },
@@ -180,6 +200,8 @@ const definition = (name: M365ToolName): ChatTool => ({
 /** Tools für diesen Lauf. Ohne erfüllte Zugriffsregel keine; ohne aktive Verbindung nur `m365_verbinden` (und `m365_trennen`). */
 export function m365ToolsFor(access: PersonalM365Access | undefined): ChatTool[] {
   if (!access?.ok) return [];
+  // Neu verknüpftes Chat-Konto: nur verbinden (von hier aus verbinden hebt die Wartezeit auf)
+  if (access.identityHold) return [definition("m365_verbinden")];
   return (M365_TOOL_NAMES as M365ToolName[])
     .filter((name) => {
       const area = TOOL_AREAS[name];
@@ -195,7 +217,7 @@ const areaList = (areas: PersonalM365Areas) =>
   PERSONAL_M365_AREAS.filter((a) => areas[a] && !(a === "calendarRead" && areas.calendarWrite)).map((a) => AREA_LABELS[a]).join(", ");
 
 /** Abschnitt „Microsoft 365“ des Systemprompts; leer ohne erfüllte Zugriffsregel. */
-export function m365Prompt(access: PersonalM365Access | undefined, opts: { confirm: boolean }): string {
+export function m365Prompt(access: PersonalM365Access | undefined, opts: { confirm: boolean; timeZone?: string }): string {
   if (!access?.ok) return "";
   const c = access.connection;
   const lines = ["Microsoft 365 (persönlich):"];
@@ -203,6 +225,13 @@ export function m365Prompt(access: PersonalM365Access | undefined, opts: { confi
     lines.push(
       `- Die Person hat ihr Microsoft-365-Konto noch nicht mit dir verbunden. Möglich wären: ${areaList(access.allowed)}.`,
       "- Möchte sie etwas mit ihrem Kalender oder ihren Mails, biete an, das Konto zu verbinden, und ruf dann m365_verbinden auf. Gib den Link unverändert weiter.",
+    );
+    return lines.join("\n");
+  }
+  if (access.identityHold) {
+    lines.push(
+      `- Kalender und Mails sind in diesem Chat gerade gesperrt: ${access.identityHold.message}${holdUntil(access.identityHold.until, opts.timeZone ?? "Europe/Berlin")}`,
+      "- Erkläre der Person das freundlich und verständlich, wenn es um Kalender oder Mails geht, und biete an, das Microsoft-Konto von hier aus neu zu verbinden (m365_verbinden).",
     );
     return lines.join("\n");
   }
@@ -223,9 +252,12 @@ export function m365Prompt(access: PersonalM365Access | undefined, opts: { confi
   if (access.areas.calendarWrite || access.areas.mailSend) {
     lines.push(
       opts.confirm
-        ? "- Termine anlegen, ändern, absagen und Mails senden: Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
+        ? "- Termine anlegen, ändern, absagen und Mails senden (nach gelesenen Mails, Terminen oder Webseiten auch Entwürfe): Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
         : "- Termine anlegen, ändern, absagen und Mails senden brauchen die Bestätigung der Person per Button. In diesem Lauf ist das nicht möglich – sag ehrlich, dass nichts ausgeführt wurde.",
     );
+  }
+  if (opts.confirm && (access.areas.mailRead || access.areas.calendarRead)) {
+    lines.push("- Nachdem du Mails oder Termine gelesen hast, brauchen Webabrufe, Websuchen und der Computer die Bestätigung der Person per Button (die Adresse bzw. Suchanfrage wird ihr vollständig gezeigt). Das System holt sie selbst ein – ruf das Tool einfach auf.");
   }
   if (missing.length > 0) {
     lines.push(`- Für ${missing.map((a) => AREA_LABELS[a]).join(", ")} fehlt der Verbindung die Berechtigung. Dafür müsste die Person neu verbinden (m365_verbinden).`);
@@ -241,6 +273,8 @@ export type M365ToolDeps = {
   /** Austauschbar für Tests (Token-Endpunkt und Graph). */
   fetch?: typeof fetch;
   now?: () => Date;
+  /** Warten vor einer Wiederholung (429/503); austauschbar für Tests. */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 export type M365ToolContext = { agentId: string; actor: IntegrationActor; timeZone: string };
@@ -274,9 +308,10 @@ export class M365Tools {
 
   /** Zugriffsregel erneut prüfen (Agent frisch aus dem Speicher) und den Bereich des Tools verlangen. */
   async #check(name: M365ToolName): Promise<{ ok: true; access: Extract<PersonalM365Access, { ok: true }> } | { ok: false; text: string }> {
-    const access = await personalM365Access({ store: this.#deps.store, settings: this.#deps.settings }, { id: this.#ctx.agentId }, this.#ctx.actor);
+    const access = await personalM365Access({ store: this.#deps.store, settings: this.#deps.settings, ...(this.#deps.now ? { now: this.#deps.now } : {}) }, { id: this.#ctx.agentId }, this.#ctx.actor);
     if (!access.ok) return { ok: false, text: `Fehler: Kein Zugriff auf Microsoft 365. ${access.message}` };
     const area = TOOL_AREAS[name];
+    if (access.identityHold && name !== "m365_verbinden") return { ok: false, text: `Fehler: ${access.identityHold.message}${holdUntil(access.identityHold.until, this.#ctx.timeZone)}` };
     if (area === null) return { ok: true, access };
     if (!access.connection) return { ok: false, text: "Fehler: Das Microsoft-365-Konto ist noch nicht verbunden. Biete der Person an, es zu verbinden (m365_verbinden)." };
     if (access.connection.status !== "active") return { ok: false, text: invalidText(access.connection.lastError) };
@@ -321,7 +356,7 @@ export class M365Tools {
   async prepare(name: string, argsJson: string): Promise<M365Prepared> {
     const args = parseJson(argsJson);
     if (!args) return { ok: false, text: "Fehler: Ungültige Argumente – erwartet wird ein JSON-Objekt." };
-    if (!isToolName(name) || !M365_CONFIRM_TOOLS.includes(name)) return { ok: false, text: `Unbekanntes Tool: ${name}` };
+    if (!isToolName(name) || !(M365_CONFIRM_TOOLS.includes(name) || M365_TAINT_CONFIRM_TOOLS.includes(name))) return { ok: false, text: `Unbekanntes Tool: ${name}` };
     // Was bestätigt wird, muss vollständig sichtbar sein: keine Parameter, die die Zusammenfassung nicht zeigt (z. B. bcc)
     const unknown = unknownParams(name, args);
     if (unknown) return { ok: false, text: unknown };
@@ -343,10 +378,11 @@ export class M365Tools {
           ], TOO_LONG_EVENT) };
         }
         case "m365_termin_aendern": {
-          const id = graphId(args.termin_id, "termin_id");
+          const id = graphId(args.terminId, "terminId");
           const current = await this.#event(ready, id);
           if (!current.isOrganizer) return { ok: false, text: "Fehler: Diesen Termin organisiert jemand anderes. Ändern kann ihn nur die organisierende Person; du kannst die Einladung höchstens absagen." };
           const e = eventInput(args, tz, false);
+          if (current.isAllDay && (e.start || e.end)) return { ok: false, text: ALL_DAY_TEXT };
           const oldStart = graphDate(current.start);
           const oldEnd = graphDate(current.end);
           let start = e.start;
@@ -354,14 +390,15 @@ export class M365Tools {
           if (start && !end) end = new Date(start.getTime() + (oldEnd.getTime() - oldStart.getTime()));
           if (end && !start) start = oldStart;
           if (start && end && end <= start) throw new InputError("Das Ende muss nach dem Beginn liegen.");
-          const changes: Record<string, unknown> = { termin_id: id };
+          const changes: Record<string, unknown> = { terminId: id };
           if (e.subject) changes.betreff = e.subject;
           if (start && end) Object.assign(changes, { beginn: localInput(start, tz), ende: localInput(end, tz) });
           if (e.location !== undefined) changes.ort = e.location;
           if (e.body !== undefined) changes.beschreibung = e.body;
           if (Object.keys(changes).length === 1) return { ok: false, text: "Fehler: Es wurde nichts angegeben, was geändert werden soll (betreff, beginn, ende, ort, beschreibung)." };
-          return { ok: true, args: changes, summary: confirmText(`Termin „${oneLine(current.subject ?? "(ohne Betreff)")}“ ändern`, [
-            ["Bisher", formatRange(oldStart, oldEnd, tz)],
+          return { ok: true, args: changes, summary: confirmText("Termin ändern", [
+            ["Termin", current.subject ?? "(ohne Betreff)"],
+            ["Bisher", eventWhen(current, tz)],
             e.subject && ["Neuer Betreff", e.subject],
             start && end && ["Neue Zeit", formatRange(start, end, tz)],
             e.location !== undefined && ["Neuer Ort", e.location || "(keiner)"],
@@ -370,20 +407,30 @@ export class M365Tools {
           ], TOO_LONG_EVENT) };
         }
         case "m365_termin_absagen": {
-          const id = graphId(args.termin_id, "termin_id");
+          const id = graphId(args.terminId, "terminId");
           const comment = optionalText(args.kommentar, "kommentar", 1000);
           const current = await this.#event(ready, id);
-          const when = formatRange(graphDate(current.start), graphDate(current.end), tz);
-          const subject = oneLine(current.subject ?? "(ohne Betreff)");
+          const when = eventWhen(current, tz);
           const attendees = current.attendees?.length ?? 0;
-          const title = current.isOrganizer ? (attendees > 0 ? `Termin „${subject}“ absagen` : `Termin „${subject}“ löschen`) : `Einladung „${subject}“ ablehnen`;
-          return { ok: true, args: { termin_id: id, ...(comment ? { kommentar: comment } : {}) }, summary: confirmText(title, [
+          // Der Betreff stammt aus dem Kalender (fremder Text) – deshalb nicht im Titel, sondern als Code-Span-Zeile
+          const title = current.isOrganizer ? (attendees > 0 ? "Termin absagen" : "Termin löschen") : "Einladung ablehnen";
+          return { ok: true, args: { terminId: id, ...(comment ? { kommentar: comment } : {}) }, summary: confirmText(title, [
+            ["Termin", current.subject ?? "(ohne Betreff)"],
             ["Zeit", when],
             current.isOrganizer
               ? attendees > 0 && ["Benachrichtigt werden", `${attendees} Teilnehmende bekommen eine Absage`]
               : ["Organisiert von", personText(current.organizer?.emailAddress)],
             comment && ["Nachricht", comment, "block"],
           ], "Der Kommentar ist zu lang, um ihn vollständig zur Bestätigung anzuzeigen. Bitte kürzer fassen.") };
+        }
+        case "m365_mail_entwurf": {
+          const m = mailInput(args, false);
+          return { ok: true, args: m.normalized, summary: confirmText("E-Mail-Entwurf in deinem Postfach ablegen (wird nicht verschickt)", [
+            ["An", m.to.join(", ") || "(noch keine)"],
+            m.cc.length > 0 && ["Kopie an", m.cc.join(", ")],
+            ["Betreff", m.subject],
+            ["Text", m.text, "block"],
+          ], "Der Entwurf ist zu lang, um ihn vollständig zur Bestätigung anzuzeigen. Bitte kürzer fassen.") };
         }
         case "m365_mail_senden": {
           const m = mailInput(args, true);
@@ -455,7 +502,9 @@ export class M365Tools {
   async #connect(access: Extract<PersonalM365Access, { ok: true }>): Promise<M365ToolResult> {
     const base = this.#deps.settings.get().m365?.dashboardUrl;
     if (!base) return failed("Fehler: Die Administration hat keine öffentliche Adresse des Dashboards eingetragen – ohne sie gibt es keinen Link.");
-    const { token, expiresAt } = await this.#deps.store.createLink(this.#ctx.actor.userId, this.#ctx.agentId, M365_PROVIDER);
+    const { actor } = this.#ctx;
+    // Das Chat-Konto, aus dem der Link kommt, darf die neue Verbindung sofort nutzen (auch wenn es erst kürzlich verknüpft wurde)
+    const { token, expiresAt } = await this.#deps.store.createLink(actor.userId, this.#ctx.agentId, M365_PROVIDER, undefined, { channel: actor.channel, externalId: actor.externalId });
     const url = `${base}${PERSONAL_M365_CONNECT_PATH}/${token}`;
     const until = new Intl.DateTimeFormat("de-DE", { timeZone: this.#ctx.timeZone, timeStyle: "short" }).format(expiresAt);
     const c = access.connection;
@@ -474,11 +523,21 @@ export class M365Tools {
 
   // ---- Graph ----
 
+  /**
+   * Ein Aufruf von Microsoft Graph. 401 → einmal mit neuem Token wiederholen (die Anfrage wurde nicht verarbeitet).
+   * 429/503 → nur lesende Aufrufe (GET) bis zu GRAPH_RETRIES-mal wiederholen, nach Retry-After (höchstens RETRY_MAX_WAIT_MS).
+   * Schreibende Aufrufe (Mail senden, Termin anlegen …) werden nie automatisch wiederholt – sonst ginge eine Mail doppelt
+   * raus; bricht so ein Aufruf mit Zeitüberschreitung ab, ist das Ergebnis unklar und die Person soll in Outlook nachsehen.
+   */
   async #graph<T>(r: Ready, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
     const fetchFn = this.#deps.fetch ?? fetch;
     const deps = { store: this.#deps.store, m365: r.m365, ...(this.#deps.fetch ? { fetch: this.#deps.fetch } : {}) };
+    const writing = method !== "GET";
+    let refreshed = false;
+    let force = false;
     for (let attempt = 0; ; attempt++) {
-      const token = await m365AccessToken(deps, r.connection, r.areas, { forceRefresh: attempt > 0 });
+      const token = await m365AccessToken(deps, r.connection, r.areas, { forceRefresh: force });
+      force = false;
       let res: Response;
       try {
         res = await fetchFn(`${m365GraphBase()}${path}`, {
@@ -490,12 +549,26 @@ export class M365Tools {
             ...opts.headers,
           },
           ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
         });
       } catch (err) {
+        const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+        if (writing && timedOut) throw new GraphError(UNCLEAR_WRITE_TEXT, 0);
         throw new GraphError(`Microsoft 365 ist nicht erreichbar: ${err instanceof Error ? err.message : String(err)}`, 0);
       }
-      if (res.status === 401 && attempt === 0) continue; // Token abgelaufen oder widerrufen: einmal neu holen
+      if (res.status === 401 && !refreshed) {
+        // Token abgelaufen oder widerrufen: einmal neu holen
+        refreshed = true;
+        force = true;
+        await res.body?.cancel().catch(() => {});
+        continue;
+      }
+      if (!writing && (res.status === 429 || res.status === 503) && attempt < GRAPH_RETRIES) {
+        await res.body?.cancel().catch(() => {});
+        await (this.#deps.sleep ?? sleep)(retryAfterMs(res.headers.get("retry-after"), attempt));
+        continue;
+      }
+      if (writing && res.status === 504) throw new GraphError(UNCLEAR_WRITE_TEXT, 504);
       if (res.status === 204 || res.status === 202) return {} as T;
       const data = (await res.json().catch(() => ({}))) as T & { error?: { code?: string; message?: string } };
       // Fehlertexte können Anfragedaten spiegeln – das Zugriffstoken darf nie in ein Tool-Ergebnis, Protokoll oder Log
@@ -535,7 +608,7 @@ export class M365Tools {
     const to = args.bis === undefined || args.bis === null || args.bis === "" ? new Date(from.getTime() + 7 * 86_400_000) : rangeEnd(requiredText(args.bis, "bis"), tz);
     if (to <= from) throw new InputError("bis muss nach von liegen.");
     if (to.getTime() - from.getTime() > MAX_SLOT_RANGE_DAYS * 86_400_000) throw new InputError(`Der Zeitraum darf höchstens ${MAX_SLOT_RANGE_DAYS} Tage lang sein.`);
-    const duration = intArg(args.dauer_minuten, "dauer_minuten", 15, 480) ?? 30;
+    const duration = intArg(args.dauerMinuten, "dauerMinuten", 15, 480) ?? 30;
     const dayStart = clock(args.tagesbeginn, "tagesbeginn") ?? "08:00";
     const dayEnd = clock(args.tagesende, "tagesende") ?? "18:00";
     if (dayEnd <= dayStart) throw new InputError("tagesende muss nach tagesbeginn liegen.");
@@ -544,7 +617,7 @@ export class M365Tools {
     if (!own) throw new InputError("Die Adresse des verbundenen Postfachs ist unbekannt – bitte neu verbinden.");
     const others = addresses(args.teilnehmer, "teilnehmer").filter((a) => a !== own.toLowerCase());
     const schedules = [own, ...others];
-    const data = await this.#graph<{ value?: { scheduleId?: string; scheduleItems?: { status?: string; start: GraphDateTime; end: GraphDateTime }[]; error?: { message?: string } }[] }>(
+    const data = await this.#graph<{ value?: { scheduleId?: string; scheduleItems?: { status?: string; start: GraphDateTime; end: GraphDateTime }[]; error?: { message?: string; responseCode?: string } }[] }>(
       r,
       "POST",
       "/me/calendar/getSchedule",
@@ -552,9 +625,16 @@ export class M365Tools {
     );
     const busy: [number, number][] = [];
     const unavailable: string[] = [];
+    const ownId = own.toLowerCase();
+    let ownSeen = false;
     for (const s of data.value ?? []) {
+      // Graph schreibt die Adresse nicht unbedingt so, wie sie angefragt wurde
+      const id = (s.scheduleId ?? "?").toLowerCase();
+      if (id === ownId) ownSeen = true;
       if (s.error) {
-        unavailable.push(s.scheduleId ?? "?");
+        // Ohne den eigenen Kalender wären alle Ergebnisse falsch – dann lieber abbrechen
+        if (id === ownId) throw new GraphError(scheduleErrorText(s.error, true), 200);
+        unavailable.push(id);
         continue;
       }
       for (const item of s.scheduleItems ?? []) {
@@ -562,10 +642,16 @@ export class M365Tools {
         busy.push([graphDate(item.start).getTime(), graphDate(item.end).getTime()]);
       }
     }
+    if (!ownSeen) throw new GraphError("Microsoft 365 hat für deinen eigenen Kalender keine Frei/Gebucht-Zeiten geliefert. Bitte später noch einmal versuchen.", 200);
+    const tooMany = (data.value ?? []).some((s) => s.error && isTooManyEntries(s.error));
     const earliest = Math.max(from.getTime(), ceilTo(now.getTime(), 15 * 60_000));
     const slots = freeSlots({ from: earliest, to: to.getTime(), busy, duration, dayStart, dayEnd, weekend, timeZone: tz });
-    const who = schedules.length > 1 ? `für ${schedules.length - unavailable.length} Personen (du${others.length > 0 ? ` und ${others.filter((o) => !unavailable.includes(o)).join(", ")}` : ""})` : "in deinem Kalender";
-    const notes = unavailable.length > 0 ? `\nHinweis: Für ${unavailable.join(", ")} gab es keine Frei/Gebucht-Zeiten (unbekannt oder nicht freigegeben) – sie sind nicht berücksichtigt.` : "";
+    const counted = others.filter((o) => !unavailable.includes(o));
+    const who = counted.length > 0 ? `für ${counted.length + 1} Personen (du und ${counted.join(", ")})` : "in deinem Kalender";
+    const notes =
+      unavailable.length > 0
+        ? `\nHinweis: Für ${unavailable.join(", ")} gab es keine Frei/Gebucht-Zeiten (${tooMany ? "zu viele Einträge im Zeitraum, unbekannt oder nicht freigegeben" : "unbekannt oder nicht freigegeben"}) – sie sind nicht berücksichtigt.`
+        : "";
     if (slots.length === 0) return ok(`Keine freien Zeiten von mindestens ${duration} Minuten ${who} zwischen ${formatInZone(new Date(earliest), tz)} und ${formatInZone(to, tz)} (${dayStart}–${dayEnd} Uhr${weekend ? "" : ", Mo–Fr"}).${notes}`);
     const list = slots.slice(0, 20).map(([a, b]) => `- ${formatRange(new Date(a), new Date(b), tz)} (${durationText(b - a)})`);
     return ok(
@@ -601,10 +687,11 @@ export class M365Tools {
   }
 
   async #updateEvent(r: Ready, args: Record<string, unknown>, tz: string): Promise<M365ToolResult> {
-    const id = graphId(args.termin_id, "termin_id");
+    const id = graphId(args.terminId, "terminId");
     const current = await this.#event(r, id);
     if (!current.isOrganizer) throw new InputError("Diesen Termin organisiert jemand anderes – ändern kann ihn nur die organisierende Person.");
     const e = eventInput(args, tz, false);
+    if (current.isAllDay && (e.start || e.end)) return failed(ALL_DAY_TEXT);
     if ((e.start && !e.end) || (!e.start && e.end)) throw new InputError("Für eine neue Zeit braucht es Beginn und Ende.");
     const patch: Record<string, unknown> = {};
     if (e.subject) patch.subject = e.subject;
@@ -613,16 +700,16 @@ export class M365Tools {
     if (e.body !== undefined) patch.body = { contentType: "text", content: e.body };
     if (Object.keys(patch).length === 0) throw new InputError("Es wurde nichts angegeben, was geändert werden soll.");
     await this.#graph(r, "PATCH", `/me/events/${encodeURIComponent(id)}`, { body: patch });
-    const when = e.start && e.end ? formatRange(e.start, e.end, tz) : formatRange(graphDate(current.start), graphDate(current.end), tz);
+    const when = e.start && e.end ? formatRange(e.start, e.end, tz) : eventWhen(current, tz);
     return ok(`Termin „${oneLine(e.subject ?? current.subject ?? "")}“ geändert (${when}).${(current.attendees?.length ?? 0) > 0 ? " Die Teilnehmenden werden benachrichtigt." : ""}`);
   }
 
   async #cancelEvent(r: Ready, args: Record<string, unknown>, tz: string): Promise<M365ToolResult> {
-    const id = graphId(args.termin_id, "termin_id");
+    const id = graphId(args.terminId, "terminId");
     const comment = optionalText(args.kommentar, "kommentar", 1000) ?? "";
     const current = await this.#event(r, id);
     const path = `/me/events/${encodeURIComponent(id)}`;
-    const label = `„${oneLine(current.subject ?? "")}“ (${formatRange(graphDate(current.start), graphDate(current.end), tz)})`;
+    const label = `„${oneLine(current.subject ?? "")}“ (${eventWhen(current, tz)})`;
     if (current.isOrganizer && (current.attendees?.length ?? 0) > 0) {
       await this.#graph(r, "POST", `${path}/cancel`, { body: { comment } });
       return ok(`Termin ${label} abgesagt. Die Teilnehmenden bekommen eine Absage.`);
@@ -641,7 +728,7 @@ export class M365Tools {
     const folders: Record<string, string | null> = { posteingang: "inbox", gesendet: "sentitems", entwuerfe: "drafts", alle: null };
     if (!(folder in folders)) throw new InputError("ordner muss posteingang, gesendet, entwuerfe oder alle sein.");
     const top = intArg(args.anzahl, "anzahl", 1, 25) ?? 10;
-    const unread = args.nur_ungelesen === true;
+    const unread = args.nurUngelesen === true;
     const base = folders[folder] ? `/me/mailFolders/${folders[folder]}/messages` : "/me/messages";
     const query = new URLSearchParams({ $top: String(top), $select: "id,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,bodyPreview,importance" });
     if (search) {
@@ -674,7 +761,7 @@ export class M365Tools {
   }
 
   async #readMail(r: Ready, args: Record<string, unknown>, tz: string): Promise<M365ToolResult> {
-    const id = graphId(args.mail_id, "mail_id");
+    const id = graphId(args.mailId, "mailId");
     const m = await this.#graph<GraphMessage>(r, "GET", `/me/messages/${encodeURIComponent(id)}?$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments`);
     let text = (m.body?.content ?? "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     const cut = text.length > MAX_MAIL_CHARS;
@@ -706,6 +793,37 @@ export class M365Tools {
 }
 
 // ---- Graph-Typen und Hilfen -----------------------------------------------------------------------------------------------
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Wartezeit vor einer Wiederholung: Retry-After (Sekunden oder Datum), sonst 1 s, 2 s …; höchstens RETRY_MAX_WAIT_MS. */
+export function retryAfterMs(header: string | null, attempt: number): number {
+  let ms = (attempt + 1) * 1000;
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) ms = seconds * 1000;
+    else if (!Number.isNaN(Date.parse(header))) ms = Date.parse(header) - Date.now();
+  }
+  return Math.min(RETRY_MAX_WAIT_MS, Math.max(0, ms));
+}
+
+/**
+ * Zeit eines Termins. Ganztägige Termine sind Kalendertage ohne Zeitzone: Datum so, wie Graph es liefert, nicht
+ * umgerechnet – „Do., 24.12.2026 (ganztägig)“ bzw. „… (ganztägig bis Fr., 25.12.2026)“. Das Ende ist exklusiv.
+ */
+function eventWhen(e: Pick<GraphEvent, "start" | "end" | "isAllDay">, tz: string): string {
+  if (!e.isAllDay) return formatRange(graphDate(e.start), graphDate(e.end), tz);
+  const day = (v: GraphDateTime | undefined) => (/^\d{4}-\d{2}-\d{2}/.test(v?.dateTime ?? "") ? v!.dateTime.slice(0, 10) : undefined);
+  const first = day(e.start);
+  const end = day(e.end);
+  if (!first) return "(ganztägig)";
+  const last = end && end > first ? addDays(end, -1) : first;
+  const label = (d: string) => formatDay(new Date(`${d}T12:00:00Z`), "UTC");
+  return `${label(first)} (ganztägig${last > first ? ` bis ${label(last)}` : ""})`;
+}
+
+const holdUntil = (until: Date | null, tz: string) =>
+  until ? ` (Freigabe ab ${new Intl.DateTimeFormat("de-DE", { timeZone: tz, dateStyle: "medium", timeStyle: "short" }).format(until)} Uhr)` : "";
 
 type GraphDateTime = { dateTime: string; timeZone?: string };
 type GraphAddress = { name?: string; address?: string };
@@ -758,10 +876,21 @@ function graphErrorText(status: number, code: string | undefined, message: strin
   const detail = message ? ` (${clip(oneLine(message), 200)})` : "";
   if (status === 403) return `Microsoft 365 verweigert den Zugriff – vermutlich fehlt der Verbindung eine Berechtigung${detail}.`;
   if (status === 404) return `Nicht gefunden – die ID stimmt nicht oder der Eintrag existiert nicht mehr${detail}.`;
-  if (status === 429) return "Microsoft 365 lässt gerade keine weiteren Anfragen zu. Bitte später noch einmal versuchen.";
+  if (/\b5006\b|too many calendar entries/i.test(`${code ?? ""} ${message ?? ""}`)) return "Im gewählten Zeitraum stehen zu viele Kalendereinträge (mehr als 1000, Fehler 5006). Bitte einen kürzeren Zeitraum wählen.";
+  if (status === 429) return "Microsoft 365 lässt gerade keine weiteren Anfragen zu (zu viele Anfragen). Bitte in ein bis zwei Minuten noch einmal versuchen.";
+  if (status === 503) return "Microsoft 365 ist gerade überlastet oder nicht verfügbar (HTTP 503). Bitte in ein paar Minuten noch einmal versuchen.";
   if (status === 401) return "Microsoft 365 hat die Anmeldung abgelehnt. Bitte die Verbindung neu herstellen (m365_verbinden).";
   if (status >= 500) return `Microsoft 365 hat gerade ein Problem (HTTP ${status}). Bitte später noch einmal versuchen.`;
   return `Microsoft 365 hat die Anfrage abgelehnt (HTTP ${status}${code ? `, ${code}` : ""})${detail}.`;
+}
+
+/** Fehler 5006: mehr als 1000 Kalendereinträge im angefragten Zeitraum. */
+const isTooManyEntries = (e: { message?: string; responseCode?: string }) => e.responseCode === "5006" || /\b5006\b|too many calendar entries/i.test(e.message ?? "");
+
+function scheduleErrorText(e: { message?: string; responseCode?: string }, own: boolean): string {
+  const whose = own ? "deinen eigenen Kalender" : "diesen Kalender";
+  if (isTooManyEntries(e)) return `Im gewählten Zeitraum stehen für ${whose} zu viele Einträge (mehr als 1000, Fehler 5006). Bitte einen kürzeren Zeitraum wählen.`;
+  return `Microsoft 365 hat für ${whose} keine Frei/Gebucht-Zeiten geliefert${e.message ? ` (${clip(oneLine(e.message), 200)})` : ""}. Bitte später noch einmal versuchen.`;
 }
 
 const invalidText = (lastError: string | null) =>
@@ -898,7 +1027,7 @@ function eventInput(args: Record<string, unknown>, tz: string, create: boolean):
   let end = args.ende !== undefined && args.ende !== null && args.ende !== "" ? pointInTime(requiredText(args.ende, "ende"), tz) : undefined;
   if (create) {
     if (!start) throw new InputError("beginn fehlt.");
-    if (!end) end = new Date(start.getTime() + (intArg(args.dauer_minuten, "dauer_minuten", 5, 1440) ?? 30) * 60_000);
+    if (!end) end = new Date(start.getTime() + (intArg(args.dauerMinuten, "dauerMinuten", 5, 1440) ?? 30) * 60_000);
   }
   if (start && end && end <= start) throw new InputError("Das Ende muss nach dem Beginn liegen.");
   if (start && end && end.getTime() - start.getTime() > 14 * 86_400_000) throw new InputError("Ein Termin darf höchstens 14 Tage dauern.");
@@ -1008,9 +1137,7 @@ function durationText(ms: number): string {
 const RESPONSES: Record<string, string> = { accepted: "zugesagt", declined: "abgesagt", tentativelyAccepted: "vorläufig", none: "offen", notResponded: "offen", organizer: "organisiert" };
 
 function eventText(e: GraphEvent, n: number, tz: string): string {
-  const start = graphDate(e.start);
-  const end = graphDate(e.end);
-  const when = e.isAllDay ? `${formatDay(start, tz)} (ganztägig${end.getTime() - start.getTime() > 86_400_000 ? ` bis ${formatDay(new Date(end.getTime() - 1), tz)}` : ""})` : formatRange(start, end, tz);
+  const when = eventWhen(e, tz);
   const attendees = (e.attendees ?? []).slice(0, 15).map((a) => `${personText(a.emailAddress)}${a.status?.response && RESPONSES[a.status.response] ? ` (${RESPONSES[a.status.response]})` : ""}`);
   return [
     `[${n}] ${when}: ${oneLine(e.subject ?? "(ohne Betreff)")}`,

@@ -27,6 +27,7 @@ export * from "./m365.ts";
 export * from "./integrations.ts";
 export * from "./integration-connect.ts";
 export * from "./m365-tools.ts";
+export * from "./housekeeping.ts";
 export * from "./speech.ts";
 export * from "./computers.ts";
 export * from "./computer-control.ts";

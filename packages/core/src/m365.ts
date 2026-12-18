@@ -132,10 +132,25 @@ export const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
 
 /**
  * Basisadressen von Entra ID und Microsoft Graph. Für Tests und Entwicklung (Fake-Dienst) per Umgebungsvariable
- * `ZORMA_M365_LOGIN_URL` bzw. `ZORMA_M365_GRAPH_URL` austauschbar; gelesen bei jedem Aufruf.
+ * `ZORMA_M365_LOGIN_URL` bzw. `ZORMA_M365_GRAPH_URL` austauschbar; gelesen bei jedem Aufruf. Mit NODE_ENV=production
+ * werden die Variablen ignoriert (mit einer Warnung im Log): Sonst gingen Tokens und Anmeldungen an einen fremden Dienst.
  */
-export const m365LoginBase = (): string => (process.env.ZORMA_M365_LOGIN_URL || "https://login.microsoftonline.com").replace(/\/+$/, "");
-export const m365GraphBase = (): string => (process.env.ZORMA_M365_GRAPH_URL || "https://graph.microsoft.com/v1.0").replace(/\/+$/, "");
+export const m365LoginBase = (): string => m365Base("ZORMA_M365_LOGIN_URL", "https://login.microsoftonline.com");
+export const m365GraphBase = (): string => m365Base("ZORMA_M365_GRAPH_URL", "https://graph.microsoft.com/v1.0");
+
+const warnedOverrides = new Set<string>();
+function m365Base(variable: "ZORMA_M365_LOGIN_URL" | "ZORMA_M365_GRAPH_URL", fallback: string): string {
+  const override = process.env[variable];
+  if (!override) return fallback;
+  if (process.env.NODE_ENV === "production") {
+    if (!warnedOverrides.has(variable)) {
+      warnedOverrides.add(variable);
+      console.warn(`[m365] ${variable} wird im Produktivbetrieb (NODE_ENV=production) ignoriert – es gilt ${fallback}.`);
+    }
+    return fallback;
+  }
+  return override.replace(/\/+$/, "");
+}
 
 const authority = (tenantId: string) => `${m365LoginBase()}/${tenantId}`;
 type Fetch = typeof fetch;
@@ -175,14 +190,14 @@ export function describeAadError(error: string | undefined, description: string 
   return first || error || "Unbekannter Fehler bei Microsoft";
 }
 
-async function tokenRequest(fetchFn: Fetch, tenantId: string, params: Record<string, string>) {
+async function tokenRequest(fetchFn: Fetch, tenantId: string, params: Record<string, string>, timeoutMs = 15_000) {
   let res: Response;
   try {
     res = await fetchFn(`${authority(tenantId)}/oauth2/v2.0/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     throw new M365Error(`Microsoft ist nicht erreichbar: ${err instanceof Error ? err.message : String(err)}`);
@@ -286,12 +301,15 @@ export function newLoginRequest(): LoginRequest {
   return { state: r(), nonce: r(), verifier: r() };
 }
 
-/** `opts.scopes`: andere delegierte Berechtigungen als die der Anmeldung (persönliche Integrationen); `loginHint` füllt das Konto vor. */
+/**
+ * `opts.scopes`: andere delegierte Berechtigungen als die der Anmeldung (persönliche Integrationen); `loginHint` füllt das
+ * Konto vor; `prompt` z. B. „select_account“, damit nicht stillschweigend ein im Browser angemeldetes Konto genommen wird.
+ */
 export function authorizeUrl(
   creds: Pick<M365Credentials, "tenantId" | "clientId">,
   redirectUri: string,
   req: LoginRequest,
-  opts: { scopes?: string[]; loginHint?: string } = {},
+  opts: { scopes?: string[]; loginHint?: string; prompt?: "select_account" | "login" | "consent" } = {},
 ): string {
   const url = new URL(`${authority(creds.tenantId)}/oauth2/v2.0/authorize`);
   url.search = new URLSearchParams({
@@ -301,6 +319,7 @@ export function authorizeUrl(
     redirect_uri: redirectUri,
     scope: (opts.scopes ?? M365_LOGIN_SCOPES).join(" "),
     ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
+    ...(opts.prompt ? { prompt: opts.prompt } : {}),
     state: req.state,
     nonce: req.nonce,
     code_challenge: createHash("sha256").update(req.verifier).digest("base64url"),
@@ -360,14 +379,20 @@ export async function refreshDelegatedToken(
   refreshToken: string,
   scopes: string[],
   fetchFn: Fetch = fetch,
+  opts: { timeoutMs?: number } = {},
 ): Promise<{ accessToken: string; refreshToken: string; scopes: string[]; expiresIn: number }> {
-  const data = await tokenRequest(fetchFn, creds.tenantId, {
-    grant_type: "refresh_token",
-    client_id: creds.clientId,
-    client_secret: creds.clientSecret,
-    refresh_token: refreshToken,
-    scope: scopes.join(" "),
-  });
+  const data = await tokenRequest(
+    fetchFn,
+    creds.tenantId,
+    {
+      grant_type: "refresh_token",
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      refresh_token: refreshToken,
+      scope: scopes.join(" "),
+    },
+    opts.timeoutMs,
+  );
   return { accessToken: data.access_token, refreshToken: data.refresh_token || refreshToken, scopes: parseScopes(data.scope), expiresIn: expiresIn(data) };
 }
 
@@ -414,6 +439,28 @@ export type M365LoginTest = {
   /** Admin-Konto, mit dem diese Person angemeldet würde. */
   matchedAccount?: { displayName: string; email: string | null } | null;
 };
+
+/**
+ * Wer ist angemeldet – laut Microsoft Graph, mit dem frischen Zugriffstoken (GET /me). Für die Zuordnung zu einer Person
+ * zählen nur diese Werte, nicht die veränderlichen Angaben im ID-Token (preferred_username, email).
+ */
+export type GraphIdentity = { id: string | null; userPrincipalName: string | null; mail: string | null; userType: string | null };
+
+export async function graphIdentity(accessToken: string, fetchFn: Fetch = fetch): Promise<GraphIdentity> {
+  let res: Response;
+  try {
+    res = await fetchFn(`${m365GraphBase()}/me?$select=id,userPrincipalName,mail,userType`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    throw new M365Error(`Microsoft Graph ist nicht erreichbar: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const data = (await res.json().catch(() => ({}))) as { id?: unknown; userPrincipalName?: unknown; mail?: unknown; userType?: unknown; error?: { message?: string } };
+  if (!res.ok) throw new M365Error(`Microsoft Graph hat das Konto nicht geliefert (HTTP ${res.status}${data.error?.message ? `: ${String(data.error.message).slice(0, 200)}` : ""})`);
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return { id: text(data.id), userPrincipalName: text(data.userPrincipalName), mail: text(data.mail), userType: text(data.userType) };
+}
 
 /** Ruft /me mit dem delegierten Token auf und liest die erteilten Berechtigungen. */
 export async function inspectDelegatedToken(accessToken: string, fetchFn: Fetch = fetch): Promise<Pick<M365LoginTest, "delegatedPermissions" | "graphMe">> {

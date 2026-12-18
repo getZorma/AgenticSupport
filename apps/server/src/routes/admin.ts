@@ -42,7 +42,10 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   // ---- Nutzer -------------------------------------------------------------------------
   const userSelect = (where = sql``) => sql`
     select u.id, u.display_name, u.email, u.role, (u.password_hash is not null) as has_password, (u.entra_oid is not null) as m365_linked, u.default_agent_id, u.created_at, u.last_login_at,
-           coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name))
+           coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name, 'linkedAt', ci.linked_at,
+                       -- Neue Verknüpfung, deren Hinweis an die bisherigen Chats niemanden erreicht hat
+                       'noticeUndelivered', exists(select 1 from identity_link_events e where e.user_id = u.id and e.channel = ci.channel
+                                                     and e.external_id = ci.external_id and e.notified_chats = 0 and e.created_at >= ci.linked_at)))
                      from channel_identities ci where ci.user_id = u.id), '[]') as identities,
            coalesce((select json_agg(json_build_object('id', g.id, 'name', g.name) order by g.name)
                      from group_members m join groups g on g.id = m.group_id where m.user_id = u.id), '[]') as groups

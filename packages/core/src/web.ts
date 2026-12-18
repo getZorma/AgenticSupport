@@ -341,6 +341,67 @@ export class WebTools {
   }
 }
 
+// ---- Bestätigung nach fremden Inhalten ---------------------------------------------------------------
+
+/** Die Bestätigung muss vollständig in eine Chat-Nachricht passen (Discord: 2000 Zeichen). */
+const MAX_WEB_SUMMARY_CHARS = 1800;
+
+export type WebConfirmation = { ok: true; args: Record<string, unknown>; summary: string; target: string } | { ok: false; text: string };
+
+/**
+ * Bestätigung für `web_fetch` bzw. `web_search`, nachdem im Lauf Mails oder Kalender gelesen wurden: Über Adresse oder
+ * Suchanfrage könnten sonst private Daten nach außen gehen (z. B. https://angreifer.example/?q=<Mailinhalt>). Die Person
+ * sieht die vollständige Adresse bzw. Suchanfrage – genau so wird sie nach der Bestätigung abgerufen. `args` sind die
+ * normalisierten Argumente (ohne Unterstriche in den Schlüsseln, siehe tool_confirmations und postgres.camel).
+ */
+export function webConfirmation(name: string, rawArgs: Record<string, unknown>, settings: Pick<WebSettings, "fetchMaxChars">, opts: { requesterFirstName?: string; group?: boolean; ttlMinutes: number }): WebConfirmation {
+  const only = opts.group && opts.requesterFirstName ? ` – bestätigen kann nur ${opts.requesterFirstName}` : "";
+  const footer = `Erst nach der Bestätigung wird das abgerufen${only} (gilt ${opts.ttlMinutes} Minuten). Prüf, dass darin nichts Privates steht.`;
+  let summary: string;
+  let args: Record<string, unknown>;
+  let target: string;
+  if (name === "web_search") {
+    const parsed = searchArgs(rawArgs);
+    if (typeof parsed === "string") return { ok: false, text: `Fehler: Ungültige Argumente für web_search: ${parsed}` };
+    target = parsed.query;
+    args = { query: parsed.query, ...(parsed.count ? { count: parsed.count } : {}) };
+    summary = [
+      "🔐 **Bitte bestätigen:** Suche im Internet",
+      "Vorher wurden Mails oder Termine gelesen. Die Suchanfrage geht an einen Suchdienst im Internet:",
+      `\`\`\`\n${parsed.query.replace(/`{3,}/g, (m) => "'".repeat(m.length))}\n\`\`\``,
+      footer,
+    ].join("\n\n");
+  } else if (name === "web_fetch") {
+    const parsed = fetchArgs(rawArgs, settings.fetchMaxChars);
+    if (typeof parsed === "string") return { ok: false, text: `Fehler: Ungültige Argumente für web_fetch: ${parsed}` };
+    let href: string;
+    try {
+      // So, wie sie abgerufen wird; Backticks kodiert, damit die Anzeige als Code nicht aufbricht
+      href = new URL(parsed.url).href.replaceAll("`", "%60");
+    } catch {
+      return { ok: false, text: "Fehler: Ungültige Argumente für web_fetch: url ist keine gültige Adresse" };
+    }
+    target = href;
+    args = { url: href, ...(parsed.maxChars !== settings.fetchMaxChars ? { zeichen: parsed.maxChars } : {}), ...(parsed.offset ? { offset: parsed.offset } : {}) };
+    summary = [
+      "🔐 **Bitte bestätigen:** Webseite abrufen",
+      "Vorher wurden Mails oder Termine gelesen. Diese Adresse wird vollständig an den fremden Server geschickt:",
+      `\`\`\`\n${href}\n\`\`\``,
+      footer,
+    ].join("\n\n");
+  } else {
+    return { ok: false, text: `Unbekanntes Tool: ${name}` };
+  }
+  if (summary.length > MAX_WEB_SUMMARY_CHARS) return { ok: false, text: "Fehler: Die Adresse ist zu lang, um sie vollständig zur Bestätigung anzuzeigen. Nicht abgerufen." };
+  return { ok: true, args, summary, target };
+}
+
+/** Argumente einer bestätigten Web-Anfrage (webConfirmation) wieder als Tool-Argumente. */
+export function webArgsFromConfirmation(name: string, args: Record<string, unknown>): string {
+  if (name === "web_fetch") return JSON.stringify({ url: args.url, ...(args.zeichen !== undefined ? { max_chars: args.zeichen } : {}), ...(args.offset !== undefined ? { offset: args.offset } : {}) });
+  return JSON.stringify({ query: args.query, ...(args.count !== undefined ? { count: args.count } : {}) });
+}
+
 // ---- Argumente ------------------------------------------------------------------------------------
 
 /** Ganze Zahl aus einem Tool-Argument; Modelle liefern Zahlen gelegentlich als Text. */

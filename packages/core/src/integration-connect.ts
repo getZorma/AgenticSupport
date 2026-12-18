@@ -12,7 +12,7 @@ import type { Sql } from "./db.ts";
 import {
   areasFromScopes,
   authorizeUrl,
-  inspectDelegatedToken,
+  graphIdentity,
   intersectAreas,
   allowedAreas,
   m365Configured,
@@ -90,7 +90,8 @@ export async function startConnect(deps: ConnectDeps, token: string): Promise<{ 
     values (${id}, ${linkTokenHash(token)}, ${link.userId}, ${M365_PROVIDER}, ${deps.settings.secrets.encryptBound(JSON.stringify({ nonce, verifier }), flowContext(id, "secret"))},
             ${redirectUri}, ${new Date(Date.now() + CONNECT_FLOW_TTL_MS)})`;
   const scopes = personalM365Scopes(allowedAreas(personalM365!));
-  const url = authorizeUrl(m365, redirectUri, { state, nonce, verifier }, { scopes, ...(link.userEmail ? { loginHint: link.userEmail } : {}) });
+  // select_account: nicht stillschweigend das Konto nehmen, das im Browser gerade angemeldet ist
+  const url = authorizeUrl(m365, redirectUri, { state, nonce, verifier }, { scopes, prompt: "select_account", ...(link.userEmail ? { loginHint: link.userEmail } : {}) });
   return { ok: true, url, state };
 }
 
@@ -143,11 +144,25 @@ export async function finishConnect(
     from users u where u.id = ${flow.userId}`;
   if (!user) return fail("Dein Konto gibt es nicht mehr.", 404);
 
-  // Identität: bekannte Microsoft-Objekt-IDs (Dashboard-Anmeldung, Teams) müssen passen. Ohne sie muss die E-Mail-Adresse
-  // passen, und die Person bestätigt die Verknüpfung ausdrücklich (Schutz gegen fremde Links, „Link-CSRF“).
-  const known = [user.entraOid, ...user.teamsIds.filter((t) => GUID.test(t))].filter((v): v is string => !!v).map((v) => v.toLowerCase());
+  // Wer ist angemeldet? Laut Graph mit dem frischen Zugriffstoken – nicht laut den veränderlichen Angaben im ID-Token
+  // (preferred_username, email lassen sich je nach Tenant von der Person selbst bzw. bei Gastkonten frei setzen)
+  let me: Awaited<ReturnType<typeof graphIdentity>>;
+  try {
+    me = await graphIdentity(redeemed.accessToken, fetchFn);
+  } catch (err) {
+    return fail(`Das Microsoft-Konto ließ sich nicht prüfen: ${err instanceof Error ? err.message : String(err)} Bitte später noch einmal versuchen.`, 502);
+  }
   const oid = claims.oid.toLowerCase();
-  const account = claims.emails[0] ?? claims.name ?? claims.oid;
+  if (me.id && me.id.toLowerCase() !== oid) return fail("Microsoft hat widersprüchliche Angaben zum Konto geliefert. Bitte die Anmeldung neu starten.", 403);
+  if (me.userType?.toLowerCase() === "guest") {
+    return fail("Gastkonten aus anderen Organisationen lassen sich nicht verbinden. Melde dich mit dem Konto deiner eigenen Organisation an.", 403);
+  }
+  const graphAddresses = [me.userPrincipalName, me.mail].filter((v): v is string => !!v).map((v) => v.toLowerCase());
+  const account = me.mail ?? me.userPrincipalName ?? claims.name ?? claims.oid;
+
+  // Identität: bekannte Microsoft-Objekt-IDs (Dashboard-Anmeldung, Teams) müssen passen. Ohne sie muss die E-Mail-Adresse
+  // laut Graph (UPN oder Postfach) passen, und die Person bestätigt die Verknüpfung ausdrücklich (Schutz gegen fremde Links).
+  const known = [user.entraOid, ...user.teamsIds.filter((t) => GUID.test(t))].filter((v): v is string => !!v).map((v) => v.toLowerCase());
   let verified = false;
   if (known.length > 0) {
     if (!known.includes(oid)) {
@@ -156,18 +171,17 @@ export async function finishConnect(
     verified = true;
   } else if (!user.email) {
     return fail("Für dein Konto ist keine E-Mail-Adresse hinterlegt, deshalb lässt sich das Microsoft-Konto nicht sicher zuordnen. Bitte deine Administration, sie unter „Nutzer“ einzutragen.", 403);
-  } else if (!claims.emails.includes(user.email.trim().toLowerCase())) {
+  } else if (!graphAddresses.includes(user.email.trim().toLowerCase())) {
     return fail(`Das Microsoft-Konto ${account} passt nicht zu ${user.displayName} (${user.email}). Melde dich mit deinem eigenen Konto an – oder hat dir jemand anderes diesen Link geschickt?`, 403);
   }
 
   const [taken] = await deps.sql`select 1 from user_integrations where provider = ${M365_PROVIDER} and external_id = ${claims.oid} and user_id <> ${user.id}`;
   if (taken) return fail("Dieses Microsoft-Konto ist bereits mit einer anderen Person verbunden.", 409);
 
-  const me = await inspectDelegatedToken(redeemed.accessToken, fetchFn);
   const pending: PendingConnection = {
     externalId: claims.oid,
-    accountName: me.graphMe?.userPrincipalName ?? claims.emails[0] ?? null,
-    accountEmail: (me.graphMe?.mail ?? me.graphMe?.userPrincipalName ?? claims.emails[0] ?? null)?.toLowerCase() ?? null,
+    accountName: me.userPrincipalName,
+    accountEmail: (me.mail ?? me.userPrincipalName)?.toLowerCase() ?? null,
     accountDisplayName: claims.name,
     scopes: redeemed.scopes,
     refreshToken: redeemed.refreshToken,
@@ -223,14 +237,15 @@ export async function confirmConnect(deps: ConnectDeps, q: { cookieState: string
 
 async function save(deps: ConnectDeps, linkHash: string, user: { id: string; displayName: string }, pending: PendingConnection, flowId: string): Promise<ConnectOutcome> {
   // Der Link wird erst jetzt verbraucht – genau einmal und nur für die Person, für die er erzeugt wurde
-  const [link] = await deps.sql<{ userId: string }[]>`
+  const [link] = await deps.sql<{ userId: string; originChannel: string | null; originExternalId: string | null }[]>`
     update integration_link_requests set used_at = now()
-    where token_hash = ${linkHash} and used_at is null and expires_at > now() returning user_id`;
+    where token_hash = ${linkHash} and used_at is null and expires_at > now() returning user_id, origin_channel, origin_external_id`;
   await deps.sql`delete from integration_oauth_flows where id = ${flowId}`;
   if (!link || link.userId !== user.id) return fail("Dieser Link ist abgelaufen oder wurde schon verwendet. Lass dir von deinem Assistenten einen neuen geben.", 410);
   const store = sqlIntegrationStore(deps.sql, deps.settings.secrets);
   try {
-    const saved = await store.save({ userId: user.id, provider: M365_PROVIDER, ...pending });
+    // Das Chat-Konto, in dem der Link angefordert wurde, darf die Verbindung sofort nutzen (integrations.ts, holdForIdentity)
+    const saved = await store.save({ userId: user.id, provider: M365_PROVIDER, ...pending, connectedChannel: link.originChannel, connectedExternalId: link.originExternalId });
     clearIntegrationTokenCache(saved.id);
   } catch (err) {
     if (err instanceof IntegrationError) return fail(err.message, err.status);

@@ -92,6 +92,12 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
   }
 }
 
+/** Ergebnis des bestätigten Aufrufs als kurzer fester Text (gekürzt, eine Nachricht). */
+function executedNote(r: { text: string; ok: boolean }): string {
+  const body = r.text.length > 600 ? `${r.text.slice(0, 600)} [gekürzt]` : r.text;
+  return `${r.ok ? "✅ Ausgeführt." : "⚠️ Das Tool meldet einen Fehler."}\n\n${body}`;
+}
+
 /** Führt den bestätigten Aufruf aus und lässt das Modell das Ergebnis berichten. */
 async function execute(
   deps: RuntimeDeps,
@@ -164,10 +170,14 @@ async function execute(
     return persistDecision(deps, c, text, toolCallTrace(c.functionName, c.arguments, r.text), agent, { error: llmError, ms: Date.now() - started }, log);
   }
 
+  // Hält die Fortsetzung gleich wieder einen Aufruf, schicken die Kanäle nur die neue Bestätigung – das Ergebnis des gerade
+  // bestätigten Aufrufs (etwa ein Fehler des Tools) bekäme die Person sonst nie zu sehen. Fester Text vom Programm.
+  const note = executed && out.confirmations.length > 0 ? executedNote(executed) : undefined;
+  const text = note ? `${note}\n\n${out.text}` : out.text;
   const messageId = await sql.begin(async (tx) => {
     const [stored] = await tx<{ id: string }[]>`
       insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to, untrusted_sources)
-      values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
+      values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
               ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null}, ${untrustedColumn(out.untrusted)})
       returning id`;
     await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
@@ -180,8 +190,8 @@ async function execute(
   });
   log?.replyIds.push(messageId);
   return {
-    text: out.text,
-    messages: out.messages,
+    text,
+    messages: note ? [note, ...out.messages] : out.messages,
     sources: out.sources,
     agent: { slug: agent.slug, name: agent.name },
     ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),

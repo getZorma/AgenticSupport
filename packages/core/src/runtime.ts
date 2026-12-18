@@ -36,6 +36,7 @@ import {
   makeGrant,
   PENDING_RESULT,
   sqlConfirmationStore,
+  stable,
   UNCONFIRMABLE_RESULT,
   type ApprovalGrant,
   type ConfirmationStore,
@@ -741,6 +742,8 @@ async function runLoop(
     messages.push({ role: "user", content: input.text });
   }
   const held: { id: string; summary: string; expiresAt: Date; explicit?: boolean }[] = [];
+  /** MCP-Aufrufe, die in diesem Lauf schon zur Bestätigung vorliegen (Funktion + Argumente) – derselbe Aufruf nur einmal. */
+  const heldCalls = new Set<string>();
   /**
    * Legt einen Aufruf der Person zur Bestätigung vor (nur mit `input.confirm`). Nach fremden Inhalten (Taint) immer als
    * ausdrückliche Freigabe – Button bzw. „freigeben <Kennung>“: Ein bloßes „ja“ könnte die Antwort auf eine Rückfrage
@@ -1069,7 +1072,15 @@ async function runLoop(
         if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
-          if (!input.confirm) {
+          const problem = toolbox.argumentProblem(fn, args);
+          const heldKey = stable([fn, args]);
+          if (problem) {
+            // Passt nicht zum Schema (z. B. `expectedName` statt `expected_name`): gar nicht erst zur Bestätigung vorlegen
+            result = problem;
+            log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0 });
+          } else if (heldCalls.has(heldKey)) {
+            result = PENDING_RESULT;
+          } else if (!input.confirm) {
             result = tainted ? taintToolResult(taint) : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
@@ -1081,6 +1092,7 @@ async function runLoop(
               log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0 });
             } else {
               await hold(input.confirm, call.id, { serverId: ref.serverId, serverSlug: ref.serverSlug, toolName: ref.toolName, functionName: fn, args, summary: prepared.summary });
+              heldCalls.add(heldKey);
               result = PENDING_RESULT;
               log.push({ name: ref.toolName, server: ref.serverSlug, ok: true, ms: 0, confirm: "pending" });
             }

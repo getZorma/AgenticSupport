@@ -56,6 +56,36 @@ export function confirmationTokenKeys(schema: Record<string, unknown> | undefine
   return Object.keys(props).filter((k) => /^confirm(ation)?[_-]?token$/i.test(k));
 }
 
+const snakeCase = (k: string) => k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+const camelCase = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+
+/**
+ * Prüft die obersten Argumente eines Aufrufs gegen das Eingabeschema: unbekannte Parameter (sofern das Schema sie nicht
+ * ausdrücklich erlaubt) und fehlende Pflichtparameter. Gedacht für Aufrufe, die der Person zur Bestätigung vorgelegt werden:
+ * Sie soll nicht etwas freigeben, das so gar nicht ausgeführt werden kann – oder bei dem ein Sicherheitsparameter wie
+ * `expected_name` unter falschem Namen (`expectedName`) stillschweigend wegfällt. `undefined`: passt.
+ */
+export function argumentProblem(schema: Record<string, unknown> | undefined, args: Record<string, unknown>): string | undefined {
+  const props = schema?.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
+  const known = Object.keys(props);
+  const problems: string[] = [];
+  const extra = schema.additionalProperties;
+  // Ohne beschriebene Eigenschaften (`properties: {}`) sagt das Schema nichts über die Namen – dann nichts ablehnen
+  const extrasAllowed = known.length === 0 || extra === true || (!!extra && typeof extra === "object") || !!schema.patternProperties;
+  if (!extrasAllowed) {
+    for (const k of Object.keys(args).filter((k) => !known.includes(k))) {
+      const guess = [snakeCase(k), camelCase(k)].find((g) => g !== k && known.includes(g));
+      problems.push(`unbekannter Parameter „${k}“${guess ? ` (gemeint ist wohl „${guess}“)` : ""}`);
+    }
+  }
+  const required = Array.isArray(schema.required) ? schema.required.filter((r): r is string => typeof r === "string") : [];
+  const missing = required.filter((r) => args[r] === undefined);
+  if (missing.length > 0) problems.push(`fehlende Pflichtparameter: ${missing.map((m) => `„${m}“`).join(", ")}`);
+  if (problems.length === 0) return undefined;
+  return `Fehler: Nicht ausgeführt und der Person nicht vorgelegt – ${problems.join("; ")}. Erlaubte Parameter: ${known.join(", ") || "(keine)"}. Ruf das Tool genau einmal mit den Parameternamen aus dem Schema erneut auf.`;
+}
+
 export type McpToolInfo = {
   name: string;
   title?: string;
@@ -346,6 +376,12 @@ export class McpToolbox {
   /** Gibt es überhaupt Tools mit Bestätigungspflicht? */
   get hasConfirmedTools(): boolean {
     return [...this.#byFunction.values()].some((e) => e.confirm);
+  }
+
+  /** Passen die Argumente nicht zum Schema des Tools, eine Fehlermeldung fürs Modell (siehe `argumentProblem`). */
+  argumentProblem(functionName: string, args: Record<string, unknown>): string | undefined {
+    const entry = this.#byFunction.get(functionName);
+    return entry ? argumentProblem(entry.tool.inputSchema, args) : undefined;
   }
 
   ref(functionName: string): McpToolRef | undefined {

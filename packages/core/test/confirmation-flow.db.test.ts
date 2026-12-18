@@ -271,3 +271,25 @@ test("Tool inzwischen ausgetauscht: Bestätigung führt nichts aus", { skip }, a
     deps = { ...deps, loadToolbox: original };
   }
 });
+
+test("Fortsetzung hält gleich wieder einen Aufruf: Das Ergebnis des bestätigten Aufrufs wird trotzdem gezeigt", { skip }, async () => {
+  executed.length = 0;
+  // Modell versucht es nach einem Fehler sofort noch einmal (wie beim Löschen mit falschem Parameternamen)
+  llmScript = () => ({ content: null, calls: [{ name: STOP(), args: { vm_id: 105 } }] });
+  const id = (await say(tg.anna, "Stopp VM 105")).confirmations![0]!.id;
+  mcpReply = "Fehler: expected_name fehlt";
+  try {
+    const out = await decide(tg.anna, id, "approve");
+    assert.equal(out.settled, "approved");
+    assert.equal(out.reply?.confirmations?.length, 1, "neue Bestätigung");
+    // Die Kanäle schicken bei Bestätigungen nur `messages` als Text – dort steht das Ergebnis des ersten Klicks
+    // (Der Fake-Server meldet keinen isError – deshalb „Ausgeführt“ mit dem Text des Servers)
+    assert.equal(out.reply?.messages[0], "✅ Ausgeführt.\n\nFehler: expected_name fehlt");
+    assert.match(out.reply!.text, /^✅ Ausgeführt\.\n\nFehler: expected_name fehlt\n\n🔐/);
+    const [stored] = await sql<{ content: string }[]>`
+      select m.content from messages m join conversations c on c.id = m.conversation_id where c.external_id = ${chat} order by m.id desc limit 1`;
+    assert.equal(stored!.content, out.reply!.text);
+  } finally {
+    mcpReply = "VM 105 wurde heruntergefahren";
+  }
+});

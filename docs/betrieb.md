@@ -308,7 +308,8 @@ Gut zu wissen:
 - **Automatische Läufe verändern nichts:** Tools, die etwas verändern könnten, E-Mails an Dritte, Erinnerungen und der Computer sind dort gesperrt, weil niemand per Button bestätigen kann.
 - Nur im **Direktchat**. In Gruppenchats, bei Erinnerungen und im *Ausprobieren*-Chat gibt es keine Agent-Anfragen.
 - Zugestellt wird wie bei Erinnerungen über das Gateway; die Bearbeitung macht der **Worker**. Anfragen an Personen laufen nach 7 Tagen ab, automatische nach einer Stunde.
-- Limits: 3 Anfragen pro Nachricht, 20 pro Person und Stunde, höchstens 3 Weiterleitungsstufen zwischen Fachagenten.
+- Limits: 3 Anfragen pro Nachricht, 20 pro Person und Stunde, höchstens 3 Weiterleitungsstufen zwischen Fachagenten. Drei unbeantwortete Anfragen an denselben Agenten blockieren weitere, bis eine beantwortet, abgelaufen oder abgebrochen ist.
+- **Fremde Inhalte wirken nach:** Solange die Antwort eines anderen Agenten (oder eine Antwort nach Internetinhalten) im Gesprächsverlauf steht, verschickt der Agent E-Mails nur an die Person selbst, legt keine Erinnerungen an und braucht für verändernde Tools und neue Agent-Anfragen die Bestätigung per Button. Das endet von selbst, wenn das Gespräch weitergelaufen ist (*Nachrichten im Verlauf*, Standard 10).
 
 ### Computer für Agenten (Computer-Use)
 

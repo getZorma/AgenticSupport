@@ -9,6 +9,7 @@ import { parseApprovalText, parseDecisionText } from "./confirmations.ts";
 import { agentAwaitingReply, isOwnerChat, presentAgentRequests } from "./agent-requests.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
+import { untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 
 export type ParsedCommand =
@@ -198,7 +199,8 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
   }
   if (!text) return reply("Ja? Was kann ich für dich tun?");
 
-  // Hat sich ein Agent zuletzt wegen einer Agent-Anfrage von selbst gemeldet, geht die Antwort der Person an ihn
+  // Hat sich ein Agent gerade wegen einer Agent-Anfrage von selbst gemeldet, geht die nächste Nachricht der Person an ihn –
+  // eng begrenzt und nie gegen ihre ausdrückliche Wahl (/agent …), siehe agentAwaitingReply
   const waitingId = !explicitSlug && !binding?.pinned && msg.conversationType === "direct" ? await agentAwaitingReply(sql, msg, user.id) : undefined;
   const waiting = waitingId && (await canUseAgent(sql, user.id, waitingId)) ? await getAgentById(sql, waitingId) : undefined;
   const agent = waiting ?? (await resolveAgent(deps, user, explicitSlug, binding));
@@ -243,10 +245,11 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       } else {
         await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
       }
+      // untrusted_sources: Hat der Lauf fremde Inhalte gelesen, startet der nächste Lauf mit dieser Antwort im Verlauf getaintet
       const [stored] = await tx<{ id: string }[]>`
-        insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+        insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to, untrusted_sources)
         values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
-                ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+                ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null}, ${untrustedColumn(out.untrusted)})
         returning id`;
       await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
       await tx`
@@ -256,17 +259,21 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       // Anliegen anderer Agenten, die der Person noch nicht gezeigt wurden (kein Chat zum Zeitpunkt der Anfrage): jetzt
       // nachreichen, als eigene Nachrichten nach der Antwort – fester Text mit dem Absender aus der Datenbank
       const notices =
-        agentRequests && isOwnerChat(agent, agentRequests) ? await presentAgentRequests(tx as unknown as Sql, { agentId: agent.id, userId: user.id, conversationId }) : [];
+        agentRequests && isOwnerChat(agent, agentRequests)
+          ? await presentAgentRequests(tx as unknown as Sql, { agentId: agent.id, userId: user.id, conversationId, delivered: true })
+          : [];
       return { replyId: stored!.id, notices };
     });
     log?.replyIds.push(replyId, ...notices.map((n) => n.messageId));
     return {
       text: [out.text, ...notices.map((n) => n.display)].join("\n\n"),
-      messages: [...out.messages, ...notices.flatMap((n) => splitIntoBubbles(n.display))],
+      // Vorlagen als fertige Chat-Nachrichten (agent-requests.ts) – nicht erneut aufteilen, sonst könnte ein Codeblock zerfallen
+      messages: [...out.messages, ...notices.flatMap((n) => n.bubbles)],
       sources: out.sources,
       agent: { slug: agent.slug, name: agent.name },
       ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
-      ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
+      // Fremder Text (Webinhalte, Anliegen anderer Agenten): Links darin nicht automatisch abrufen
+      ...(touchedWeb(out.tools) || notices.length > 0 ? { noLinkPreviews: true } : {}),
     };
   } catch (err) {
     await sql`
@@ -310,8 +317,9 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
     return bound ? `\n\nHier im Kanal antwortet allerdings fest ${bound.name} – deine Auswahl gilt für deine anderen Chats.` : "";
   };
 
+  // agent_selected_at: Eine ausdrückliche Wahl gilt auch gegenüber einem Agenten, der sich wegen einer Agent-Anfrage gemeldet hat
   if (/^(standard|default|reset|zurück|zurueck)$/i.test(query)) {
-    await sql`update users set default_agent_id = null where id = ${user.id}`;
+    await sql`update users set default_agent_id = null, agent_selected_at = now() where id = ${user.id}`;
     const agent = await resolveAgent(deps, { ...user, defaultAgentId: null }, undefined, undefined);
     return reply(`Okay, du schreibst wieder mit ${agent?.name ?? "dem Standard-Assistenten"}.${await boundNote()}`, agent);
   }
@@ -326,7 +334,7 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
       return reply(`Da passen mehrere – wen meinst du?\n${pick.agents.map((a) => agentLine(a, true)).join("\n")}`);
     case "found": {
       const { agent } = pick;
-      await sql`update users set default_agent_id = ${agent.id} where id = ${user.id}`;
+      await sql`update users set default_agent_id = ${agent.id}, agent_selected_at = now() where id = ${user.id}`;
       return reply(`Alles klar, ab jetzt schreibst du mit ${agent.name}.${await boundNote()}`, agent);
     }
   }

@@ -56,10 +56,14 @@ import {
   type AgentToolCallLog,
   type AgentToolEnv,
 } from "./agent-requests.ts";
-import { Taint, taintEmailResult, taintReminderResult, taintToolResult, type TaintSource } from "./taint.ts";
+import { Taint, taintEmailResult, taintReminderResult, taintSources, taintToolResult, type TaintSource } from "./taint.ts";
 
-/** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
-export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
+/**
+ * Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens).
+ * `untrusted`: Die Nachricht enthält nicht vertrauenswürdige Inhalte dieser Quellen oder ist unmittelbar daraus entstanden
+ * (`messages.untrusted_sources`) – ein Lauf mit ihr im Verlauf startet getaintet (taint.ts).
+ */
+export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null; untrusted?: TaintSource[] | null };
 
 export type RunInput = {
   agent: Agent;
@@ -120,6 +124,13 @@ export type RunOutput = {
   toolTrace: ChatMessage[];
   /** Aufrufe, die auf die Bestätigung der Person warten. Dann ist `text` die Zusammenfassung und `messages` leer. */
   confirmations: ConfirmationRequest[];
+  /**
+   * Quellen nicht vertrauenswürdiger Inhalte, die dieser Lauf selbst gelesen hat (ohne die aus dem Verlauf geerbten). Wer
+   * die Antwort speichert, schreibt sie nach `messages.untrusted_sources` – so startet der nächste Lauf getaintet.
+   */
+  untrusted: TaintSource[];
+  /** Das Modell hat nichts geantwortet; `text` ist dann der Ersatztext `EMPTY_ANSWER_TEXT`. */
+  empty?: boolean;
 };
 
 export type RuntimeDeps = {
@@ -149,15 +160,23 @@ export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
 
-/** Die letzten Nachrichten dieser Unterhaltung mit diesem Agenten, älteste zuerst. */
-export async function loadHistory(sql: Sql, conversationId: string, agentId: string, limit: number): Promise<HistoryMessage[]> {
-  return (
-    await sql<HistoryMessage[]>`
-      select role, content, tool_trace as "toolTrace" from messages
-      where conversation_id = ${conversationId} and agent_id = ${agentId}
-      order by id desc limit ${limit}`
-  ).reverse();
+/**
+ * Die letzten Nachrichten dieser Unterhaltung mit diesem Agenten, älteste zuerst – samt der Quellen nicht vertrauenswürdiger
+ * Inhalte (`untrusted`). `traces: false` lässt die Tool-Verläufe weg (Erinnerungen).
+ */
+export async function loadHistory(sql: Sql, conversationId: string, agentId: string, limit: number, opts: { traces?: boolean } = {}): Promise<HistoryMessage[]> {
+  const rows = await sql<{ role: "user" | "assistant"; content: string; toolTrace: ChatMessage[] | null; untrusted: unknown }[]>`
+    select role, content, ${opts.traces === false ? sql`null` : sql`tool_trace`} as "toolTrace", untrusted_sources as untrusted from messages
+    where conversation_id = ${conversationId} and agent_id = ${agentId}
+    order by id desc limit ${limit}`;
+  return rows.reverse().map((m) => {
+    const untrusted = taintSources(m.untrusted);
+    return { role: m.role, content: m.content, ...(m.toolTrace ? { toolTrace: m.toolTrace } : {}), ...(untrusted.length > 0 ? { untrusted } : {}) };
+  });
 }
+
+/** Antwort, wenn das Modell nichts geliefert hat. */
+export const EMPTY_ANSWER_TEXT = "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
 
 const MAX_TOOL_STEPS = 8;
 /** Wie im Systemprompt, wenn weder Lauf noch Einstellungen eine Zeitzone nennen. */
@@ -470,8 +489,10 @@ async function runLoop(
   let emailNudged = false;
   let markupNudged = false;
   // Allgemeiner Taint (taint.ts): In diesem Lauf wurden nicht vertrauenswürdige Inhalte gelesen (Internet, andere Agenten) –
-  // danach keine E-Mails an Dritte, keine neuen Erinnerungen, verändernde Tools und Agent-Anfragen nur mit Bestätigung
-  const taint = new Taint(input.untrusted);
+  // danach keine E-Mails an Dritte, keine neuen Erinnerungen, verändernde Tools und Agent-Anfragen nur mit Bestätigung.
+  // Er beginnt nicht bei null: Fremde Inhalte, die mit dem Verlauf (samt Tool-Verläufen) wieder eingespielt werden, zählen
+  // genauso – sonst würde eine Aufforderung aus einer Agent-Nachricht oder Webseite einfach im nächsten Zug befolgt.
+  const taint = new Taint(input.untrusted, input.history.flatMap((m) => taintSources(m.untrusted)));
   const a2a: AgentToolEnv | undefined = ctx.a2a && { agent, setup: ctx.a2a.setup, run: runAgent, state: { sent: 0 }, taint, canConfirm: ctx.a2a.canConfirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE };
   const toolTrace: ChatMessage[] = [];
 
@@ -625,7 +646,8 @@ async function runLoop(
         }
         msg.content = `${stripToolCallMarkup(msg.content)}\n\n⚠️ Hinweis: Die Aktion konnte nicht ausgeführt werden (technischer Fehler beim Tool-Aufruf). Es wurde nichts geändert – bitte versuch es noch einmal.`.trim();
       }
-      let raw = msg.content?.trim() || "Hm, da fällt mir gerade keine gute Antwort ein. Kannst du die Frage anders formulieren?";
+      const empty = !msg.content?.trim();
+      let raw = msg.content?.trim() || EMPTY_ANSWER_TEXT;
       if (ctx.email && deps.mailer && emailsDelivered === 0 && claimsEmailSent(raw)) {
         // Das Modell meldet einen Versand, den es nicht gab: einmal korrigieren lassen, sonst ehrlich kennzeichnen
         if (!emailNudged && canUseTools) {
@@ -654,6 +676,8 @@ async function runLoop(
         tools: log,
         toolTrace,
         confirmations: [],
+        untrusted: taint.read,
+        ...(empty ? { empty: true } : {}),
       };
     }
 
@@ -745,7 +769,7 @@ async function runLoop(
           result = UNCONFIRMABLE_RESULT;
           log.push({ name: fn, server: AGENT_SERVER, ok: false, ms: 0, confirm: "blocked", ...detail } as AgentToolCallLog);
         } else {
-          if (r.taints) taint.add("agent");
+          for (const source of r.taints ?? []) taint.add(source);
           result = r.text;
           log.push({ name: fn, server: AGENT_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.blocked ? { confirm: "blocked" } : {}), ...detail } as AgentToolCallLog);
         }
@@ -855,6 +879,7 @@ async function runLoop(
         tools: log,
         toolTrace,
         confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt, h.explicit)),
+        untrusted: taint.read,
       };
     }
     if (session && wantScreenshot) {

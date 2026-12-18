@@ -11,6 +11,7 @@ import {
   type StoredConfirmation,
 } from "./confirmations.ts";
 import { splitIntoBubbles } from "./humanize.ts";
+import { untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
@@ -98,6 +99,8 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
   }
 
   const settings = deps.settings.get();
+  // Der Verlauf bringt seine Quellen fremder Inhalte mit: Auch die Fortsetzung startet getaintet, wenn die gehaltene
+  // Anfrage aus einem getainteten Lauf stammt (ihre Zusammenfassung steht als markierte Nachricht im Verlauf)
   const history = await loadHistory(sql, c.conversationId, agent.id, settings.chat.historyMessages);
   let executed: { text: string; ok: boolean } | undefined;
   const started = Date.now();
@@ -140,9 +143,9 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
 
   const messageId = await sql.begin(async (tx) => {
     const [stored] = await tx<{ id: string }[]>`
-      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to, untrusted_sources)
       values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
-              ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+              ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null}, ${untrustedColumn(out.untrusted)})
       returning id`;
     await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
     await tx`
@@ -175,9 +178,12 @@ async function persistDecision(
 ): Promise<OutboundReply> {
   const { sql } = deps;
   const messageId = await sql.begin(async (tx) => {
+    // Der gespeicherte Tool-Verlauf enthält die Argumente des gehaltenen Aufrufs. Stammt er aus einem getainteten Lauf,
+    // trägt diese Nachricht dieselben Quellen wie die Nachricht mit der Bestätigungsanfrage.
     const [stored] = await tx<{ id: string }[]>`
-      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, reply_to)
-      values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)}, ${log?.userMessageId ?? null})
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, reply_to, untrusted_sources)
+      values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)}, ${log?.userMessageId ?? null},
+              (select m.untrusted_sources from tool_confirmations t join messages m on m.id = t.message_id where t.id = ${c.id}))
       returning id`;
     if (run) {
       await tx`

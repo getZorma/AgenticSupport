@@ -244,7 +244,7 @@ Im Modell heißen die Tools `<slug>__<toolname>`.
 **Bestätigung per Button.** Ein Tool braucht eine Bestätigung, wenn `confirmOverrides[toolname]` es verlangt (`true`) bzw. erlaubt (`false`), sonst nach `confirmMode`: `all` = jedes Tool, `mutating` = jedes, das der Server nicht mit `readOnly: true` meldet, `none` = keins. Solche Aufrufe führt der Server erst aus, wenn die anfragende Person im Chat bestätigt hat (Ablauf: [betrieb.md](betrieb.md)). In automatischen Läufen und im `POST /playground` gibt es niemanden, der bestätigen kann: Die Aufrufe werden nicht ausgeführt (`ToolCall.confirm: "blocked"`).
 
 Interner Endpunkt für die Kanal-Adapter (Bearer `INTERNAL_API_TOKEN`, nicht für das Dashboard):
-- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt }[]`. `messages` ist dann leer; `text` ist die Zusammenfassung.
+- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt, approveText? }[]` (`approveText` nur bei ausdrücklicher Freigabe, z. B. „freigeben 3fa9c1“; `approveLabel` ist dann „Freigeben“ – auch in der App). `messages` ist dann leer; `text` ist die Zusammenfassung.
 - `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus, `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
@@ -329,7 +329,7 @@ AgentRequest = {
   status: "open" | "working" /* auto: Lauf läuft; owner: vorgelegt, wartet auf Freigabe */ | "answered" | "declined" | "expired" | "failed",
   error: string | null, note: string | null /* z. B. „Noch kein Direktchat …“, „Zustellung fehlgeschlagen: …“ */,
   createdAt, notifiedAt: string | null /* owner: wann vorgelegt */, answeredAt: string | null,
-  resultDeliveredAt: string | null /* Rückmeldung im Chat der anfragenden Person */, expiresAt,
+  resultDeliveredAt: string | null /* Rückmeldung dem Gateway übergeben (App: im Verlauf gespeichert) */, expiresAt,
   fromAgentId, fromAgentName, fromAgentSlug, fromUserId, fromUserName,
   toAgentId, toAgentName, toAgentSlug, toUserId: string | null, toUserName: string | null /* nur mode "owner" */
 }
@@ -339,8 +339,8 @@ AgentRequestDetail = AgentRequest & { text: string, answer: string | null }
 | Methode & Pfad | Body | Antwort |
 |---|---|---|
 | `GET /agent-requests?status=<Status>&limit=100` | – | `AgentRequest[]`, neueste zuerst. `status` filtert (optional), `limit` 1–500 (Standard 100). |
-| `GET /agent-requests/:id` | – | `AgentRequestDetail`. 404: unbekannt (auch nach dem Löschen eines beteiligten Agenten oder Nutzers). |
-| `POST /agent-requests/:id/cancel` | – | `AgentRequest` mit `status: "failed"`, `error: "Von der Administration abgebrochen."`. Die anfragende Person bekommt die Rückmeldung im Chat. 409: nicht mehr offen. |
+| `GET /agent-requests/:id` | – | `AgentRequestDetail`. 404: unbekannt (auch nach dem Löschen eines beteiligten Agenten oder Nutzers) oder keine gültige ID. |
+| `POST /agent-requests/:id/cancel` | – | `AgentRequest` mit `status: "failed"`, `error: "Von der Administration abgebrochen."`. Die anfragende Person bekommt die Rückmeldung im Chat. Eine gerade laufende automatische Bearbeitung wird nicht unterbrochen, ihr Ergebnis aber verworfen. 404: unbekannt oder keine gültige ID. 409: nicht mehr offen. |
 
 Im Protokoll (`GET /runs`) erscheinen die Aufrufe als `ToolCall` mit `server: "agenten"` und dem Zielagenten in `detail`; gehaltene Aufrufe tragen `confirm: "pending"`, in automatischen Läufen gesperrte `confirm: "blocked"`. Der automatische Lauf eines Fachagenten beginnt mit dem Eintrag `agent_request` (`detail` = anfragender Agent).
 

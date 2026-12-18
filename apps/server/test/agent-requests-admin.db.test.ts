@@ -104,6 +104,13 @@ test("Protokoll: Liste ohne Inhalte, Wortlaut nur im Einzelabruf, Abbrechen meld
   const detail = await call("GET", `/agent-requests/${id}`);
   assert.deepEqual([detail.status, detail.json.text, detail.json.answer], [200, "Anna möchte über ihr Gehalt sprechen.", null]);
   assert.equal((await call("GET", `/agent-requests/${randomUUID()}`)).status, 404);
+  // Keine UUID: 404 wie bei einer unbekannten Anfrage – kein Datenbankfehler (500)
+  for (const bad of ["keine-uuid", "123", `${id}x`, "%27%20or%201=1"]) {
+    assert.equal((await call("GET", `/agent-requests/${bad}`)).status, 404, bad);
+    assert.equal((await call("POST", `/agent-requests/${bad}/cancel`)).status, 404, bad);
+  }
+  assert.equal((await call("POST", `/agent-requests/${randomUUID()}/cancel`)).status, 404, "unbekannte Anfrage");
+  assert.equal(queued.length, 0, "nichts eingereiht");
   // Ohne Anmeldung gibt es weder Liste noch Inhalt
   assert.equal((await call("GET", "/agent-requests", undefined, {})).status, 401);
   assert.equal((await call("GET", `/agent-requests/${id}`, undefined, {})).status, 401);

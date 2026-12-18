@@ -48,6 +48,12 @@ test("Nutzernachricht: angezeigter Text, kein Agent, Audio ohne interne Angaben"
 test("offene Bestätigungen bekommen die festen Button-Texte und einen ISO-Zeitpunkt", () => {
   const m = toAppMessage(row({ confirmations: [{ id: "c1", text: "🔐 **Bitte bestätigen:** stop", expiresAt: "2026-12-14T10:45:00.123456+01:00" }] }));
   assert.deepEqual(m.confirmations, [{ id: "c1", text: "🔐 **Bitte bestätigen:** stop", approveLabel: "Bestätigen", denyLabel: "Abbrechen", expiresAt: "2026-12-14T09:45:00.123Z" }]);
+  // Ausdrückliche Freigabe (Antworten und Anfragen an andere Agenten): „Freigeben“ wie in den anderen Kanälen, samt Kennung
+  const explicit = toAppMessage(row({ confirmations: [{ id: "3fa9c1d2-0000-4000-8000-000000000000", text: "🔐 **Bitte freigeben:** Antwort an Anna", expiresAt: "2026-12-14T09:45:00.000Z", explicit: true }] }));
+  assert.deepEqual(explicit.confirmations, [
+    { id: "3fa9c1d2-0000-4000-8000-000000000000", text: "🔐 **Bitte freigeben:** Antwort an Anna", approveLabel: "Freigeben", denyLabel: "Abbrechen", expiresAt: "2026-12-14T09:45:00.000Z", approveText: "freigeben 3fa9c1" },
+  ]);
+  assert.equal(toAppMessage(row({ confirmations: [{ id: "c2", text: "x", expiresAt: "2026-12-14T09:45:00.000Z", explicit: false }] })).confirmations[0]!.approveLabel, "Bestätigen");
 });
 
 test("Nutzer ohne E-Mail bekommt einen leeren String", () => {

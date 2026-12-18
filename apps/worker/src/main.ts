@@ -17,6 +17,7 @@ import {
   migrate,
   processAgentRequestJob,
   QUEUES,
+  sendAgentRequestJob,
   sendJob,
   SettingsStore,
   sweepAgentRequests,
@@ -40,7 +41,7 @@ const deps = {
   llm: createLlm(settings),
   mailer: createSmtpMailer(env.SMTP_URL),
   computers: createComputerDeps(env),
-  agentRequestQueue: (job: AgentRequestJob) => boss.send(QUEUES.agentRequest, job),
+  agentRequestQueue: (job: AgentRequestJob) => sendAgentRequestJob(boss, job),
 };
 
 /** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */
@@ -130,14 +131,18 @@ await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcu
  * Agent-Anfragen (docs/agent-kommunikation.md): Ein Fachagent bearbeitet die Anfrage, oder sie wird der Besitzerin bzw. dem
  * Besitzer eines persönlichen Agenten vorgelegt; Ergebnisse gehen in den Chat der anfragenden Person zurück. Zustellung
  * wie bei Erinnerungen über das Gateway (Kanal `app`: Die Nachricht steht schon im Verlauf).
+ * Als zugestellt gilt eine Nachricht erst, wenn sie hier eingereiht ist: Schlägt das fehl oder stürzt der Worker davor ab,
+ * reicht der Minuten-Tick sie nach.
  */
+const deliverAgentNotice = async (delivery: DeliverJob) => {
+  if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery);
+};
 await boss.work<AgentRequestJob>(QUEUES.agentRequest, { batchSize: 1, localConcurrency: 4 }, async ([job]) => {
-  const delivery = await processAgentRequestJob(deps, job!.data);
-  if (delivery && delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
+  await processAgentRequestJob(deps, job!.data, deliverAgentNotice);
 });
-/** Jede Minute: abgelaufene Anfragen schließen und alles einreihen, was noch nicht bearbeitet bzw. zurückgemeldet ist. */
+/** Jede Minute: abgelaufene Anfragen schließen und alles einreihen, was noch nicht bearbeitet, vorgelegt bzw. zurückgemeldet ist. */
 await boss.work(QUEUES.agentRequestTick, async () => {
-  for (const job of await sweepAgentRequests(sql)) await boss.send(QUEUES.agentRequest, job satisfies AgentRequestJob);
+  for (const job of await sweepAgentRequests(sql)) await sendAgentRequestJob(boss, job);
 });
 await boss.schedule(QUEUES.agentRequestTick, "* * * * *");
 

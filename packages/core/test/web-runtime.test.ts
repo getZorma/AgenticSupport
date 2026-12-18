@@ -258,8 +258,12 @@ test("Nach Webinhalten: email_send an Dritte und reminder_create werden nicht au
     { reminders, email: { userId: "u1", conversationId: "c1", userEmail: "anna@firma.de" } },
   );
   const results = toolMessages(r.requests.at(-1)!.messages);
-  assert.match(results[1]!, /Nicht verschickt\. In dieser Anfrage wurden Inhalte aus dem Internet gelesen/);
-  assert.match(results[2]!, /Nicht angelegt\. In dieser Anfrage wurden Inhalte aus dem Internet gelesen/);
+  assert.match(results[1]!, /Nicht verschickt\. In dieser Anfrage oder kurz davor in diesem Gespräch wurden Inhalte aus dem Internet gelesen/);
+  assert.match(results[2]!, /Nicht angelegt\. In dieser Anfrage oder kurz davor in diesem Gespräch wurden Inhalte aus dem Internet gelesen/);
+  // Kein Versprechen mehr, eine Bestätigung in der nächsten Nachricht genüge: Der nächste Lauf ist über den Verlauf genauso gesperrt
+  for (const text of results.slice(1)) assert.match(text, /Versprich nicht, dass eine Bestätigung in der nächsten Nachricht genügt\./);
+  // Die Antwort trägt die Quelle – wer sie speichert, markiert die Nachricht (messages.untrusted_sources)
+  assert.deepEqual(out.untrusted, ["web"]);
   assert.equal(sent.length, 0);
   assert.deepEqual(out.tools.map((t) => [t.name, t.ok]), [["web_fetch", true], ["email_send", false], ["reminder_create", false]]);
 });

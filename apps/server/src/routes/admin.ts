@@ -10,7 +10,7 @@ import {
   deleteAppData,
   describeLlmError,
   effectiveSpaceIds,
-  enqueueAgentRequest,
+  cancelAgentRequest,
   generateInstructions,
   getAgentBySlug,
   nextCronRun,
@@ -601,21 +601,26 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100) || 100, 1), 500);
     return c.json(await selectAgentRequests(status.success ? sql`where r.status = ${status.data}` : sql``, limit));
   });
-  api.get("/agent-requests/:id", async (c) => {
-    const [row] = await selectAgentRequests(sql`where r.id = ${c.req.param("id")}`, 1);
+  /** Die Anfrage mit dieser ID – 404 auch für IDs, die keine UUID sind (die Datenbank würde sonst einen Fehler werfen). */
+  const agentRequestById = async (raw: string) => {
+    const id = z.uuid().safeParse(raw);
+    const [row] = id.success ? await selectAgentRequests(sql`where r.id = ${id.data}`, 1) : [];
     if (!row) throw new HTTPException(404, { message: "Anfrage nicht gefunden" });
-    const [content] = await sql<{ text: string; answer: string | null }[]>`select text, answer from agent_requests where id = ${c.req.param("id")}`;
+    return row as Record<string, unknown> & { id: string };
+  };
+  api.get("/agent-requests/:id", async (c) => {
+    const row = await agentRequestById(c.req.param("id"));
+    const [content] = await sql<{ text: string; answer: string | null }[]>`select text, answer from agent_requests where id = ${row.id}`;
     return c.json({ ...row, ...content });
   });
-  /** Bricht eine offene Anfrage ab. Die anfragende Person bekommt die Rückmeldung im Chat (Worker, innerhalb einer Minute). */
+  /**
+   * Bricht eine offene Anfrage ab. Die anfragende Person bekommt die Rückmeldung im Chat (Worker, innerhalb einer Minute).
+   * Eine gerade laufende automatische Bearbeitung wird nicht unterbrochen, ihr Ergebnis aber verworfen.
+   */
   api.post("/agent-requests/:id/cancel", async (c) => {
-    const [row] = await sql<{ id: string }[]>`
-      update agent_requests set status = 'failed', error = 'Von der Administration abgebrochen.', answered_at = now()
-      where id = ${c.req.param("id")} and status in ('open', 'working') returning id`;
-    if (!row) throw new HTTPException(409, { message: "Die Anfrage ist nicht mehr offen" });
-    await enqueueAgentRequest(deps, { requestId: row.id, step: "result" });
-    const [updated] = await selectAgentRequests(sql`where r.id = ${row.id}`, 1);
-    return c.json(updated);
+    const row = await agentRequestById(c.req.param("id"));
+    if (!(await cancelAgentRequest(deps, row.id))) throw new HTTPException(409, { message: "Die Anfrage ist nicht mehr offen" });
+    return c.json(await agentRequestById(row.id));
   });
 
   api.get("/runs", async (c) =>

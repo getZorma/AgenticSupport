@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { confirmationData, confirmationText, deliverReply, parseConfirmationData } from "@zorma/channel-sdk";
 import {
+  argumentProblem,
   buildSystemPrompt,
   confirmationSummary,
   confirmationTokenKeys,
@@ -165,7 +166,8 @@ function memoryStore() {
 }
 
 const tools: McpToolInfo[] = [
-  { name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vmid: { type: "number" }, confirmation_token: { type: "string" } } } },
+  { name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vmid: { type: "number" }, grund: { type: "string" }, confirmation_token: { type: "string" } } } },
+  { name: "pve_guest_delete", description: "Löscht eine VM", inputSchema: { type: "object", properties: { vmid: { type: "number" }, expected_name: { type: "string" } }, required: ["vmid", "expected_name"] } },
   { name: "pve_guest_list", description: "Listet VMs", inputSchema: { type: "object", properties: {} }, readOnly: true },
 ];
 
@@ -295,6 +297,47 @@ test("ungültige Argumente führen nichts aus und lösen keine Bestätigung aus"
   };
   const out = await runAgent({ sql: undefined as never, llm, settings, loadToolbox: async () => box, confirmations: store }, { ...base, confirm: interactive });
   assert.deepEqual([executed.length, rows.length, out.text], [0, 0, "Ok"]);
+});
+
+test("argumentProblem: unbekannte und fehlende Parameter, Hinweis auf snake_case/camelCase", () => {
+  const schema = { type: "object", properties: { vmid: { type: "number" }, expected_name: { type: "string" } }, required: ["vmid", "expected_name"] };
+  assert.equal(argumentProblem(schema, { vmid: 1110, expected_name: "agent-gillibean" }), undefined);
+  const wrong = argumentProblem(schema, { vmid: 1110, expectedName: "agent-gillibean" });
+  assert.match(wrong!, /unbekannter Parameter „expectedName“ \(gemeint ist wohl „expected_name“\)/);
+  assert.match(wrong!, /fehlende Pflichtparameter: „expected_name“/);
+  assert.match(argumentProblem({ properties: { fooBar: {} } }, { foo_bar: 1 })!, /gemeint ist wohl „fooBar“/);
+  // Ausdrücklich erlaubte Zusatzparameter und Schemas ohne Eigenschaften bleiben unberührt
+  assert.equal(argumentProblem({ properties: { a: {} }, additionalProperties: true }, { b: 1 }), undefined);
+  assert.equal(argumentProblem({ type: "object" }, { b: 1 }), undefined);
+  assert.equal(argumentProblem({ type: "object", properties: {} }, { b: 1 }), undefined);
+});
+
+test("Aufruf mit falschen Parameternamen wird nicht zur Bestätigung vorgelegt; doppelte Aufrufe nur einmal", async () => {
+  const DELETE = "pve01__pve_guest_delete";
+  const { rows, store } = memoryStore();
+  const { box, executed } = fakeToolbox(undefined);
+  const right = { vmid: 1110, expected_name: "agent-gillibean" };
+  const wrong = { vmid: 1110, expectedName: "agent-gillibean" };
+  // Wie im Chat: ein richtiger und zwei falsche Aufrufe im selben Zug, dazu der richtige noch einmal
+  const out = await runAgent(
+    { sql: undefined as never, llm: scriptedLlm([[{ name: DELETE, args: right }, { name: DELETE, args: wrong }, { name: DELETE, args: wrong }, { name: DELETE, args: { expected_name: "agent-gillibean", vmid: 1110 } }]], "NIE"), settings, loadToolbox: async () => box, confirmations: store },
+    { ...base, confirm: interactive },
+  );
+  assert.deepEqual(executed, []);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0]!.input.arguments, right);
+  assert.equal(out.confirmations.length, 1);
+  assert.doesNotMatch(out.text, /expectedName/);
+  // Nur falsche Namen: keine Bestätigung, das Modell bekommt den Fehler und kann korrigieren
+  const second = memoryStore();
+  const requests: ChatRequest[] = [];
+  const retry = await runAgent(
+    { sql: undefined as never, llm: scriptedLlm([[{ name: DELETE, args: wrong }]], "Korrigiert.", requests), settings, loadToolbox: async () => box, confirmations: second.store },
+    { ...base, confirm: interactive },
+  );
+  assert.equal(second.rows.length, 0);
+  assert.deepEqual(retry.confirmations, []);
+  assert.match(String(requests[1]!.messages.at(-1)!.content), /^Fehler: Nicht ausgeführt und der Person nicht vorgelegt – unbekannter Parameter „expectedName“/);
 });
 
 test("ohne Person im Chat (Erinnerung, Test-Chat) wird nichts Verändernes ausgeführt", async () => {

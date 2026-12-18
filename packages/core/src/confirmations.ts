@@ -233,7 +233,7 @@ export function parseApprovalText(text: string): string | undefined {
  */
 export type ApprovalGrant = { functionName: string; args: Record<string, unknown>; tokenKeys: string[]; result: string; used: boolean };
 
-const stable = (v: unknown): string =>
+export const stable = (v: unknown): string =>
   JSON.stringify(v, (_, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
 
 export const withoutKeys = (args: Record<string, unknown>, keys: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(args).filter(([k]) => !keys.includes(k)));

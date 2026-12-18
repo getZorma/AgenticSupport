@@ -460,6 +460,12 @@ fake-web zusätzlich *Interne Netze erlauben* und Port 11800 unter *Erlaubte Por
   wird mit `messages.untrusted_sources = ['web']` gespeichert (`RunOutput.untrusted`), und jeder Lauf, der sie mit dem
   Verlauf lädt – auch eine Erinnerung oder die Fortsetzung nach einer Bestätigung –, startet getaintet. Einzelheiten
   und das Abklingen stehen in [agent-kommunikation.md](agent-kommunikation.md), Abschnitt 5.
+  Kommen Inhalte aus Mails und Kalendern (`m365`, auch Frei/Gebucht-Zeiten) oder Nachrichten anderer Agenten (`agent`)
+  hinzu – im Lauf oder im geladenen Verlauf –, brauchen `web_fetch` und `web_search` die ausdrückliche Bestätigung mit
+  vollständiger Adresse bzw. Suchanfrage, und der Computer fragt immer (runtime.ts, `needsWebConfirm`). `agent` zählt nur
+  in Läufen mit Bestätigungsmöglichkeit; in der automatischen Bearbeitung einer Agent-Anfrage laufen Webabrufe wie
+  eingestellt. Reine Webinhalte (`web`) lösen das nicht aus. Ausnahme: Die Adresse steht wörtlich in der Nachricht der
+  Person.
 - Ressourcen: Antworten sind durch `fetchMaxKb` und das Zeitlimit begrenzt (auch komprimierte). Die HTML-Extraktion
   ist linear (nur äußerste `main`/`article` sind Kandidaten). PDFs werden in einem Worker-Thread gelesen (20 s,
   256 MB Heap, höchstens 100 Seiten). Entpackte Datenströme liegen außerhalb des Heaps; dafür misst der Haupt-Thread

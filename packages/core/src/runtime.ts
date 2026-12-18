@@ -31,6 +31,7 @@ import {
   CONFIRMATION_TTL_MS,
   confirmationRequest,
   confirmationSummary,
+  strictConfirmationSummary,
   grantCovers,
   makeGrant,
   PENDING_RESULT,
@@ -113,6 +114,11 @@ export type ResumeCall = {
   arguments: Record<string, unknown>;
   /** Muss zum aktuellen Tool passen, sonst wird nichts ausgeführt (Server oder Tool wurde inzwischen ausgetauscht). */
   expect: { serverId: string | null; toolName: string };
+  /**
+   * Quellen fremder Inhalte, die galten, als der Aufruf gehalten wurde (`tool_confirmations.taint_sources`): Die Fortsetzung
+   * erbt sie – auch wenn die markierte Nachricht inzwischen aus dem geladenen Verlauf gewandert ist.
+   */
+  taint?: TaintSource[];
   /** Wird direkt nach der Ausführung aufgerufen – noch bevor das Modell antwortet. */
   onExecuted?: (result: { text: string; ok: boolean }) => Promise<void>;
 };
@@ -507,6 +513,12 @@ async function runLoop(
   const { toolbox, computer: session, timeZone } = ctx;
   const maxSteps = session ? session.computer.maxSteps : MAX_TOOL_STEPS;
   const requesterFirstName = input.userName.split(/\s+/)[0] ?? input.userName;
+  // Webabrufe, Websuchen und der Computer brauchen die Bestätigung der Person, wenn der Lauf Inhalte aus Mails oder Kalendern
+  // (m365) oder Nachrichten anderer Agenten (agent) im Gespräch hat – über Adresse oder Suchanfrage könnte sonst privates
+  // aus dem Verlauf nach außen gehen. „agent“ nur mit Bestätigungsmöglichkeit: In der automatischen Bearbeitung einer
+  // Agent-Anfrage (ohne confirm) stammt der Text von der anfragenden Person selbst, und die Rechte reichen nicht weiter als ihre.
+  // „web“ löst das nicht aus: Fremde Webseiten sind kein Zugriff auf private Daten im Verlauf.
+  const needsWebConfirm = (): boolean => taint.has("m365") || (taint.has("agent") && !!input.confirm);
   // Die Person hat die Nutzung des Computers für diese Anfrage freigegeben (Fortsetzung nach der Bestätigung)
   let computerGranted = false;
   let limitNoted = false;
@@ -533,6 +545,9 @@ async function runLoop(
   // Inhalten aus Mails und Kalender – die Sperren gelten in diesem Lauf weiter, auch wenn die markierte Nachricht schon
   // aus dem geladenen Verlauf gefallen ist. Nur geerbt: Die Antwort trägt „m365“ nur, wenn dieser Lauf selbst liest.
   if (input.resume && (isWebResume(input.resume) || isM365Resume(input.resume))) taint.inherit("m365");
+  // Alle Quellen, die beim Halten galten (auch die nur aus dem Verlauf geerbten): Nach einer Bestätigung verschiebt sich das
+  // Verlaufsfenster, und die markierte Nachricht fällt womöglich heraus – die Fortsetzung liefe sonst ungetaintet.
+  for (const source of taintSources(input.resume?.taint)) taint.inherit(source);
   const a2a: AgentToolEnv | undefined = ctx.a2a && { agent, setup: ctx.a2a.setup, run: runAgent, state: { sent: 0 }, taint, canConfirm: ctx.a2a.canConfirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE };
   // Nach der Bestätigung abgerufene Adressen: Weiterlesen derselben Seite (offset) braucht keine neue Bestätigung
   const approvedWebUrls = new Set<string>();
@@ -749,6 +764,8 @@ async function runLoop(
       arguments: p.args,
       summary: p.summary,
       ...(explicit ? { explicit: true } : {}),
+      // Fortsetzung nach der Bestätigung erbt den Taint dieses Laufs vollständig (selbst gelesen und geerbt)
+      ...(taint.active ? { taintSources: taint.sources } : {}),
     });
     held.push({ id, summary: p.summary, expiresAt, ...(explicit ? { explicit: true } : {}) });
   };
@@ -920,13 +937,13 @@ async function runLoop(
         if (ok) emailsDelivered++;
         else lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok, ms: Date.now() - started });
-      } else if (web && taint.has("m365") && WEB_TOOL_NAMES.includes(call.function.name) && !webTargetApproved(call.function.name, call.function.arguments)) {
-        // Nach Mails/Kalender: Über Adresse oder Suchanfrage könnten private Daten nach außen gehen – nur nach Bestätigung,
+      } else if (web && needsWebConfirm() && WEB_TOOL_NAMES.includes(call.function.name) && !webTargetApproved(call.function.name, call.function.arguments)) {
+        // Nach Mails/Kalender bzw. Nachrichten anderer Agenten: Über Adresse oder Suchanfrage könnten private Daten nach außen gehen – nur nach Bestätigung,
         // bei der die Person die vollständige Adresse bzw. Anfrage sieht. Ausnahme: Adresse steht wörtlich in ihrer Nachricht.
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const prepared = args
-          ? webConfirmation(fn, args, ctx.web!.settings, { requesterFirstName, ...(input.confirm?.group ? { group: true } : {}), ttlMinutes: CONFIRMATION_TTL_MS / 60_000 })
+          ? webConfirmation(fn, args, ctx.web!.settings, { requesterFirstName, ...(input.confirm?.group ? { group: true } : {}), ttlMinutes: CONFIRMATION_TTL_MS / 60_000, ...(taint.has("m365") ? {} : { before: "Vorher wurden Nachrichten anderer Agenten gelesen." }) })
           : ({ ok: false, text: "Fehler: Ungültige Argumente – erwartet wird ein JSON-Objekt." } as const);
         if (!prepared.ok) {
           result = prepared.text;
@@ -998,6 +1015,8 @@ async function runLoop(
           log.push({ name: fn, server: AGENT_SERVER, ok: false, ms: 0, confirm: "blocked", ...detail } as AgentToolCallLog);
         } else {
           for (const source of r.taints ?? []) taint.add(source);
+          // Eine vorher erteilte Freigabe des Computers gilt nach Nachrichten anderer Agenten nicht weiter
+          if (r.taints?.includes("agent")) computerGranted = false;
           result = r.text;
           log.push({ name: fn, server: AGENT_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.blocked ? { confirm: "blocked" } : {}), ...detail } as AgentToolCallLog);
         }
@@ -1005,8 +1024,8 @@ async function runLoop(
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const { computer } = session;
-        // Nach gelesenen Mails oder Terminen immer bestätigen – auch wenn der Computer sonst keine Bestätigung verlangt
-        const confirmComputer = computer.requireConfirmation || taint.has("m365");
+        // Nach gelesenen Mails oder Terminen bzw. Nachrichten anderer Agenten (mit Person im Chat) immer bestätigen – auch wenn der Computer sonst keine Bestätigung verlangt
+        const confirmComputer = computer.requireConfirmation || needsWebConfirm();
         const holdExec = fn === "computer_exec" && computer.allowShell && confirmComputer && typeof args?.command === "string";
         const holdUse = fn !== "computer_exec" && confirmComputer && !computerGranted && !!args;
         if (++computerCalls > COMPUTER_MAX_CALLS_PER_STEP) {
@@ -1050,10 +1069,17 @@ async function runLoop(
             result = tainted ? taintToolResult(taint) : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
-            const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
-            await hold(input.confirm, call.id, { serverId: ref.serverId, serverSlug: ref.serverSlug, toolName: ref.toolName, functionName: fn, args, summary });
-            result = PENDING_RESULT;
-            log.push({ name: ref.toolName, server: ref.serverSlug, ok: true, ms: 0, confirm: "pending" });
+            // Nach fremden Inhalten nichts kürzen: Die Person soll alle Angaben sehen; was nicht vollständig passt, wird abgelehnt
+            const opts = { ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) };
+            const prepared = taint.active ? strictConfirmationSummary(opts) : ({ ok: true, summary: confirmationSummary(opts) } as const);
+            if (!prepared.ok) {
+              result = prepared.text;
+              log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0 });
+            } else {
+              await hold(input.confirm, call.id, { serverId: ref.serverId, serverSlug: ref.serverSlug, toolName: ref.toolName, functionName: fn, args, summary: prepared.summary });
+              result = PENDING_RESULT;
+              log.push({ name: ref.toolName, server: ref.serverSlug, ok: true, ms: 0, confirm: "pending" });
+            }
           }
         } else {
           if (granted) granted.used = true;

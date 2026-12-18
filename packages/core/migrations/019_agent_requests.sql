@@ -68,6 +68,11 @@ create index on agent_requests (status) where status in ('open', 'working') or r
 -- nur per Button oder mit „freigeben <Kennung>“. Die Kennung sind die ersten Zeichen der ID.
 alter table tool_confirmations add column explicit boolean not null default false;
 
+-- Quellen nicht vertrauenswürdiger Inhalte, die galten, als der Aufruf gehalten wurde (selbst gelesen und aus dem Verlauf
+-- geerbt, z. B. 'agent', 'm365'): Die Fortsetzung nach der Bestätigung startet damit getaintet, auch wenn die markierte
+-- Nachricht inzwischen aus dem geladenen Verlauf gewandert ist. NULL = nichts Fremdes.
+alter table tool_confirmations add column taint_sources text[];
+
 -- Taint über den Lauf hinaus (taint.ts): Quellen nicht vertrauenswürdiger Inhalte, die in dieser Nachricht stehen oder aus
 -- denen sie unmittelbar entstanden ist (z. B. 'web', 'agent'; offen für weitere wie 'm365'). Jeder Lauf, der die Nachricht
 -- mit dem Verlauf lädt, startet damit getaintet. NULL = nichts Fremdes.

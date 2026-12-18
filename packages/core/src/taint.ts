@@ -14,9 +14,10 @@
  *       - Entwürfe und Trennen bei Microsoft 365 brauchen die Bestätigung per Button,
  *       - jede Bestätigung, die ein getainteter Lauf anlegt, ist eine ausdrückliche Freigabe (Button bzw. „freigeben
  *         <Kennung>“) – ein bloßes „ja“ könnte die Antwort auf eine Rückfrage sein, die der fremde Text ausgelöst hat.
- *     Zusätzlich nach Inhalten aus Mails und Kalendern (`m365`, auch nur aus dem Verlauf geerbt): Webabrufe und Websuchen
- *     brauchen die Bestätigung mit vollständiger Adresse bzw. Anfrage (außer die Person hat die Adresse selbst wörtlich
- *     geschrieben), und der Computer braucht die Bestätigung, auch wenn er sonst keine verlangt.
+ *     Zusätzlich nach Inhalten aus Mails und Kalendern (`m365`, auch nur aus dem Verlauf geerbt) sowie nach Nachrichten
+ *     anderer Agenten (`agent`, nur in Läufen mit Bestätigungsmöglichkeit): Webabrufe und Websuchen brauchen die
+ *     Bestätigung mit vollständiger Adresse bzw. Anfrage (außer die Person hat die Adresse selbst wörtlich geschrieben),
+ *     und der Computer braucht die Bestätigung, auch wenn er sonst keine verlangt. Für `web` gilt das nicht.
  *  3. Gedächtnis (`messages.untrusted_sources`): Der Taint endet nicht mit dem Lauf. Jede Nachricht im Verlauf, die fremden
  *     Text enthält oder unmittelbar daraus entstanden ist, trägt ihre Quellen – und jeder Lauf, der sie mit dem Verlauf
  *     lädt (Chat, Erinnerung, Fortsetzung nach einer Bestätigung), startet damit getaintet. Sonst würde eine Aufforderung
@@ -143,6 +144,9 @@ export const taintToolResult = (taint: Taint): string =>
  *  - einzelne Surrogate und unsichtbare Füllzeichen (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, U+FFA0).
  */
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\ufe00-\ufe0e\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+
+/** Enthält der Text unsichtbare Zeichen (siehe `INVISIBLE`; Zeilenumbruch, Wagenrücklauf und Tabulator zählen nicht)? */
+export const hasInvisible = (s: string): boolean => s.replace(/[\n\r\t]/g, "").search(INVISIBLE) >= 0;
 
 /**
  * Entfernt unsichtbare Zeichen (siehe `INVISIBLE`) und vereinheitlicht Zeilenumbrüche. Damit kann fremder Text weder die

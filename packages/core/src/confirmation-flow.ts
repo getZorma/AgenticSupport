@@ -144,6 +144,8 @@ async function execute(
         functionName: c.functionName,
         arguments: c.arguments,
         expect: { serverId: c.serverId, toolName: c.toolName },
+        // Der Taint, der beim Halten galt, gilt auch in der Fortsetzung (nur geerbt: die Antwort trägt ihn nicht weiter)
+        ...(c.taintSources?.length ? { taint: c.taintSources } : {}),
         onExecuted: async (r) => {
           executed = r;
           await store.finish(c.id, r.ok ? "executed" : "failed", r.text);

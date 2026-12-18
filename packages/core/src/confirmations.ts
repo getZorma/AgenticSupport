@@ -1,6 +1,7 @@
 import type { Channel, ConfirmationDecision, ConfirmationRequest } from "@zorma/channel-sdk";
 import type { Sql } from "./db.ts";
 import type { McpToolRef } from "./mcp.ts";
+import { hasInvisible, taintSources, untrustedColumn, type TaintSource } from "./taint.ts";
 
 /**
  * Bestätigung per Button für verändernde Tool-Aufrufe (Human-in-the-Loop).
@@ -46,9 +47,15 @@ export type StoredConfirmation = {
    * Rückfrage des Agenten darf so etwas nicht versehentlich freigeben.
    */
   explicit?: boolean;
+  /**
+   * Quellen nicht vertrauenswürdiger Inhalte, die im Lauf galten, als der Aufruf gehalten wurde – selbst gelesene und aus dem
+   * Verlauf geerbte (taint.ts). Die Fortsetzung nach der Bestätigung übernimmt sie, auch wenn die markierte Nachricht
+   * inzwischen aus dem geladenen Verlauf gewandert ist. `NULL`/leer: nichts Fremdes.
+   */
+  taintSources?: TaintSource[] | null;
 };
 
-export type NewConfirmation = Pick<StoredConfirmation, "userId" | "conversationId" | "agentId" | "spaceIds" | "serverId" | "serverSlug" | "toolName" | "functionName" | "toolCallId" | "arguments" | "summary" | "explicit">;
+export type NewConfirmation = Pick<StoredConfirmation, "userId" | "conversationId" | "agentId" | "spaceIds" | "serverId" | "serverSlug" | "toolName" | "functionName" | "toolCallId" | "arguments" | "summary" | "explicit" | "taintSources">;
 
 /** Speicher für gehaltene Aufrufe. Austauschbar für Tests. */
 export type ConfirmationStore = {
@@ -64,22 +71,22 @@ export type ConfirmationStore = {
 
 const SELECT = (sql: Sql) => sql`
   select t.id, t.user_id, t.conversation_id, t.agent_id, t.space_ids, t.server_id, t.server_slug, t.tool_name, t.function_name, t.tool_call_id,
-         t.arguments, t.summary, t.status, t.result, t.expires_at, t.explicit, c.channel, c.external_id as external_conversation_id, c.type as conversation_type
+         t.arguments, t.summary, t.status, t.result, t.expires_at, t.explicit, t.taint_sources, c.channel, c.external_id as external_conversation_id, c.type as conversation_type
   from tool_confirmations t join conversations c on c.id = t.conversation_id`;
 
 export function sqlConfirmationStore(sql: Sql): ConfirmationStore {
   return {
     async create(c) {
       const [row] = await sql<{ id: string; expiresAt: Date }[]>`
-        insert into tool_confirmations (user_id, conversation_id, agent_id, space_ids, server_id, server_slug, tool_name, function_name, tool_call_id, arguments, summary, explicit, expires_at)
+        insert into tool_confirmations (user_id, conversation_id, agent_id, space_ids, server_id, server_slug, tool_name, function_name, tool_call_id, arguments, summary, explicit, taint_sources, expires_at)
         values (${c.userId}, ${c.conversationId}, ${c.agentId}, ${c.spaceIds}::uuid[], ${c.serverId}, ${c.serverSlug}, ${c.toolName}, ${c.functionName}, ${c.toolCallId},
-                ${sql.json(c.arguments as never)}, ${c.summary}, ${c.explicit ?? false}, now() + ${CONFIRMATION_TTL_MS / 1000} * interval '1 second')
+                ${sql.json(c.arguments as never)}, ${c.summary}, ${c.explicit ?? false}, ${untrustedColumn(c.taintSources)}, now() + ${CONFIRMATION_TTL_MS / 1000} * interval '1 second')
         returning id, expires_at`;
       return row!;
     },
     async get(id) {
       const [row] = await sql<StoredConfirmation[]>`${SELECT(sql)} where t.id = ${id}`;
-      return row;
+      return row && { ...row, taintSources: taintSources(row.taintSources) };
     },
     async claim(id, status) {
       const rows = await sql`update tool_confirmations set status = ${status}, decided_at = now() where id = ${id} and status = 'pending' and expires_at > now() returning id`;
@@ -92,10 +99,11 @@ export function sqlConfirmationStore(sql: Sql): ConfirmationStore {
       await sql`update tool_confirmations set status = ${status}, result = ${result.slice(0, 20_000)} where id = ${id} and status = 'approved'`;
     },
     async pendingInChat(channel, externalConversationId, userId) {
-      return sql<StoredConfirmation[]>`
+      const rows = await sql<StoredConfirmation[]>`
         ${SELECT(sql)}
         where c.channel = ${channel} and c.external_id = ${externalConversationId} and t.user_id = ${userId} and t.status = 'pending' and t.expires_at > now()
         order by t.created_at`;
+      return rows.map((row) => ({ ...row, taintSources: taintSources(row.taintSources) }));
     },
   };
 }
@@ -103,6 +111,7 @@ export function sqlConfirmationStore(sql: Sql): ConfirmationStore {
 // ---- Text für die Person ------------------------------------------------------------------------
 
 const MAX_PARAMS = 10;
+const MAX_KEY_CHARS = 60;
 /** Discord erlaubt 2000 Zeichen pro Nachricht; die Zusammenfassung muss darin vollständig Platz haben. */
 const MAX_SUMMARY_CHARS = 1800;
 
@@ -120,30 +129,52 @@ function displayValue(v: unknown, max: number): string {
  * Lange Werte werden gekürzt, damit die Zusammenfassung in eine Chat-Nachricht passt.
  */
 export function confirmationSummary(p: { ref: McpToolRef; args: Record<string, unknown>; requesterFirstName?: string; group?: boolean }): string {
-  const { ref } = p;
-  const name = ref.title && ref.title !== ref.toolName ? ref.title : ref.toolName;
-  const entries = Object.entries(p.args).filter(([k]) => !ref.tokenKeys.includes(k));
-  const description = oneLine(ref.description.split(/\n|\. /)[0] ?? "").slice(0, 200);
-  const build = (valueMax: number) =>
-    [
-      `🔐 **Bitte bestätigen:** ${oneLine(name.replaceAll("`", "'")).slice(0, 100)} (${oneLine(ref.serverName).slice(0, 60)})`,
-      description,
-      entries.length > 0
-        ? [
-            "Parameter:",
-            ...entries.slice(0, MAX_PARAMS).map(([k, v]) => `- \`${oneLine(k).replaceAll("`", "'").slice(0, 60)}\`: \`${displayValue(v, valueMax)}\``),
-            ...(entries.length > MAX_PARAMS ? [`- … und ${entries.length - MAX_PARAMS} weitere`] : []),
-          ].join("\n")
-        : "Ohne Parameter.",
-      `Das Tool wird erst nach der Bestätigung ausgeführt${p.group && p.requesterFirstName ? ` – bestätigen kann nur ${p.requesterFirstName}` : ""} (gilt ${CONFIRMATION_TTL_MS / 60_000} Minuten).`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+  const entries = Object.entries(p.args).filter(([k]) => !p.ref.tokenKeys.includes(k));
   for (const max of [300, 150, 80, 40]) {
-    const text = build(max);
+    const text = buildSummary(p, entries, max);
     if (text.length <= MAX_SUMMARY_CHARS) return text;
   }
-  return build(40).slice(0, MAX_SUMMARY_CHARS);
+  return buildSummary(p, entries, 40).slice(0, MAX_SUMMARY_CHARS);
+}
+
+function buildSummary(p: { ref: McpToolRef; requesterFirstName?: string; group?: boolean }, entries: [string, unknown][], valueMax: number): string {
+  const { ref } = p;
+  const name = ref.title && ref.title !== ref.toolName ? ref.title : ref.toolName;
+  const description = oneLine(ref.description.split(/\n|\. /)[0] ?? "").slice(0, 200);
+  return [
+    `🔐 **Bitte bestätigen:** ${oneLine(name.replaceAll("`", "'")).slice(0, 100)} (${oneLine(ref.serverName).slice(0, 60)})`,
+    description,
+    entries.length > 0
+      ? [
+          "Parameter:",
+          ...entries.slice(0, MAX_PARAMS).map(([k, v]) => `- \`${oneLine(k).replaceAll("`", "'").slice(0, MAX_KEY_CHARS)}\`: \`${displayValue(v, valueMax)}\``),
+          ...(entries.length > MAX_PARAMS ? [`- … und ${entries.length - MAX_PARAMS} weitere`] : []),
+        ].join("\n")
+      : "Ohne Parameter.",
+    `Das Tool wird erst nach der Bestätigung ausgeführt${p.group && p.requesterFirstName ? ` – bestätigen kann nur ${p.requesterFirstName}` : ""} (gilt ${CONFIRMATION_TTL_MS / 60_000} Minuten).`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/**
+ * Zusammenfassung für Läufe nach fremden Inhalten (Taint): Hier kann fremder Text die Argumente bestimmt haben, und die
+ * Person gibt genau das frei, was sie sieht. Deshalb nichts kürzen und nichts Unsichtbares durchlassen: Passt die vollständige
+ * Fassung nicht in eine Chat-Nachricht (zu viele oder zu lange Parameter), enthält ein Wert unsichtbare Zeichen oder ist ein
+ * Parametername zu lang, wird der Aufruf abgelehnt (wie in taint-holds.ts). Ohne Taint gilt weiter `confirmationSummary`.
+ */
+export function strictConfirmationSummary(p: { ref: McpToolRef; args: Record<string, unknown>; requesterFirstName?: string; group?: boolean }): { ok: true; summary: string } | { ok: false; text: string } {
+  const entries = Object.entries(p.args).filter(([k]) => !p.ref.tokenKeys.includes(k));
+  const asText = (v: unknown): string => (typeof v === "string" ? v : (JSON.stringify(v) ?? String(v)));
+  const reject = (why: string) => ({ ok: false as const, text: `Fehler: Nicht ausgeführt – ${why}. Nach fremden Inhalten muss die Person alle Angaben vollständig sehen können; ohne Kürzen passt das nicht in die Bestätigung. Fass dich kürzer und ruf das Tool erneut auf.` });
+  if (entries.length > MAX_PARAMS) return reject(`es sind mehr als ${MAX_PARAMS} Parameter`);
+  for (const [k, v] of entries) {
+    if (k.length > MAX_KEY_CHARS) return reject("ein Parametername ist zu lang");
+    if (hasInvisible(k) || hasInvisible(asText(v))) return reject(`der Parameter „${oneLine(k).slice(0, 40)}“ enthält unsichtbare Zeichen`);
+  }
+  const summary = buildSummary(p, entries, Infinity);
+  if (summary.length > MAX_SUMMARY_CHARS) return reject("die Angaben sind zu lang, um sie vollständig anzuzeigen");
+  return { ok: true, summary };
 }
 
 /** Kennung für die Freigabe per Text („freigeben 3fa9c1“): die ersten Zeichen der ID der Bestätigung. */

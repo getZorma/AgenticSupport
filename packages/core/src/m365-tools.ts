@@ -21,7 +21,8 @@ import {
 } from "./integrations.ts";
 import { AREA_LABELS, m365GraphBase, PERSONAL_M365_AREAS, PERSONAL_M365_CONNECT_PATH, type M365Settings, type PersonalM365Area, type PersonalM365Areas, type PersonalM365Settings } from "./m365.ts";
 import { formatInZone, zonedTimeToUtc } from "./reminders.ts";
-import { framedUntrusted } from "./taint.ts";
+import { cleanWording } from "./agent-requests.ts";
+import { framedUntrusted, stripInvisible } from "./taint.ts";
 
 export const M365_SERVER = "m365";
 
@@ -414,7 +415,7 @@ export class M365Tools {
         }
         case "m365_termin_absagen": {
           const id = graphId(args.terminId, "terminId");
-          const comment = optionalText(args.kommentar, "kommentar", 1000);
+          const comment = wordingText(args.kommentar, "kommentar", 1000);
           const current = await this.#event(ready, id);
           const when = eventWhen(current, tz);
           const attendees = current.attendees?.length ?? 0;
@@ -666,12 +667,15 @@ export class M365Tools {
       unavailable.length > 0
         ? `\nHinweis: Für ${unavailable.join(", ")} gab es keine Frei/Gebucht-Zeiten (${tooMany ? "zu viele Einträge im Zeitraum, unbekannt oder nicht freigegeben" : "unbekannt oder nicht freigegeben"}) – sie sind nicht berücksichtigt.`
         : "";
-    if (slots.length === 0) return ok(`Keine freien Zeiten von mindestens ${duration} Minuten ${who} zwischen ${formatInZone(new Date(earliest), tz)} und ${formatInZone(to, tz)} (${dayStart}–${dayEnd} Uhr${weekend ? "" : ", Mo–Fr"}).${notes}`);
+    // Frei/Gebucht-Zeiten der Person und ihrer Kolleg:innen sind private Kalenderdaten: Wie jeder Lesezugriff auf Mails und
+    // Kalender setzt das den Taint „m365“ (Webabrufe nur nach Bestätigung, Computer nur nach Bestätigung)
+    if (slots.length === 0) return ok(`Keine freien Zeiten von mindestens ${duration} Minuten ${who} zwischen ${formatInZone(new Date(earliest), tz)} und ${formatInZone(to, tz)} (${dayStart}–${dayEnd} Uhr${weekend ? "" : ", Mo–Fr"}).${notes}`, true);
     const list = slots.slice(0, 20).map(([a, b]) => `- ${formatRange(new Date(a), new Date(b), tz)} (${durationText(b - a)})`);
     return ok(
       `Freie Zeiten von mindestens ${duration} Minuten ${who}, ${dayStart}–${dayEnd} Uhr${weekend ? "" : ", Mo–Fr"}:\n${list.join("\n")}` +
         (slots.length > 20 ? `\n… und ${slots.length - 20} weitere.` : "") +
         notes,
+      true,
     );
   }
 
@@ -720,7 +724,7 @@ export class M365Tools {
 
   async #cancelEvent(r: Ready, args: Record<string, unknown>, tz: string): Promise<M365ToolResult> {
     const id = graphId(args.terminId, "terminId");
-    const comment = optionalText(args.kommentar, "kommentar", 1000) ?? "";
+    const comment = wordingText(args.kommentar, "kommentar", 1000) ?? "";
     const current = await this.#event(r, id);
     const path = `/me/events/${encodeURIComponent(id)}`;
     const label = `„${oneLine(current.subject ?? "")}“ (${eventWhen(current, tz)})`;
@@ -961,6 +965,30 @@ function optionalText(v: unknown, name: string, max: number): string | undefined
   return v.trim();
 }
 
+/**
+ * Freitext für Mails und Termine (Betreff, Text, Ort, Beschreibung, Kommentar): Er wird gezeigt, gespeichert und gesendet –
+ * deshalb in genau einer bereinigten Form (`cleanWording`: ohne unsichtbare Zeichen wie Tag-, Zero-Width- und Bidi-Zeichen,
+ * mit einfachen Leerzeichen und höchstens einer Leerzeile am Stück). Sonst könnte fremder Text, den das Modell übernimmt,
+ * unsichtbar mitreisen: Die Person sähe „Danke, passt!“ und verschickte mehr. Drei Backticks in Folge (auch erst nach dem
+ * Entfernen unsichtbarer Zeichen) würden den Codeblock der Bestätigung schließen – sie werden abgelehnt, nicht umgeschrieben.
+ * `single`: eine Zeile (Betreff, Ort).
+ */
+function wordingText(v: unknown, name: string, max: number, opts: { required: true; single?: boolean }): string;
+function wordingText(v: unknown, name: string, max: number, opts?: { required?: false; single?: boolean }): string | undefined;
+function wordingText(v: unknown, name: string, max: number, opts: { required?: boolean; single?: boolean } = {}): string | undefined {
+  if (v === undefined || v === null) {
+    if (opts.required) throw new InputError(`${name} fehlt.`);
+    return undefined;
+  }
+  if (typeof v !== "string") throw new InputError(`${name} muss Text sein.`);
+  if (v.length > max * 2 + 100) throw new InputError(`${name} darf höchstens ${max} Zeichen lang sein.`);
+  if (/`{3,}/.test(stripInvisible(v))) throw new InputError(`${name} darf keine drei Backticks (\`\`\`) hintereinander enthalten.`);
+  const cleaned = opts.single ? oneLine(cleanWording(v)) : cleanWording(v);
+  if (opts.required && !cleaned) throw new InputError(`${name} fehlt.`);
+  if (cleaned.length > max) throw new InputError(`${name} darf höchstens ${max} Zeichen lang sein.`);
+  return cleaned;
+}
+
 function intArg(v: unknown, name: string, min: number, max: number): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
   const n = typeof v === "number" ? v : typeof v === "string" && /^\s*\d+\s*$/.test(v) ? Number(v) : NaN;
@@ -988,7 +1016,8 @@ function addresses(v: unknown, name: string): string[] {
   if (v === undefined || v === null || v === "") return [];
   const list = Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,;\n]+/) : null;
   if (!list) throw new InputError(`${name} muss eine Liste von E-Mail-Adressen sein.`);
-  const out = [...new Set(list.map((a) => String(a).trim().replace(/^.*<([^>]+)>$/, "$1").toLowerCase()).filter(Boolean))];
+  // Ohne unsichtbare Zeichen: Die angezeigte Adresse ist genau die, an die gesendet wird
+  const out = [...new Set(list.map((a) => stripInvisible(String(a)).trim().replace(/^.*<([^>]+)>$/, "$1").toLowerCase()).filter(Boolean))];
   for (const a of out) if (!EMAIL_RE.test(a)) throw new InputError(`„${clip(a, 80)}“ ist keine gültige E-Mail-Adresse.`);
   if (out.length > MAX_RECIPIENTS) throw new InputError(`${name}: höchstens ${MAX_RECIPIENTS} Adressen.`);
   return out;
@@ -1036,7 +1065,7 @@ type EventInput = {
 };
 
 function eventInput(args: Record<string, unknown>, tz: string, create: boolean): EventInput {
-  const subject = create ? requiredText(args.betreff, "betreff", MAX_SUBJECT_CHARS) : optionalText(args.betreff, "betreff", MAX_SUBJECT_CHARS) || undefined;
+  const subject = create ? wordingText(args.betreff, "betreff", MAX_SUBJECT_CHARS, { required: true, single: true }) : wordingText(args.betreff, "betreff", MAX_SUBJECT_CHARS, { single: true }) || undefined;
   const start = args.beginn !== undefined && args.beginn !== null && args.beginn !== "" ? pointInTime(requiredText(args.beginn, "beginn"), tz) : undefined;
   let end = args.ende !== undefined && args.ende !== null && args.ende !== "" ? pointInTime(requiredText(args.ende, "ende"), tz) : undefined;
   if (create) {
@@ -1045,8 +1074,8 @@ function eventInput(args: Record<string, unknown>, tz: string, create: boolean):
   }
   if (start && end && end <= start) throw new InputError("Das Ende muss nach dem Beginn liegen.");
   if (start && end && end.getTime() - start.getTime() > 14 * 86_400_000) throw new InputError("Ein Termin darf höchstens 14 Tage dauern.");
-  const location = optionalText(args.ort, "ort", 255);
-  const body = optionalText(args.beschreibung, "beschreibung", 4000);
+  const location = wordingText(args.ort, "ort", 255, { single: true });
+  const body = wordingText(args.beschreibung, "beschreibung", 4000);
   const attendees = create ? addresses(args.teilnehmer, "teilnehmer") : [];
   const teams = create && args.teams === true;
   const normalized: Record<string, unknown> = {
@@ -1068,8 +1097,8 @@ function mailInput(args: Record<string, unknown>, send: boolean): MailInput {
   const cc = addresses(args.cc, "cc");
   if (send && to.length === 0) throw new InputError("an fehlt (mindestens eine Adresse).");
   if (to.length + cc.length > MAX_RECIPIENTS) throw new InputError(`Höchstens ${MAX_RECIPIENTS} Empfänger insgesamt.`);
-  const subject = requiredText(args.betreff, "betreff", MAX_SUBJECT_CHARS);
-  const text = requiredText(args.text, "text", MAX_TEXT_CHARS);
+  const subject = wordingText(args.betreff, "betreff", MAX_SUBJECT_CHARS, { required: true, single: true });
+  const text = wordingText(args.text, "text", MAX_TEXT_CHARS, { required: true });
   return { to, cc, subject, text, normalized: { ...(to.length > 0 ? { an: to } : {}), ...(cc.length > 0 ? { cc } : {}), betreff: subject, text } };
 }
 
@@ -1173,8 +1202,9 @@ function eventText(e: GraphEvent, n: number, tz: string): string {
  */
 function confirmText(title: string, rows: (false | "" | undefined | [string, string] | [string, string, "block"])[], tooLong: string): string {
   const entries = rows.filter((r): r is [string, string] | [string, string, "block"] => Array.isArray(r));
-  const inline = (v: string) => oneLine(v.replaceAll("`", "'")) || "(leer)";
-  const block = (v: string) => v.replace(/\r\n?/g, "\n").replace(/`{3,}/g, (m) => "'".repeat(m.length)).trim() || "(leer)";
+  // Die Werte aus Eingaben sind schon bereinigt (`wordingText`); Werte aus dem Kalender (fremd) werden hier bereinigt
+  const inline = (v: string) => oneLine(stripInvisible(v).replaceAll("`", "'")) || "(leer)";
+  const block = (v: string) => stripInvisible(v).replace(/`{3,}/g, (m) => "'".repeat(m.length)).trim() || "(leer)";
   const text = [
     `🔐 **Bitte bestätigen:** ${inline(title)} (Microsoft 365)`,
     entries.map((e) => (e[2] === "block" ? `${e[0]}:\n\`\`\`\n${block(e[1])}\n\`\`\`` : `- ${e[0]}: \`${inline(e[1])}\``)).join("\n"),

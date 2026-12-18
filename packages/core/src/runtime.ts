@@ -60,7 +60,7 @@ import {
   type AgentToolEnv,
 } from "./agent-requests.ts";
 import { Taint, taintEmailResult, taintReminderResult, taintSources, taintToolResult, type TaintSource } from "./taint.ts";
-import { isTaintHoldResume, prepareEmailHold, prepareReminderHold, TAINT_HOLD_EMAIL, TAINT_HOLD_REMINDER } from "./taint-holds.ts";
+import { isTaintHoldResume, prepareEmailHold, prepareReminderHold, TAINT_HOLD_EMAIL, TAINT_HOLD_REMINDER, withTaintReason } from "./taint-holds.ts";
 
 /**
  * Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens).
@@ -735,6 +735,8 @@ async function runLoop(
     p: { serverId?: string | null; serverSlug: string; toolName: string; functionName: string; args: Record<string, unknown>; summary: string; explicit?: boolean },
   ): Promise<void> => {
     const explicit = !!p.explicit || taint.active;
+    // Nur wegen fremder Inhalte ausdrücklich: Überschrift „Bitte freigeben“ und Grund der Rückfrage dazu
+    const summary = !p.explicit && taint.active ? withTaintReason(p.summary, taint) : p.summary;
     const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
     const { id, expiresAt } = await store.create({
       userId: confirm.userId,
@@ -747,10 +749,10 @@ async function runLoop(
       functionName: p.functionName,
       toolCallId,
       arguments: p.args,
-      summary: p.summary,
+      summary,
       ...(explicit ? { explicit: true } : {}),
     });
-    held.push({ id, summary: p.summary, expiresAt, ...(explicit ? { explicit: true } : {}) });
+    held.push({ id, summary, expiresAt, ...(explicit ? { explicit: true } : {}) });
   };
 
   const tools = ctx.tools.length > 0 ? ctx.tools : undefined;

@@ -92,7 +92,7 @@ channels: [teams, discord, telegram]
 limits: { max_steps: 15, monthly_budget_eur: 200 }
 ```
 - Nutzer können persönliche Agenten aus Vorlagen erstellen. Wissensbereiche dürfen sie nur zuweisen, wenn sie selbst Zugriff darauf haben.
-- Delegation: Ein Agent kann andere Agenten als Tool aufrufen. Dabei gilt weiter die Rechte-Schnittmenge des ursprünglichen Nutzers.
+- Delegation (umgesetzt als Agent-Kommunikation): Ein Agent kann einem anderen Agenten eine Aufgabe oder ein Anliegen schicken (`agent_request_send`). Ein Fachagent bearbeitet sie automatisch mit der Rechte-Schnittmenge *Zielagent ∩ ursprünglicher Nutzer*; der persönliche Agent einer anderen Person legt ihr das Anliegen vor, und zurück geht nur, was sie per Button freigibt. Texte anderer Agenten gelten als Fremdeingabe (Rahmen, allgemeiner Taint). Siehe [agent-kommunikation.md](agent-kommunikation.md).
 
 ### 2.5 Router
 Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
@@ -111,6 +111,7 @@ Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
 - **MCP** als Standard für externe Tools (HTTPS-MCP-Server), zusätzlich OpenAPI-Import.
 - Credentials liegen verschlüsselt im Kern. Pro Tool gibt es Berechtigungen, die festlegen, welcher Agent und welche Rolle ein Tool nutzen dürfen.
 - **Internet-Zugriff (umgesetzt):** Pro Agent einschaltbar sind die Tools `web_search` (Suchanbieter Brave, Tavily oder eigenes SearXNG) und `web_fetch` (Webseiten abrufen, Text extrahieren). `web_fetch` ist gegen SSRF gehärtet (private Adressen gesperrt, geprüfte IP, jede Weiterleitung neu geprüft), Domain-Listen begrenzen Abruf und Suchtreffer. Webinhalte gelten als nicht vertrauenswürdig und werden eingerahmt. Quellen erscheinen wie bei der Wissenssuche als Links. Siehe [internet-zugriff.md](internet-zugriff.md).
+- **Persönliche Integrationen (umgesetzt, zuerst Microsoft 365):** Eine Person verbindet ihr eigenes Konto (OAuth, delegiert) mit ihrem persönlichen Agenten (`user_integrations`, Refresh-Token verschlüsselt). Die zentrale Zugriffsregel `personalIntegrationGate`/`personalM365Access` (packages/core/src/integrations.ts) verlangt persönlichen Agenten, handelnde Person = Besitzer, Direktchat, Freigabe durch den Admin und eine Verbindung. Sie wird beim Anbieten und vor jeder Ausführung geprüft. Tools `m365_*` nur gegen Graph `/me/…`, Schreibendes über die Bestätigung per Button. Siehe [betrieb.md](betrieb.md#persönliche-integrationen-microsoft-365-für-persönliche-agenten).
 - **Computer-Use (Browser-Sandbox, umgesetzt):** Ein Agent kann einen eigenen Linux-Desktop in einem Docker-Container bedienen (Tools `computer_*`: Screenshot, Klick, Tippen, Tasten, Scrollen, optional Shell). Siehe unten und [computer-use.md](computer-use.md). Eine reine Code-Sandbox (E2B o. Ä.) steht weiter aus.
 
 ### 2.8 Routinen
@@ -178,6 +179,7 @@ instanz ─────┬─ user ── channel_identity (teams|discord|telegr
               ├─ agent (visibility, owner) ── agent_space ── agent_tool
               ├─ channel_binding (channel, conversation_id → agent_id, space-Freigabe)
               ├─ conversation ── message ── run (tokens, kosten, tool_calls, quellen)
+              ├─ agent_request (von agent/user → an agent, modus auto|owner, status, antwort, tiefe, vorgang)
               ├─ user_memory
               ├─ knowledge_proposal (status: offen|freigegeben|abgelehnt)
               ├─ tool / mcp_server ── credential (verschlüsselt)

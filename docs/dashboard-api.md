@@ -80,7 +80,7 @@ MailSettings = {
 | `POST /settings/web/fetch-test` | `{ url: string }` – ruft die Seite mit den **gespeicherten** Einstellungen ab (SSRF-Schutz, Domainlisten, Größen wie bei `web_fetch`) | `{ ok: true, status, title, finalUrl, chars, excerpt /*≤ 500 Zeichen*/ }` oder `{ ok: false, error: string, status?: number, finalUrl?: string }` (z. B. gesperrte Adresse, Zeitüberschreitung, HTTP 404, nicht unterstützter Typ, Abruf abgeschaltet). Fehler kommen immer mit HTTP 200; 400 nur bei fehlender `url`. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 | `GET /settings/m365` | – | `M365` (siehe unten) |
-| `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |
+| `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. Ein App-/Tenant-Wechsel löscht außerdem alle persönlichen Microsoft-365-Verbindungen (Tokens gelten nur für die alte App). |
 | `POST /settings/m365/test` | `{ tenantId, clientId, clientSecret }` (Secret darf Maske sein) | `{ credentials: { ok, error?, appName? }, applicationPermissions: string[], botFramework: { ok, error? } }` |
 | `GET /settings/m365/login-test/:id` | – | Ergebnis einer Test-Anmeldung, einmal abrufbar: `{ ok, error?, name?, emails?, delegatedPermissions?, graphMe?: { ok, error?, userPrincipalName?, mail? }, matchedAccount?: { displayName, email } \| null }` |
 
@@ -89,6 +89,42 @@ M365 = { tenantId: string; clientId: string; clientSecret: string /*maskiert*/; 
          dashboardUrl: string /* leer = Adresse der Anfrage */; redirectUri: string; configured: boolean;
          loginActive: boolean; teamsEnabled: boolean; linkedAdmins: number }
 ```
+
+### Persönliche Integrationen (Microsoft 365)
+
+Nutzer verbinden ihr eigenes Microsoft-365-Konto mit ihrem persönlichen Agenten (Betrieb: [betrieb.md](betrieb.md#persönliche-integrationen-microsoft-365-für-persönliche-agenten)).
+Gespeichert im Einstellungsschlüssel `integrations.m365`; Verbindungen in der Tabelle `user_integrations`.
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /integrations/m365` | – | `PersonalM365` |
+| `PUT /integrations/m365` | `{ enabled, calendarRead, calendarWrite, mailRead, mailSend, mailDraft }` – immer der **ganze Satz**: Fehlende Felder gelten als Standardwert (`enabled`, `calendarWrite`, `mailRead`, `mailSend`, `mailDraft` = false, `calendarRead` = true), nicht als „unverändert“. | `PersonalM365`. `calendarWrite` schließt `calendarRead` ein. 400 beim Einschalten ohne App-Registrierung, ohne `dashboardUrl` (Abschnitt `m365`) oder ohne Bereich. |
+| `DELETE /integrations/m365/connections/:id` | – | 204, 404 wenn unbekannt. Löscht die Verbindung samt Refresh-Token; der Agent verliert sofort den Zugriff. Bei Microsoft wird nichts widerrufen (Zustimmung bleibt; die Person kann sie unter https://myapplications.microsoft.com zurückziehen). |
+
+```ts
+PersonalM365 = { enabled: boolean; calendarRead: boolean; calendarWrite: boolean; mailRead: boolean; mailSend: boolean; mailDraft: boolean;
+                 configured: boolean;            // App-Registrierung vollständig
+                 dashboardUrl: string;           // aus Abschnitt m365 – Basis für Links und Redirect-URI
+                 ready: boolean;                 // eingerichtet: App-Registrierung, dashboardUrl und mindestens ein Bereich
+                 redirectUri: string | null;     // <dashboardUrl>/api/v1/integrations/m365/callback, null ohne dashboardUrl
+                 permissions: string[];          // delegierte Berechtigungen für die App-Registrierung, z. B. ["openid", …, "offline_access", "Calendars.Read"]
+                 connections: PersonalM365Connection[] }
+PersonalM365Connection = { id: string; userId: string; userName: string; userEmail: string | null;
+                           accountEmail: string | null; accountName: string | null; accountDisplayName: string | null; // verbundenes Microsoft-Konto
+                           scopes: string[];     // erteilte Berechtigungen
+                           status: "active" | "invalid"; lastError: string | null; // invalid: Microsoft hat das Token abgelehnt, Person muss neu verbinden
+                           connectedAt: string; lastUsedAt: string | null }
+```
+Tokens verlassen den Server nie, auch nicht maskiert.
+
+Öffentliche Seiten (ohne Dashboard-Anmeldung, geschützt durch den Einmal-Link; HTML, nicht JSON):
+
+| Methode & Pfad | Zweck |
+|---|---|
+| `GET /integrations/m365/connect/:token` | Landeseite des Links: wer, welcher Agent, welche Bereiche. Ändert nichts (Link-Vorschauen der Chat-Apps). 410, wenn abgelaufen oder benutzt. |
+| `POST /integrations/m365/connect/:token` | Startet die Anmeldung: Zustand (state, nonce, PKCE-Verifier) serverseitig in `integration_oauth_flows`, Cookie `zorma_integration_state` (nur state, SameSite=Lax, Pfad `/api/v1/integrations/m365`, Secure bei `https:`-Adresse des Dashboards), 302 zu Microsoft mit `prompt=select_account`. 403, wenn `Origin` bzw. `Sec-Fetch-Site` nicht zur Adresse des Dashboards passen. |
+| `GET /integrations/m365/callback` | Rücksprung von Microsoft. Verbraucht den Zustand genau einmal, prüft ID-Token und Identität. Ergebnis: verbunden, Bestätigungsseite oder Fehler (400/403/409/410). |
+| `POST /integrations/m365/confirm` | Formular der Bestätigungsseite (`token`, `action=confirm\|cancel`), nur mit passendem Cookie, genau einmal. Herkunftsprüfung wie oben. |
 
 ```ts
 SpeechSettings = {
@@ -158,7 +194,8 @@ Ein Agent bekommt `web_search` nur, wenn `Agent.webSearchEnabled` **und** `webSe
 
 ## Nutzer & Gruppen
 
-- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId}[], groups: {id, name}[], createdAt }[]`
+- `GET /users` → `{ id, displayName, email, role: "admin"|"user", hasPassword: boolean, m365Linked: boolean, defaultAgentId, identities: {channel, externalId, displayName, linkedAt, noticeUndelivered}[], groups: {id, name}[], createdAt }[]`
+  - `linkedAt`: seit wann das Chat-Konto mit der Person verknüpft ist (Microsoft 365 erst 24 h danach, siehe betrieb.md). `noticeUndelivered`: Der Sicherheitshinweis zu dieser neuen Verknüpfung hat keinen bisherigen Chat der Person erreicht.
 - `POST /users` `{ displayName, email?, role? }` → User
 - `PATCH /users/:id` `{ displayName?, email?, role?, password? /* setzt das Passwort für Dashboard (nur Admins) und App (alle Nutzer), mind. 10 Zeichen */ }` → User
 - `DELETE /users/:id` → 204 (eigener Account: 400)
@@ -193,7 +230,7 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null, requestsOutbound: boolean, requestsInbound: "off"|"all"|"selected", requestAgentIds: string[], requestGroupIds: string[] }`
 - `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, webSearchEnabled, webFetchEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
@@ -205,7 +242,9 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 **Computer (`computerId`):** optional, `null` = kein Computer (Standard). Ein Computer gehört höchstens einem Agenten: Ist er schon einem anderen zugewiesen, antworten POST und PATCH mit 409 `{ "error": "Dieser Computer ist schon dem Agenten <Name> zugewiesen" }`. Unbekannte ID → 400. Der Agent bekommt die Tools `computer_*` nur, solange der Computer aktiv (`enabled`) ist und der Dienst `computers` konfiguriert ist; siehe „Computer“.
 
-**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
+**Agent-Kommunikation (`requestsOutbound`, `requestsInbound`, `requestAgentIds`, `requestGroupIds`):** optional, Standard `false`, `"off"`, `[]`, `[]`. `requestsOutbound` gibt dem Agenten im Direktchat die Tools `agent_list`, `agent_request_send` und `agent_request_list`. `requestsInbound` legt fest, ob andere Agenten ihn anfragen dürfen: `"off"` nie, `"all"` jeder Agent mit `requestsOutbound`, `"selected"` nur die Agenten aus `requestAgentIds` und Agenten, mit denen gerade ein Mitglied einer Gruppe aus `requestGroupIds` schreibt. Die Listen werden auch bei `"off"` und `"all"` gespeichert, wirken aber nur bei `"selected"`; der Agent selbst wird aus `requestAgentIds` entfernt. Siehe „Agent-Anfragen“ und [agent-kommunikation.md](agent-kommunikation.md).
+
+**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds`, `mcpServerIds`, `requestAgentIds` bzw. `requestGroupIds` ersetzen, falls gesendet, die komplette Zuordnung.
 
 ## Tools (MCP-Server)
 
@@ -242,7 +281,7 @@ Im Modell heißen die Tools `<slug>__<toolname>`.
 **Bestätigung per Button.** Ein Tool braucht eine Bestätigung, wenn `confirmOverrides[toolname]` es verlangt (`true`) bzw. erlaubt (`false`), sonst nach `confirmMode`: `all` = jedes Tool, `mutating` = jedes, das der Server nicht mit `readOnly: true` meldet, `none` = keins. Solche Aufrufe führt der Server erst aus, wenn die anfragende Person im Chat bestätigt hat (Ablauf: [betrieb.md](betrieb.md)). In automatischen Läufen und im `POST /playground` gibt es niemanden, der bestätigen kann: Die Aufrufe werden nicht ausgeführt (`ToolCall.confirm: "blocked"`).
 
 Interner Endpunkt für die Kanal-Adapter (Bearer `INTERNAL_API_TOKEN`, nicht für das Dashboard):
-- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt }[]`. `messages` ist dann leer; `text` ist die Zusammenfassung.
+- `POST /internal/v1/messages` liefert bei Aufrufen, die auf Bestätigung warten, zusätzlich `confirmations: { id, text, approveLabel, denyLabel, expiresAt, approveText? }[]` (`approveText` nur bei ausdrücklicher Freigabe, z. B. „freigeben 3fa9c1“; `approveLabel` ist dann „Freigeben“ – auch in der App). `messages` ist dann leer; `text` ist die Zusammenfassung.
 - `POST /internal/v1/confirmations/:id` Body `{ channel, channelUserId, conversationId, decision: "approve"|"deny" }` → `{ notice: string, settled: "approved"|"denied"|"expired"|null, reply?: OutboundReply }`. Der Server prüft, dass `channelUserId` die Person ist, die den Aufruf angefragt hat, und dass `conversationId` der Chat der Anfrage ist (sonst `settled: null`). Die Entscheidung gilt nur einmal und nur 15 Minuten. Bei `approve` führt der Server den Aufruf aus, `reply` enthält die Antwort des Modells (ggf. mit weiteren `confirmations`). 400 bei ungültiger ID.
 - `GET /models` → `{ models: string[] }` (vom KI-Endpunkt; für Modell-Auswahl im Agenten)
 
@@ -315,6 +354,33 @@ Reminder = {
 | `POST /reminders/:id/run` | – | 202; der Worker löst sie innerhalb einer Minute aus (wiederkehrende laufen danach normal weiter) |
 | `DELETE /reminders/:id` | – | 204 |
 
+## Agent-Anfragen
+
+Aufgaben und Anliegen, die sich Agenten gegenseitig schicken (Tools `agent_request_send`, `agent_request_reply`; Ablauf und Regeln in [agent-kommunikation.md](agent-kommunikation.md)). Das Dashboard zeigt sie an und kann offene abbrechen. Die Liste enthält bewusst **keinen Wortlaut**; `text` und `answer` liefert nur der Einzelabruf.
+
+```ts
+AgentRequest = {
+  id, threadId /* Vorgang: ID der ersten Anfrage */, parentId: string | null /* Weiterleitung: auslösende Anfrage */,
+  depth: number /* 1 = aus einem Chat, jede automatische Weiterleitung +1 */,
+  mode: "auto" /* Fachagent antwortet automatisch */ | "owner" /* wird der Besitzerin bzw. dem Besitzer vorgelegt */,
+  status: "open" | "working" /* auto: Lauf läuft; owner: vorgelegt, wartet auf Freigabe */ | "answered" | "declined" | "expired" | "failed",
+  error: string | null, note: string | null /* z. B. „Noch kein Direktchat …“, „Zustellung fehlgeschlagen: …“ */,
+  createdAt, notifiedAt: string | null /* owner: wann vorgelegt */, answeredAt: string | null,
+  resultDeliveredAt: string | null /* Rückmeldung dem Gateway übergeben (App: im Verlauf gespeichert) */, expiresAt,
+  fromAgentId, fromAgentName, fromAgentSlug, fromUserId, fromUserName,
+  toAgentId, toAgentName, toAgentSlug, toUserId: string | null, toUserName: string | null /* nur mode "owner" */
+}
+AgentRequestDetail = AgentRequest & { text: string, answer: string | null }
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /agent-requests?status=<Status>&limit=100` | – | `AgentRequest[]`, neueste zuerst. `status` filtert (optional), `limit` 1–500 (Standard 100). |
+| `GET /agent-requests/:id` | – | `AgentRequestDetail`. 404: unbekannt (auch nach dem Löschen eines beteiligten Agenten oder Nutzers) oder keine gültige ID. |
+| `POST /agent-requests/:id/cancel` | – | `AgentRequest` mit `status: "failed"`, `error: "Von der Administration abgebrochen."`. Die anfragende Person bekommt die Rückmeldung im Chat. Eine gerade laufende automatische Bearbeitung wird nicht unterbrochen, ihr Ergebnis aber verworfen. 404: unbekannt oder keine gültige ID. 409: nicht mehr offen. |
+
+Im Protokoll (`GET /runs`) erscheinen die Aufrufe als `ToolCall` mit `server: "agenten"` und dem Zielagenten in `detail`; gehaltene Aufrufe tragen `confirm: "pending"`, in automatischen Läufen gesperrte `confirm: "blocked"`. Der automatische Lauf eines Fachagenten beginnt mit dem Eintrag `agent_request` (`detail` = anfragender Agent).
+
 ## E-Mail
 
 Agenten mit Adresse (`Agent.email`) verschicken E-Mails über den Compose-Dienst `mail` (Postfix) mit dem eingebauten Tool `email_send`. Grenzen und Fußzeile stehen in `settings.mail`. Das Protokoll enthält jeden Versuch, auch abgelehnte. Für übergebene Mails kommt der **Zustellstatus** dazu: Der Server liest alle 15 Sekunden das Postfix-Log des Dienstes `mail` (HTTP, Port 8026, nur im Docker-Netz, Anmeldung mit `INTERNAL_API_TOKEN`) und speichert je Empfänger, ob die Mail zugestellt, verzögert oder zurückgewiesen wurde (Tabelle `email_deliveries`). Vorerst nur ausgehend, `direction` ist für eingehende Mails vorbereitet.
@@ -385,4 +451,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch */, ok: boolean, ms, detail?: string /* nur Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“ */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch, "agenten" für agent_* */, ok: boolean, ms, detail?: string /* Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“; Agent-Tools: Kurzname des Zielagenten */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

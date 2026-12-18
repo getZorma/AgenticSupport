@@ -31,10 +31,25 @@ export async function redeemLinkCode(
     const [row] = await tx<{ userId: string }[]>`
       delete from link_codes where code = ${args.code.trim().toUpperCase()} and expires_at > now() returning user_id`;
     if (!row) return undefined;
+    const [before] = await tx<{ userId: string }[]>`
+      select user_id from channel_identities where channel = ${args.channel} and external_id = ${args.externalId} for update`;
+    const fresh = before?.userId !== row.userId;
     await tx`
       insert into channel_identities (channel, external_id, user_id, display_name)
       values (${args.channel}, ${args.externalId}, ${row.userId}, ${args.displayName ?? null})
-      on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name`;
+      on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name,
+        linked_at = case when channel_identities.user_id = excluded.user_id then channel_identities.linked_at else now() end`;
+    if (fresh) {
+      // Neues Kanal-Konto bei einer Person, die schon andere hat: Die bestehenden Chats bekommen einen Hinweis (Worker,
+      // processIdentityLinkEvents). Wer einen fremden Code einlöst, fällt so der betroffenen Person auf.
+      const [other] = await tx`
+        select 1 from channel_identities where user_id = ${row.userId} and not (channel = ${args.channel} and external_id = ${args.externalId}) limit 1`;
+      if (other) {
+        await tx`
+          insert into identity_link_events (user_id, channel, external_id, display_name)
+          values (${row.userId}, ${args.channel}, ${args.externalId}, ${args.displayName ?? null})`;
+      }
+    }
     const [user] = await tx<User[]>`select id, display_name, email, role, default_agent_id from users where id = ${row.userId}`;
     return user;
   }) as Promise<User | undefined>;

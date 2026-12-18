@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   APP_CHANNEL,
   claimDueReminders,
+  cleanupIntegrationFlows,
   createBoss,
   createComputerDeps,
   createLlm,
@@ -15,10 +16,15 @@ import {
   loadEnv,
   markDocumentFailed,
   migrate,
+  processAgentRequestJob,
+  processIdentityLinkEvents,
   QUEUES,
+  sendAgentRequestJob,
   sendJob,
   SettingsStore,
+  sweepAgentRequests,
   syncWikiJsSource,
+  type AgentRequestJob,
   type DeliverJob,
   type FireReminderJob,
   type IngestDocumentJob,
@@ -30,8 +36,15 @@ const sql = createSql(env);
 await migrate(sql);
 const settings = await SettingsStore.create(sql, env.SECRET_KEY, { watch: true });
 // Läufe aus Erinnerungen dürfen den Computer des Agenten ebenfalls nutzen; den Leerlauf-Stopp macht nur der Server
-const deps = { sql, settings, llm: createLlm(settings), mailer: createSmtpMailer(env.SMTP_URL), computers: createComputerDeps(env) };
 const boss = await createBoss(env, { worker: true });
+const deps = {
+  sql,
+  settings,
+  llm: createLlm(settings),
+  mailer: createSmtpMailer(env.SMTP_URL),
+  computers: createComputerDeps(env),
+  agentRequestQueue: (job: AgentRequestJob) => sendAgentRequestJob(boss, job),
+};
 
 /** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */
 await boss.work<IngestDocumentJob>(QUEUES.ingestDocument, { batchSize: 1 }, async ([job]) => {
@@ -115,6 +128,41 @@ await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcu
   if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
   console.log(`Erinnerung ${job!.data.reminderId} ausgelöst (${delivery.channel})`);
 });
+
+/**
+ * Jede Minute: Hinweise an die bisherigen Chats einer Person, wenn ein weiteres Kanal-Konto mit ihr verknüpft wurde
+ * (Zustellung wie bei Erinnerungen), und abgelaufene Microsoft-Anmeldungen samt unbestätigtem Refresh-Token löschen.
+ */
+await boss.work(QUEUES.housekeeping, async () => {
+  const notices = await processIdentityLinkEvents(sql, {
+    timeZone: settings.get().chat.timezone,
+    m365: settings.get().personalM365.enabled,
+    onUnreachable: (e) => console.warn(`Neue Kanal-Verknüpfung (${e.channel}) für Nutzer ${e.userId}: kein bisheriger Chat erreichbar, Hinweis nur im Dashboard`),
+  });
+  for (const notice of notices) if (notice.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, notice satisfies DeliverJob);
+  const flows = await cleanupIntegrationFlows(sql);
+  if (flows > 0) console.log(`${flows} abgelaufene Microsoft-Anmeldung(en) gelöscht`);
+});
+await boss.schedule(QUEUES.housekeeping, "* * * * *");
+
+/**
+ * Agent-Anfragen (docs/agent-kommunikation.md): Ein Fachagent bearbeitet die Anfrage, oder sie wird der Besitzerin bzw. dem
+ * Besitzer eines persönlichen Agenten vorgelegt; Ergebnisse gehen in den Chat der anfragenden Person zurück. Zustellung
+ * wie bei Erinnerungen über das Gateway (Kanal `app`: Die Nachricht steht schon im Verlauf).
+ * Als zugestellt gilt eine Nachricht erst, wenn sie hier eingereiht ist: Schlägt das fehl oder stürzt der Worker davor ab,
+ * reicht der Minuten-Tick sie nach.
+ */
+const deliverAgentNotice = async (delivery: DeliverJob) => {
+  if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery);
+};
+await boss.work<AgentRequestJob>(QUEUES.agentRequest, { batchSize: 1, localConcurrency: 4 }, async ([job]) => {
+  await processAgentRequestJob(deps, job!.data, deliverAgentNotice);
+});
+/** Jede Minute: abgelaufene Anfragen schließen und alles einreihen, was noch nicht bearbeitet, vorgelegt bzw. zurückgemeldet ist. */
+await boss.work(QUEUES.agentRequestTick, async () => {
+  for (const job of await sweepAgentRequests(sql)) await sendAgentRequestJob(boss, job);
+});
+await boss.schedule(QUEUES.agentRequestTick, "* * * * *");
 
 // Liegengebliebene Upload-Dokumente (z. B. nach Modellwechsel) erneut einreihen
 const pending = await sql<{ id: string }[]>`

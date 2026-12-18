@@ -2,6 +2,7 @@ import type { ConfirmationAnswer, ConfirmationOutcome, InboundMessage, OutboundR
 import { canUseAgent } from "./access.ts";
 import { getAgentById, type Agent } from "./agents.ts";
 import {
+  approvalCode,
   DENIED_RESULT,
   DENIED_TEXT,
   sqlConfirmationStore,
@@ -10,12 +11,15 @@ import {
   type StoredConfirmation,
 } from "./confirmations.ts";
 import { splitIntoBubbles } from "./humanize.ts";
+import { untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { findUserByChannel } from "./identity.ts";
 import type { ChatMessage } from "./llm.ts";
-import { loadHistory, runAgent, toolCallTrace, type RunOutput, type RuntimeDeps } from "./runtime.ts";
+import { loadHistory, m365ToolDeps, runAgent, toolCallTrace, touchedM365, type RunOutput, type RuntimeDeps } from "./runtime.ts";
+import { personalM365Access, type IntegrationActor } from "./integrations.ts";
+import { M365_SERVER } from "./m365-tools.ts";
 
 /**
  * Entscheidung der Person über einen gehaltenen Tool-Aufruf (Klick auf „Bestätigen“/„Abbrechen“ oder die Antwort „ja“/„nein“).
@@ -79,7 +83,7 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
       const reply = await persistDecision(deps, c, DENIED_TEXT, toolCallTrace(c.functionName, c.arguments, DENIED_RESULT), agent, undefined, log);
       return { notice: "Abgebrochen.", settled: "denied", reply };
     }
-    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, log) };
+    return { notice: "Bestätigt.", settled: "approved", reply: await execute(deps, store, c, user, agent, answer, log) };
   } catch (err) {
     console.error("[confirmation]", err);
     await store.finish(c.id, "failed", err instanceof Error ? err.message : String(err)).catch(() => {});
@@ -89,14 +93,34 @@ export async function decideConfirmation(deps: RuntimeDeps, answer: Confirmation
 }
 
 /** Führt den bestätigten Aufruf aus und lässt das Modell das Ergebnis berichten. */
-async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredConfirmation, user: User, agent: Agent | undefined, log?: MessageLog): Promise<OutboundReply> {
+async function execute(
+  deps: RuntimeDeps,
+  store: ConfirmationStore,
+  c: StoredConfirmation,
+  user: User,
+  agent: Agent | undefined,
+  answer: Pick<ConfirmationAnswer, "channel" | "channelUserId">,
+  log?: MessageLog,
+): Promise<OutboundReply> {
   const { sql } = deps;
   if (!agent || !agent.enabled || !(await canUseAgent(sql, user.id, agent.id))) {
     await store.finish(c.id, "failed", "Agent nicht mehr verfügbar");
     return textReply("Das geht gerade nicht mehr, der Assistent ist nicht mehr für dich erreichbar. Es wurde nichts ausgeführt.", agent);
   }
+  // Die Person bestätigt selbst in ihrem Chat; maßgeblich ist das Chat-Konto, über das sie den Button drückt
+  const actor: IntegrationActor = { userId: user.id, conversationType: c.conversationType, origin: "human-direct", channel: answer.channel, externalId: answer.channelUserId };
+  if (c.serverId === null && c.serverSlug === M365_SERVER) {
+    // Persönliche Integration: Zugriffsregel vor der Ausführung erneut (Besitzer, persönlicher Agent, Direktchat, Freigabe, Verbindung)
+    const access = await personalM365Access(m365ToolDeps(deps), agent, actor);
+    if (!access.ok) {
+      await store.finish(c.id, "failed", `Kein Zugriff auf Microsoft 365: ${access.message}`);
+      return textReply(`Das geht nicht mehr: ${access.message} Es wurde nichts ausgeführt.`, agent);
+    }
+  }
 
   const settings = deps.settings.get();
+  // Der Verlauf bringt seine Quellen fremder Inhalte mit: Auch die Fortsetzung startet getaintet, wenn die gehaltene
+  // Anfrage aus einem getainteten Lauf stammt (ihre Zusammenfassung steht als markierte Nachricht im Verlauf)
   const history = await loadHistory(sql, c.conversationId, agent.id, settings.chat.historyMessages);
   let executed: { text: string; ok: boolean } | undefined;
   const started = Date.now();
@@ -113,10 +137,15 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
       reminders: { userId: user.id, agentId: agent.id, conversationId: c.conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId: c.conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId: c.conversationId, ...(c.conversationType === "group" ? { group: true } : {}) },
+      actor,
+      // Zusammenarbeit mit anderen Agenten nur im Direktchat – auch in der Fortsetzung nach einer Bestätigung
+      ...(c.conversationType === "direct" ? { agentRequests: { userId: user.id, conversationId: c.conversationId } } : {}),
       resume: {
         functionName: c.functionName,
         arguments: c.arguments,
         expect: { serverId: c.serverId, toolName: c.toolName },
+        // Der Taint, der beim Halten galt, gilt auch in der Fortsetzung (nur geerbt: die Antwort trägt ihn nicht weiter)
+        ...(c.taintSources?.length ? { taint: c.taintSources } : {}),
         onExecuted: async (r) => {
           executed = r;
           await store.finish(c.id, r.ok ? "executed" : "failed", r.text);
@@ -137,9 +166,9 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
 
   const messageId = await sql.begin(async (tx) => {
     const [stored] = await tx<{ id: string }[]>`
-      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to, untrusted_sources)
       values (${c.conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
-              ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+              ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null}, ${untrustedColumn(out.untrusted)})
       returning id`;
     await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
     await tx`
@@ -156,7 +185,7 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
     sources: out.sources,
     agent: { slug: agent.slug, name: agent.name },
     ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
-    ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
+    ...(touchedWeb(out.tools) || touchedM365(out.tools) ? { noLinkPreviews: true } : {}),
   };
 }
 
@@ -172,9 +201,12 @@ async function persistDecision(
 ): Promise<OutboundReply> {
   const { sql } = deps;
   const messageId = await sql.begin(async (tx) => {
+    // Der gespeicherte Tool-Verlauf enthält die Argumente des gehaltenen Aufrufs. Stammt er aus einem getainteten Lauf,
+    // trägt diese Nachricht dieselben Quellen wie die Nachricht mit der Bestätigungsanfrage.
     const [stored] = await tx<{ id: string }[]>`
-      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, reply_to)
-      values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)}, ${log?.userMessageId ?? null})
+      insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, reply_to, untrusted_sources)
+      values (${c.conversationId}, ${c.agentId}, ${c.userId}, 'assistant', ${text}, ${tx.json(trace as never)}, ${log?.userMessageId ?? null},
+              (select m.untrusted_sources from tool_confirmations t join messages m on m.id = t.message_id where t.id = ${c.id}))
       returning id`;
     if (run) {
       await tx`
@@ -189,6 +221,13 @@ async function persistDecision(
   return textReply(text, agent);
 }
 
+/** Feste Antwort auf ein bloßes „ja“, wenn nur ausdrückliche Freigaben offen sind. Teams hat noch keine Buttons – dort nur Text. */
+export function explicitApprovalHint(channel: string, open: Pick<StoredConfirmation, "id">[]): string {
+  const codes = open.map((c) => `„freigeben ${approvalCode(c.id)}“`).join(" oder ");
+  const way = channel === "teams" ? `antworte mit ${codes}` : `nutze den Button „Freigeben“ oder antworte mit ${codes}`;
+  return `Ein „ja“ genügt hier nicht – das ist eine ausdrückliche Freigabe. Bitte ${way}. Mit „nein“ brichst du ab.`;
+}
+
 /**
  * Antwort „ja“/„nein“ als Text (Kanäle ohne Buttons, oder wenn jemand lieber tippt). Gilt nur für eine offene Bestätigung
  * dieser Person in diesem Chat; „nein“ bricht alle offenen ab. `undefined`: nichts offen – die Nachricht ist ein normaler Text.
@@ -201,12 +240,38 @@ export async function answerByText(
   log?: MessageLog,
 ): Promise<OutboundReply | undefined> {
   const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-  const pending = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
-  if (pending.length === 0) return undefined;
-  if (pending.length > 1 && decision === "approve") {
+  const all = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
+  // Bestätigungen mit ausdrücklicher Freigabe (Weitergabe an Dritte) gibt ein bloßes „ja“ nie frei – es könnte die Antwort
+  // auf eine Rückfrage des Agenten sein. „nein“ bricht dagegen alles Offene ab.
+  const pending = decision === "approve" ? all.filter((c) => !c.explicit) : all;
+  if (pending.length === 0) {
+    // Nur ausdrückliche Freigaben offen: ein getipptes „ja“ nicht still an das Modell geben (es würde ins Leere laufen),
+    // sondern fest sagen, wie freigegeben wird – ohne Modellaufruf
+    if (decision === "approve" && all.length > 0) return textReply(explicitApprovalHint(msg.channel, all));
+    return undefined;
+  }
+  if (all.length > 1 && decision === "approve") {
     return textReply("Es warten mehrere Bestätigungen. Bitte nutze die Buttons unter der jeweiligen Nachricht – oder antworte mit „nein“, um alle abzubrechen.");
   }
   let outcome: ConfirmationOutcome | undefined;
   for (const c of pending) outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: c.id, decision }, log);
   return outcome?.reply ?? textReply(outcome?.notice ?? "");
+}
+
+/**
+ * Freigabe per Text mit Kennung („freigeben 3fa9c1“) für Kanäle ohne Buttons. Die Kennung muss zu genau einer offenen
+ * Bestätigung dieser Person in diesem Chat passen. `undefined`: passt zu nichts – die Nachricht ist ein normaler Text.
+ */
+export async function approveByCode(
+  deps: RuntimeDeps,
+  msg: Pick<InboundMessage, "channel" | "channelUserId" | "conversationId">,
+  user: User,
+  code: string,
+  log?: MessageLog,
+): Promise<OutboundReply | undefined> {
+  const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+  const matches = (await store.pendingInChat(msg.channel, msg.conversationId, user.id)).filter((c) => approvalCode(c.id) === code);
+  if (matches.length !== 1) return undefined;
+  const outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: matches[0]!.id, decision: "approve" }, log);
+  return outcome.reply ?? textReply(outcome.notice);
 }

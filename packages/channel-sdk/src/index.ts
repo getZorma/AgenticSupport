@@ -43,6 +43,11 @@ export type ConfirmationRequest = {
   denyLabel: string;
   /** ISO-Zeitpunkt, bis zu dem die Bestätigung gilt. */
   expiresAt: string;
+  /**
+   * Gesetzt, wenn ein bloßes „ja“ nicht genügt (Weitergabe an Dritte): Kanäle ohne Buttons nennen dann genau diesen Text
+   * als Freigabe, z. B. „freigeben 3fa9c1“. Kanäle mit Buttons brauchen ihn nicht.
+   */
+  approveText?: string;
 };
 
 export type ConfirmationDecision = "approve" | "deny";
@@ -94,7 +99,8 @@ export function parseConfirmationData(data: string): { id: string; decision: Con
 }
 
 /** Nachricht für Kanäle ohne Buttons: Zusammenfassung plus Hinweis, wie geantwortet wird. */
-export const confirmationText = (c: ConfirmationRequest) => `${c.text}\n\nAntworte mit **ja** (${c.approveLabel.toLowerCase()}) oder **nein** (${c.denyLabel.toLowerCase()}).`;
+export const confirmationText = (c: ConfirmationRequest) =>
+  `${c.text}\n\nAntworte mit **${c.approveText ?? "ja"}** (${c.approveLabel.toLowerCase()}) oder **nein** (${c.denyLabel.toLowerCase()}).`;
 
 export type ZormaClientOptions = {
   baseUrl: string;

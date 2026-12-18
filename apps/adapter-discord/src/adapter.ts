@@ -1,13 +1,22 @@
 import { ActionRowBuilder, ActivityType, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Partials, type SendableChannels } from "discord.js";
-import { FRIENDLY_ERROR, confirmationData, deliverReply, parseConfirmationData, type AdapterContext, type ConfirmationRequest, type OutboundReply, type RunningAdapter } from "@zorma/channel-sdk";
+import { FRIENDLY_ERROR, confirmationData, deliverReply, parseConfirmationData, splitMessage, type AdapterContext, type ConfirmationRequest, type OutboundReply, type RunningAdapter } from "@zorma/channel-sdk";
 
 const MAX_LENGTH = 1900;
 
+/**
+ * Text einer Bestätigung in Nachrichten, die Discord annimmt. Nie gekürzt: Was die Person freigibt, muss sie vollständig
+ * sehen. Der Server hält Bestätigungen unter dem Limit; ist eine doch länger, steht der Anfang in eigenen Nachrichten
+ * davor und die Buttons hängen an der letzten.
+ */
+export const confirmationParts = (text: string): string[] => splitMessage(text, MAX_LENGTH);
+
 /** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. */
-const sendConfirmation = (channel: SendableChannels, c: ConfirmationRequest) =>
-  channel.send({
-    content: c.text.slice(0, MAX_LENGTH),
-    // Bestätigungen zeigen Tool-Argumente; Discord soll darin enthaltene Links nicht selbst abrufen
+export async function sendConfirmation(channel: Pick<SendableChannels, "send">, c: ConfirmationRequest): Promise<void> {
+  const parts = confirmationParts(c.text);
+  // Bestätigungen zeigen Tool-Argumente; Discord soll darin enthaltene Links nicht selbst abrufen
+  for (const part of parts.slice(0, -1)) await channel.send({ content: part, flags: MessageFlags.SuppressEmbeds });
+  await channel.send({
+    content: parts.at(-1) ?? "",
     flags: MessageFlags.SuppressEmbeds,
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -16,6 +25,7 @@ const sendConfirmation = (channel: SendableChannels, c: ConfirmationRequest) =>
       ),
     ],
   });
+}
 
 const sendConfirmations = async (channel: SendableChannels, reply: OutboundReply) => {
   for (const c of reply.confirmations ?? []) await sendConfirmation(channel, c);

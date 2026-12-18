@@ -10,6 +10,7 @@ import {
   deleteAppData,
   describeLlmError,
   effectiveSpaceIds,
+  cancelAgentRequest,
   generateInstructions,
   getAgentBySlug,
   nextCronRun,
@@ -42,7 +43,10 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   // ---- Nutzer -------------------------------------------------------------------------
   const userSelect = (where = sql``) => sql`
     select u.id, u.display_name, u.email, u.role, (u.password_hash is not null) as has_password, (u.entra_oid is not null) as m365_linked, u.default_agent_id, u.created_at, u.last_login_at,
-           coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name))
+           coalesce((select json_agg(json_build_object('channel', ci.channel, 'externalId', ci.external_id, 'displayName', ci.display_name, 'linkedAt', ci.linked_at,
+                       -- Neue Verknüpfung, deren Hinweis an die bisherigen Chats niemanden erreicht hat
+                       'noticeUndelivered', exists(select 1 from identity_link_events e where e.user_id = u.id and e.channel = ci.channel
+                                                     and e.external_id = ci.external_id and e.notified_chats = 0 and e.created_at >= ci.linked_at)))
                      from channel_identities ci where ci.user_id = u.id), '[]') as identities,
            coalesce((select json_agg(json_build_object('id', g.id, 'name', g.name) order by g.name)
                      from group_members m join groups g on g.id = m.group_id where m.user_id = u.id), '[]') as groups
@@ -323,7 +327,24 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     mcpServerIds: z.array(z.uuid()).default([]),
     /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten. */
     computerId: z.uuid().nullable().default(null),
+    /** Inter-Agent-Kommunikation (docs/agent-kommunikation.md): darf andere Agenten anfragen. */
+    requestsOutbound: z.boolean().default(false),
+    /** Für andere Agenten erreichbar: aus, alle oder nur die Agenten bzw. Gruppen aus `requestAgentIds`/`requestGroupIds`. */
+    requestsInbound: z.enum(["off", "all", "selected"]).default("off"),
+    requestAgentIds: z.array(z.uuid()).default([]),
+    requestGroupIds: z.array(z.uuid()).default([]),
   });
+  /** Ersetzt die Liste, wer den Agenten anfragen darf (wirksam bei `requestsInbound = "selected"`). */
+  const setRequestAccess = async (tx: typeof sql, agentId: string, agentIds: string[] | undefined, groupIds: string[] | undefined) => {
+    for (const [type, ids] of [["agent", agentIds], ["group", groupIds]] as const) {
+      if (!ids) continue;
+      await tx`delete from agent_request_access where agent_id = ${agentId} and principal_type = ${type}`;
+      for (const id of new Set(ids)) {
+        if (type === "agent" && id === agentId) continue; // ein Agent fragt sich nie selbst an
+        await tx`insert into agent_request_access (agent_id, principal_type, principal_id) values (${agentId}, ${type}, ${id})`;
+      }
+    }
+  };
   const ownerCheck = (b: { visibility?: string; ownerUserId?: string | null; ownerGroupId?: string | null }) => {
     if (b.visibility === "personal" && !b.ownerUserId) throw new HTTPException(400, { message: "Persönliche Agenten brauchen eine Besitzerin bzw. einen Besitzer" });
     if (b.visibility === "group" && !b.ownerGroupId) throw new HTTPException(400, { message: "Gruppen-Agenten brauchen eine Gruppe" });
@@ -358,7 +379,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   const selectAgents = (where = sql``) => sql`
     select a.*,
            coalesce((select array_agg(x.space_id) from agent_spaces x where x.agent_id = a.id), '{}') as space_ids,
-           coalesce((select array_agg(m.server_id) from agent_mcp_servers m where m.agent_id = a.id), '{}') as mcp_server_ids
+           coalesce((select array_agg(m.server_id) from agent_mcp_servers m where m.agent_id = a.id), '{}') as mcp_server_ids,
+           coalesce((select array_agg(x.principal_id) from agent_request_access x where x.agent_id = a.id and x.principal_type = 'agent'), '{}') as request_agent_ids,
+           coalesce((select array_agg(x.principal_id) from agent_request_access x where x.agent_id = a.id and x.principal_type = 'group'), '{}') as request_group_ids
     from agents a ${where}
     order by a.visibility desc, a.name`;
 
@@ -371,10 +394,12 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     await checkComputerFree(b.computerId, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, web_search_enabled, web_fetch_enabled, email, email_sender_name, computer_id)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, web_search_enabled, web_fetch_enabled, email, email_sender_name, computer_id, requests_outbound, requests_inbound)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
-                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.webSearchEnabled}, ${b.webFetchEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId})
+                ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.webSearchEnabled}, ${b.webFetchEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId},
+                ${b.requestsOutbound}, ${b.requestsInbound})
         returning id`;
+      await setRequestAccess(tx as unknown as typeof sql, a!.id, b.requestAgentIds, b.requestGroupIds);
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
       return a!.id;
@@ -385,7 +410,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.patch("/agents/:id", async (c) => {
     const id = c.req.param("id");
     const b = await body(c, patchSchema(agentSchema).omit({ slug: true }));
-    const { spaceIds, mcpServerIds, ...fields } = b;
+    const { spaceIds, mcpServerIds, requestAgentIds, requestGroupIds, ...fields } = b;
     const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
       select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
@@ -413,6 +438,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
         await tx`delete from agent_mcp_servers where agent_id = ${id}`;
         for (const serverId of mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${id}, ${serverId})`;
       }
+      await setRequestAccess(tx as unknown as typeof sql, id, requestAgentIds, requestGroupIds);
     });
     const [row] = await selectAgents(sql`where a.id = ${id}`);
     return c.json(row);
@@ -557,6 +583,47 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.delete("/reminders/:id", async (c) => {
     await sql`delete from reminders where id = ${c.req.param("id")}`;
     return c.body(null, 204);
+  });
+
+  // ---- Agent-Anfragen (Inter-Agent-Kommunikation) ------------------------------------------------
+  // Die Liste enthält nur, wer wen wann angefragt hat und den Status. Den Wortlaut von Anfrage und Antwort liefert erst
+  // der Einzelabruf – wie alle Routen hier nur für angemeldete Admins.
+  const selectAgentRequests = (where = sql``, limit = 100) => sql`
+    select r.id, r.thread_id, r.parent_id, r.depth, r.mode, r.status, r.error, r.note, r.created_at, r.notified_at, r.answered_at, r.result_delivered_at, r.expires_at,
+           r.from_agent_id, fa.name as from_agent_name, fa.slug as from_agent_slug, r.from_user_id, fu.display_name as from_user_name,
+           r.to_agent_id, ta.name as to_agent_name, ta.slug as to_agent_slug, r.to_user_id, tu.display_name as to_user_name
+    from agent_requests r
+    join agents fa on fa.id = r.from_agent_id join users fu on fu.id = r.from_user_id
+    join agents ta on ta.id = r.to_agent_id left join users tu on tu.id = r.to_user_id
+    ${where}
+    order by r.created_at desc limit ${limit}`;
+  const requestStatus = z.enum(["open", "working", "answered", "declined", "expired", "failed"]);
+
+  api.get("/agent-requests", async (c) => {
+    const status = requestStatus.safeParse(c.req.query("status"));
+    const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100) || 100, 1), 500);
+    return c.json(await selectAgentRequests(status.success ? sql`where r.status = ${status.data}` : sql``, limit));
+  });
+  /** Die Anfrage mit dieser ID – 404 auch für IDs, die keine UUID sind (die Datenbank würde sonst einen Fehler werfen). */
+  const agentRequestById = async (raw: string) => {
+    const id = z.uuid().safeParse(raw);
+    const [row] = id.success ? await selectAgentRequests(sql`where r.id = ${id.data}`, 1) : [];
+    if (!row) throw new HTTPException(404, { message: "Anfrage nicht gefunden" });
+    return row as Record<string, unknown> & { id: string };
+  };
+  api.get("/agent-requests/:id", async (c) => {
+    const row = await agentRequestById(c.req.param("id"));
+    const [content] = await sql<{ text: string; answer: string | null }[]>`select text, answer from agent_requests where id = ${row.id}`;
+    return c.json({ ...row, ...content });
+  });
+  /**
+   * Bricht eine offene Anfrage ab. Die anfragende Person bekommt die Rückmeldung im Chat (Worker, innerhalb einer Minute).
+   * Eine gerade laufende automatische Bearbeitung wird nicht unterbrochen, ihr Ergebnis aber verworfen.
+   */
+  api.post("/agent-requests/:id/cancel", async (c) => {
+    const row = await agentRequestById(c.req.param("id"));
+    if (!(await cancelAgentRequest(deps, row.id))) throw new HTTPException(409, { message: "Die Anfrage ist nicht mehr offen" });
+    return c.json(await agentRequestById(row.id));
   });
 
   api.get("/runs", async (c) =>

@@ -204,7 +204,14 @@ export async function callReminderTool(sql: Sql, ctx: ReminderContext, name: str
   }
 }
 
-async function createReminder(sql: Sql, ctx: ReminderContext, args: { text?: unknown; at?: unknown; cron?: unknown }, now: Date): Promise<string> {
+/** Geprüfte Angaben einer neuen Erinnerung (`reminder_create`). */
+export type ReminderInput = { text: string; at?: string; cron?: string; nextRunAt: Date };
+
+/**
+ * Prüft die Argumente von `reminder_create`, ohne etwas anzulegen – auch für die Freigabe nach fremden Inhalten
+ * (taint-holds.ts). Wirft `ReminderInputError` mit einer Meldung fürs Modell.
+ */
+export function checkReminderInput(timeZone: string, args: { text?: unknown; at?: unknown; cron?: unknown }, now = new Date()): ReminderInput {
   const text = typeof args.text === "string" ? args.text.trim() : "";
   const at = typeof args.at === "string" && args.at.trim() ? args.at.trim() : undefined;
   const cron = typeof args.cron === "string" && args.cron.trim() ? args.cron.trim().replace(/\s+/g, " ") : undefined;
@@ -214,14 +221,19 @@ async function createReminder(sql: Sql, ctx: ReminderContext, args: { text?: unk
 
   let nextRunAt: Date;
   if (at) {
-    nextRunAt = zonedTimeToUtc(at, ctx.timeZone);
+    nextRunAt = zonedTimeToUtc(at, timeZone);
     if (nextRunAt.getTime() <= now.getTime()) {
-      throw new ReminderInputError(`${formatInZone(nextRunAt, ctx.timeZone)} liegt in der Vergangenheit. Jetzt ist ${formatInZone(now, ctx.timeZone)}.`);
+      throw new ReminderInputError(`${formatInZone(nextRunAt, timeZone)} liegt in der Vergangenheit. Jetzt ist ${formatInZone(now, timeZone)}.`);
     }
     if (nextRunAt.getTime() - now.getTime() > 5 * 365 * 24 * 3600_000) throw new ReminderInputError("Höchstens 5 Jahre im Voraus.");
   } else {
-    nextRunAt = validateCron(cron!, ctx.timeZone, now);
+    nextRunAt = validateCron(cron!, timeZone, now);
   }
+  return { text, ...(at ? { at } : {}), ...(cron ? { cron } : {}), nextRunAt };
+}
+
+async function createReminder(sql: Sql, ctx: ReminderContext, args: { text?: unknown; at?: unknown; cron?: unknown }, now: Date): Promise<string> {
+  const { text, cron, nextRunAt } = checkReminderInput(ctx.timeZone, args, now);
 
   const [count] = await sql<{ n: number }[]>`select count(*)::int as n from reminders where user_id = ${ctx.userId} and active and next_run_at is not null`;
   if ((count?.n ?? 0) >= MAX_ACTIVE_REMINDERS) {

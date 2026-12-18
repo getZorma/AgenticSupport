@@ -2,12 +2,14 @@ import type { InboundMessage, OutboundReply } from "@zorma/channel-sdk";
 import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope } from "./access.ts";
 import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
 import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
-import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
-import { answerByText, linkConfirmations, type MessageLog } from "./confirmation-flow.ts";
+import { loadHistory, runAgent, touchedM365, type RuntimeDeps } from "./runtime.ts";
+import { answerByText, approveByCode, linkConfirmations, type MessageLog } from "./confirmation-flow.ts";
 import type { Sql } from "./db.ts";
-import { parseDecisionText } from "./confirmations.ts";
+import { parseApprovalText, parseDecisionText } from "./confirmations.ts";
+import { agentAwaitingReply, isOwnerChat, presentAgentRequests } from "./agent-requests.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
+import { untrustedColumn } from "./taint.ts";
 import { touchedWeb } from "./web.ts";
 
 export type ParsedCommand =
@@ -173,6 +175,12 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
     const answered = await answerByText(deps, msg, user, decision, log);
     if (answered) return answered;
   }
+  // „freigeben <Kennung>“: ausdrückliche Freigabe per Text (Kanäle ohne Buttons)
+  const approval = command.kind === "message" && !command.slug ? parseApprovalText(command.text) : undefined;
+  if (approval) {
+    const answered = await approveByCode(deps, msg, user, approval, log);
+    if (answered) return answered;
+  }
 
   if (command.kind === "agents") return listAgents(deps, user, msg);
   if (command.kind === "agent") return switchAgent(deps, user, msg, command.query);
@@ -191,7 +199,11 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
   }
   if (!text) return reply("Ja? Was kann ich für dich tun?");
 
-  const agent = await resolveAgent(deps, user, explicitSlug, binding);
+  // Hat sich ein Agent gerade wegen einer Agent-Anfrage von selbst gemeldet, geht die nächste Nachricht der Person an ihn –
+  // eng begrenzt und nie gegen ihre ausdrückliche Wahl (/agent …), siehe agentAwaitingReply
+  const waitingId = !explicitSlug && !binding?.pinned && msg.conversationType === "direct" ? await agentAwaitingReply(sql, msg, user.id) : undefined;
+  const waiting = waitingId && (await canUseAgent(sql, user.id, waitingId)) ? await getAgentById(sql, waitingId) : undefined;
+  const agent = waiting ?? (await resolveAgent(deps, user, explicitSlug, binding));
   if (!agent) {
     return reply(
       binding?.pinned
@@ -208,6 +220,8 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
   const conversationId = await upsertConversation(deps, msg);
   const history = await loadHistory(sql, conversationId, agent.id, settings.chat.historyMessages);
 
+  // Zusammenarbeit mit anderen Agenten gibt es nur im Direktchat: Ergebnisse und Anliegen gehen an genau eine Person
+  const agentRequests = msg.conversationType === "direct" ? { userId: user.id, conversationId } : undefined;
   const started = Date.now();
   try {
     const out = await runAgent(deps, {
@@ -220,8 +234,13 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       reminders: { userId: user.id, agentId: agent.id, conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId, ...(msg.conversationType === "group" ? { group: true } : {}) },
+      // Persönliche Integrationen: handelnde Person und Art des Chats (Gruppenchat → nie Zugriff auf Mails/Kalender)
+      // Nur hier (Mensch schreibt selbst, auch wenn die Nachricht wegen agentAwaitingReply an den Agenten geht, der sich
+      // wegen einer Agent-Anfrage gemeldet hat) und bei Bestätigungen – nie in Läufen für Anfragen anderer (integrations.ts)
+      actor: { userId: user.id, conversationType: msg.conversationType, origin: "human-direct", channel: msg.channel, externalId: msg.channelUserId },
+      ...(agentRequests ? { agentRequests } : {}),
     });
-    const replyId = await sql.begin(async (tx) => {
+    const { replyId, notices } = await sql.begin(async (tx) => {
       if (log?.userMessageId) {
         // Schon gespeicherte Nachricht (App) dem Agenten zuordnen – erst damit zählt sie zum Verlauf fürs Modell
         await tx`
@@ -230,26 +249,35 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       } else {
         await tx`insert into messages (conversation_id, agent_id, user_id, role, content) values (${conversationId}, ${agent.id}, ${user.id}, 'user', ${text})`;
       }
+      // untrusted_sources: Hat der Lauf fremde Inhalte gelesen, startet der nächste Lauf mit dieser Antwort im Verlauf getaintet
       const [stored] = await tx<{ id: string }[]>`
-        insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to)
+        insert into messages (conversation_id, agent_id, user_id, role, content, tool_trace, sources, reply_to, untrusted_sources)
         values (${conversationId}, ${agent.id}, ${user.id}, 'assistant', ${out.text}, ${out.toolTrace.length > 0 ? tx.json(out.toolTrace as never) : null},
-                ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null})
+                ${out.sources.length > 0 ? tx.json(out.sources) : null}, ${log?.userMessageId ?? null}, ${untrustedColumn(out.untrusted)})
         returning id`;
       await linkConfirmations(tx as unknown as Sql, stored!.id, out.confirmations);
       await tx`
         insert into runs (conversation_id, agent_id, user_id, model, prompt_tokens, completion_tokens, allowed_space_ids, sources, tool_calls, tools, duration_ms)
         values (${conversationId}, ${agent.id}, ${user.id}, ${out.model}, ${out.promptTokens}, ${out.completionTokens},
                 ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
-      return stored!.id;
+      // Anliegen anderer Agenten, die der Person noch nicht gezeigt wurden (kein Chat zum Zeitpunkt der Anfrage): jetzt
+      // nachreichen, als eigene Nachrichten nach der Antwort – fester Text mit dem Absender aus der Datenbank
+      const notices =
+        agentRequests && isOwnerChat(agent, agentRequests)
+          ? await presentAgentRequests(tx as unknown as Sql, { agentId: agent.id, userId: user.id, conversationId, delivered: true })
+          : [];
+      return { replyId: stored!.id, notices };
     });
-    log?.replyIds.push(replyId);
+    log?.replyIds.push(replyId, ...notices.map((n) => n.messageId));
     return {
-      text: out.text,
-      messages: out.messages,
+      text: [out.text, ...notices.map((n) => n.display)].join("\n\n"),
+      // Vorlagen als fertige Chat-Nachrichten (agent-requests.ts) – nicht erneut aufteilen, sonst könnte ein Codeblock zerfallen
+      messages: [...out.messages, ...notices.flatMap((n) => n.bubbles)],
       sources: out.sources,
       agent: { slug: agent.slug, name: agent.name },
       ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
-      ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
+      // Fremder Text (Webinhalte, Mails und Termine, Anliegen anderer Agenten): Links darin nicht automatisch abrufen
+      ...(touchedWeb(out.tools) || touchedM365(out.tools) || notices.length > 0 ? { noLinkPreviews: true } : {}),
     };
   } catch (err) {
     await sql`
@@ -293,8 +321,9 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
     return bound ? `\n\nHier im Kanal antwortet allerdings fest ${bound.name} – deine Auswahl gilt für deine anderen Chats.` : "";
   };
 
+  // agent_selected_at: Eine ausdrückliche Wahl gilt auch gegenüber einem Agenten, der sich wegen einer Agent-Anfrage gemeldet hat
   if (/^(standard|default|reset|zurück|zurueck)$/i.test(query)) {
-    await sql`update users set default_agent_id = null where id = ${user.id}`;
+    await sql`update users set default_agent_id = null, agent_selected_at = now() where id = ${user.id}`;
     const agent = await resolveAgent(deps, { ...user, defaultAgentId: null }, undefined, undefined);
     return reply(`Okay, du schreibst wieder mit ${agent?.name ?? "dem Standard-Assistenten"}.${await boundNote()}`, agent);
   }
@@ -309,7 +338,7 @@ async function switchAgent(deps: RuntimeDeps, user: User, msg: InboundMessage, q
       return reply(`Da passen mehrere – wen meinst du?\n${pick.agents.map((a) => agentLine(a, true)).join("\n")}`);
     case "found": {
       const { agent } = pick;
-      await sql`update users set default_agent_id = ${agent.id} where id = ${user.id}`;
+      await sql`update users set default_agent_id = ${agent.id}, agent_selected_at = now() where id = ${user.id}`;
       return reply(`Alles klar, ab jetzt schreibst du mit ${agent.name}.${await boundNote()}`, agent);
     }
   }

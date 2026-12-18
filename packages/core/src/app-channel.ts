@@ -13,7 +13,7 @@ import type { ConfirmationDecision, ConfirmationRequest, InboundMessage, SourceR
 import { canUseAgent } from "./access.ts";
 import { getAgentBySlug, listUsableAgents, type Agent } from "./agents.ts";
 import { decideConfirmation, type MessageLog } from "./confirmation-flow.ts";
-import { APPROVE_LABEL, DENY_LABEL } from "./confirmations.ts";
+import { confirmationRequest } from "./confirmations.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { appAgentChatId, currentAgent, processInbound, type MessageAudio } from "./router.ts";
@@ -93,7 +93,8 @@ export async function revokeAppSessions(sql: Sql, userId: string, sessionId?: st
 export async function ensureAppIdentity(sql: Sql, user: Pick<User, "id" | "displayName">): Promise<void> {
   await sql`
     insert into channel_identities (channel, external_id, user_id, display_name) values (${APP_CHANNEL}, ${user.id}, ${user.id}, ${user.displayName})
-    on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name
+    on conflict (channel, external_id) do update set user_id = excluded.user_id, display_name = excluded.display_name,
+      linked_at = case when channel_identities.user_id = excluded.user_id then channel_identities.linked_at else now() end
     where channel_identities.user_id <> excluded.user_id or channel_identities.display_name is distinct from excluded.display_name`;
 }
 
@@ -208,7 +209,7 @@ export type AppMessageRow = {
   sources: SourceRef[] | null;
   audio: MessageAudio | null;
   /** Noch offene Bestätigungen unter dieser Antwort. */
-  confirmations: { id: string; text: string; expiresAt: string }[] | null;
+  confirmations: { id: string; text: string; expiresAt: string; /** Ausdrückliche Freigabe („Freigeben“ statt „Bestätigen“). */ explicit?: boolean }[] | null;
 };
 
 export function toAppMessage(row: AppMessageRow): AppMessage {
@@ -221,19 +222,14 @@ export function toAppMessage(row: AppMessageRow): AppMessage {
     agent: row.role === "assistant" && row.agentSlug ? { slug: row.agentSlug, name: row.agentName ?? row.agentSlug } : null,
     sources: row.sources ?? [],
     audio: row.audio ? { id: row.audio.id, durationMs: row.audio.durationMs, kind: row.audio.kind, transcript: row.audio.transcript } : null,
-    confirmations: (row.confirmations ?? []).map((c) => ({
-      id: c.id,
-      text: c.text,
-      approveLabel: APPROVE_LABEL,
-      denyLabel: DENY_LABEL,
-      expiresAt: new Date(c.expiresAt).toISOString(),
-    })),
+    // Dieselbe Beschriftung wie in den anderen Kanälen: „Freigeben“ bei ausdrücklicher Freigabe (Weitergabe an Dritte)
+    confirmations: (row.confirmations ?? []).map((c) => confirmationRequest(c.id, c.text, new Date(c.expiresAt), c.explicit === true)),
   };
 }
 
 const MESSAGES = (sql: Sql) => sql`
   select m.id, m.role, m.content, m.display_text, m.created_at, m.client_id, m.sources, m.audio, a.slug as agent_slug, a.name as agent_name,
-         (select json_agg(json_build_object('id', t.id, 'text', t.summary, 'expiresAt', t.expires_at) order by t.created_at)
+         (select json_agg(json_build_object('id', t.id, 'text', t.summary, 'expiresAt', t.expires_at, 'explicit', t.explicit) order by t.created_at)
           from tool_confirmations t where t.message_id = m.id and t.status = 'pending' and t.expires_at > now()) as confirmations
   from messages m left join agents a on a.id = m.agent_id`;
 

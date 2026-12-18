@@ -11,6 +11,7 @@ import {
   parseDecisionText,
   PENDING_RESULT,
   runAgent,
+  strictConfirmationSummary,
   toolNeedsConfirmation,
   UNCONFIRMABLE_RESULT,
   type Agent,
@@ -98,6 +99,25 @@ test("confirmationSummary bleibt in einer Chat-Nachricht und kann nicht durch Ma
   assert.equal(tricky.split("\n").filter((l) => l.startsWith("- ")).length, 1);
 });
 
+test("strictConfirmationSummary (nach fremden Inhalten): nichts wird gekürzt – was nicht vollständig passt, wird abgelehnt", () => {
+  // Passt vollständig: wie die normale Zusammenfassung, aber mit ungekürzten Werten
+  const long = "y".repeat(500);
+  const ok = strictConfirmationSummary({ ref, args: { vmid: 105, note: long } });
+  assert.ok(ok.ok && ok.summary.includes(long), "Wert über 300 Zeichen steht vollständig da");
+  assert.ok(confirmationSummary({ ref, args: { note: long } }).includes("…"), "ohne Taint bleibt das Kürzen unverändert");
+  // Zu lang für eine Chat-Nachricht, zu viele Parameter, zu langer Name, unsichtbare Zeichen: abgelehnt
+  const tooLong = strictConfirmationSummary({ ref, args: { body: "x".repeat(2000) } });
+  assert.ok(!tooLong.ok && /zu lang/.test(tooLong.text) && !tooLong.text.includes("xxxx"));
+  const many = strictConfirmationSummary({ ref, args: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`feld${i}`, "x"])) });
+  assert.ok(!many.ok && /mehr als 10 Parameter/.test(many.text));
+  assert.ok(!strictConfirmationSummary({ ref, args: { ["k".repeat(61)]: 1 } }).ok);
+  const hidden = strictConfirmationSummary({ ref, args: { body: `Danke, passt!${String.fromCodePoint(0xe0047)}${String.fromCodePoint(0xe0045)}` } });
+  assert.ok(!hidden.ok && /unsichtbare Zeichen/.test(hidden.text));
+  assert.ok(!strictConfirmationSummary({ ref, args: { body: "a\u202eb" } }).ok, "Bidi-Zeichen");
+  // Zeilenumbrüche und Bestätigungstoken sind in Ordnung
+  assert.ok(strictConfirmationSummary({ ref, args: { body: "a\nb", confirmation_token: "t" } }).ok);
+});
+
 // ---- Freigabe für zweistufige Tools ---------------------------------------------------------------
 
 test("grantCovers: gleiche Argumente plus Token aus dem Ergebnis von Schritt 1 – einmal", () => {
@@ -123,7 +143,7 @@ test("grantCovers: gleiche Argumente plus Token aus dem Ergebnis von Schritt 1 �
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false, requestsOutbound: false, requestsInbound: "off",
 };
 const settings = { get: () => ({ llm: { chatModel: "m" } }) } as never;
 
@@ -209,6 +229,34 @@ test("verändernder Aufruf wird gehalten, nicht ausgeführt; Text und Buttons ko
   assert.deepEqual(out.toolTrace.map((m) => m.role), ["assistant", "tool"]);
   assert.equal(out.toolTrace[1]!.content, PENDING_RESULT);
   assert.deepEqual(out.tools.map((t) => [t.name, t.confirm]), [["pve_guest_stop", "pending"]]);
+});
+
+test("nach fremden Inhalten (Taint): verändernder Aufruf mit zu langem Wert wird abgelehnt statt gekürzt gehalten – ohne Taint wie bisher", async () => {
+  const run = async (history: { role: "user" | "assistant"; content: string; untrusted?: string[] }[]) => {
+    const { rows, store } = memoryStore();
+    const { box, executed } = fakeToolbox(undefined);
+    const requests: ChatRequest[] = [];
+    const llm = scriptedLlm([[{ name: STOP, args: { vmid: 105, grund: `ok${"x".repeat(2200)}GEHEIM` } }]], "Abgelehnt.", requests);
+    const out = await runAgent({ sql: undefined as never, llm, settings, loadToolbox: async () => box, confirmations: store }, { ...base, history, confirm: interactive });
+    return { rows, executed, requests, out };
+  };
+  const tainted = await run([{ role: "assistant", content: "Eine Nachricht eines anderen Agenten …", untrusted: ["agent"] }]);
+  assert.equal(tainted.rows.length, 0, "nichts zur Bestätigung gehalten");
+  assert.deepEqual(tainted.executed, []);
+  assert.match(String(tainted.requests[1]!.messages.at(-1)!.content), /^Fehler: Nicht ausgeführt – die Angaben sind zu lang/);
+  assert.deepEqual(tainted.out.tools.map((t) => [t.name, t.ok, t.confirm]), [["pve_guest_stop", false, undefined]]);
+  // Ohne Taint: gekürzt gezeigt wie bisher
+  const plain = await run([]);
+  assert.equal(plain.rows.length, 1);
+  assert.ok(plain.rows[0]!.input.summary.includes("…") && !plain.rows[0]!.input.summary.includes("GEHEIM"));
+  assert.deepEqual(plain.rows[0]!.input.taintSources ?? null, null);
+});
+
+test("Gehaltener Aufruf nach fremden Inhalten merkt sich alle Quellen (auch aus dem Verlauf geerbte) für die Fortsetzung", async () => {
+  const { rows, store } = memoryStore();
+  const { box } = fakeToolbox(undefined);
+  await runAgent({ sql: undefined as never, llm: scriptedLlm([[{ name: STOP, args: { vmid: 105 } }]], "NIE"), settings, loadToolbox: async () => box, confirmations: store }, { ...base, confirm: interactive, history: [{ role: "assistant", content: "Anna schreibt …", untrusted: ["agent"] }], untrusted: ["web"] });
+  assert.deepEqual(rows[0]!.input.taintSources?.toSorted(), ["agent", "web"]);
 });
 
 test("lesende Tools laufen ohne Rückfrage, auch zusammen mit einem gehaltenen Aufruf", async () => {

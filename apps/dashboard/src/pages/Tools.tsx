@@ -354,7 +354,7 @@ function ConfirmSettings({ tools, mode, overrides, onChange }: { tools: McpTool[
         value={mode}
         onChange={(v) => onChange({ confirmMode: v as McpConfirmMode })}
         options={CONFIRM_MODES}
-        description="Diese Tools führt Zorma erst aus, wenn die fragende Person im Chat auf „Bestätigen“ klickt – das Modell kann das nicht selbst freigeben. In automatischen Läufen (z. B. Erinnerungen) werden sie nicht ausgeführt."
+        description="Diese Tools führt Zorma erst aus, wenn die fragende Person im Chat auf „Bestätigen“ klickt – das Modell kann das nicht selbst freigeben. In automatischen Läufen (z. B. Erinnerungen) werden sie nicht ausgeführt. „Nie bestätigen“ gilt nicht nach fremden Inhalten: Hat der Agent vorher Internetseiten, Mails oder Nachrichten anderer Agenten gelesen, fragt Zorma bei verändernden Tools trotzdem (als „Freigeben“)."
       />
       {tools.length > 0 && (
         <details>

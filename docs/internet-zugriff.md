@@ -190,9 +190,13 @@ besser Computer-Use ([computer-use.md](computer-use.md)).
   sein sollen. *Erlaubte Ports* auf die üblichen Web-Ports zu beschränken (Standard) hält Verwaltungsoberflächen,
   Datenbanken und Mail-Server anderer Hosts fern.
 - **Webinhalte sind nicht vertrauenswürdig.** Zorma rahmt sie ein und weist das Modell an, Aufforderungen auf Webseiten
-  nicht zu folgen. Das ist kein vollständiger Schutz. Zusätzlich gilt: Hat ein Agent in einer Anfrage Internetinhalte
-  gelesen, verschickt er darin E-Mails nur an die anfragende Person selbst und legt keine Erinnerungen an. Er bittet
-  dann um Bestätigung in der nächsten Nachricht. MCP-Tools, die etwas verändern können, brauchen nach Webinhalten
+  nicht zu folgen. Das ist kein vollständiger Schutz. Zusätzlich gilt: Hat ein Agent Internetinhalte gelesen, legt
+  das System E-Mails an andere als die anfragende Person und neue Erinnerungen erst zur ausdrücklichen Freigabe per
+  Button vor – mit allen Empfängern und dem vollständigen Text bzw. Zeitpunkt und Text. Das gilt nicht nur für diese
+  eine Anfrage, sondern solange seine Antwort darauf im Gesprächsverlauf steht (Einstellung *Nachrichten im Verlauf*,
+  Standard 10 – etwa fünf Wortwechsel): Die Webinhalte wirken über die Antwort nach, und ein „ja“ in der nächsten
+  Nachricht kann das System nicht von einer untergeschobenen Aufforderung unterscheiden – deshalb nur per Button
+  bzw. `freigeben <Kennung>`. Ohne Bestätigungsmöglichkeit (Erinnerungen) bleibt es gesperrt. MCP-Tools, die etwas verändern können, brauchen nach Webinhalten
   **immer** die Bestätigung per Button – auch wenn der MCP-Server sonst keine verlangt. Als „nur lesend“ gelten dabei
   nur Tools, die der Server ausdrücklich so meldet (`readOnlyHint`). Ohne Bestätigungsmöglichkeit (geplante Aufgaben,
   E-Mail) werden sie nicht ausgeführt. Lesende Tools laufen weiter; auch über deren Parameter könnte ein Agent Daten an
@@ -451,7 +455,17 @@ fake-web zusätzlich *Interne Netze erlauben* und Port 11800 unter *Erlaubte Por
   Cloud-Metadaten 169.254.169.254, Computer-Container).
 - Prompt-Injection: Webinhalte sind eingerahmt (auch ähnlich aussehende Rahmenzeichen werden entschärft) und im
   Systemprompt als nicht vertrauenswürdig markiert. Nach dem ersten Web-Aufruf eines Laufs gehen `email_send` nur an
-  die anfragende Person und `reminder_create` gar nicht (runtime.ts, `webRead`); MCP-Tools mit Bestätigung behalten sie.
+  die anfragende Person und `reminder_create` gar nicht (runtime.ts, allgemeiner Taint aus `taint.ts`: `taint.add("web")`,
+  Sperren über `taint.active`); MCP-Tools mit Bestätigung behalten sie. Der Taint endet nicht mit dem Lauf: Die Antwort
+  wird mit `messages.untrusted_sources = ['web']` gespeichert (`RunOutput.untrusted`), und jeder Lauf, der sie mit dem
+  Verlauf lädt – auch eine Erinnerung oder die Fortsetzung nach einer Bestätigung –, startet getaintet. Einzelheiten
+  und das Abklingen stehen in [agent-kommunikation.md](agent-kommunikation.md), Abschnitt 5.
+  Kommen Inhalte aus Mails und Kalendern (`m365`, auch Frei/Gebucht-Zeiten) oder Nachrichten anderer Agenten (`agent`)
+  hinzu – im Lauf oder im geladenen Verlauf –, brauchen `web_fetch` und `web_search` die ausdrückliche Bestätigung mit
+  vollständiger Adresse bzw. Suchanfrage, und der Computer fragt immer (runtime.ts, `needsWebConfirm`). `agent` zählt nur
+  in Läufen mit Bestätigungsmöglichkeit; in der automatischen Bearbeitung einer Agent-Anfrage laufen Webabrufe wie
+  eingestellt. Reine Webinhalte (`web`) lösen das nicht aus. Ausnahme: Die Adresse steht wörtlich in der Nachricht der
+  Person.
 - Ressourcen: Antworten sind durch `fetchMaxKb` und das Zeitlimit begrenzt (auch komprimierte). Die HTML-Extraktion
   ist linear (nur äußerste `main`/`article` sind Kandidaten). PDFs werden in einem Worker-Thread gelesen (20 s,
   256 MB Heap, höchstens 100 Seiten). Entpackte Datenströme liegen außerhalb des Heaps; dafür misst der Haupt-Thread
@@ -465,9 +479,10 @@ fake-web zusätzlich *Interne Netze erlauben* und Port 11800 unter *Erlaubte Por
 - Link-Vorschauen: `OutboundReply.noLinkPreviews` ist gesetzt, wenn der Lauf ein Web-Tool aufgerufen hat (`touchedWeb`
   in web.ts; router.ts, confirmation-flow.ts, scheduled.ts). Telegram setzt dann `link_preview_options.is_disabled`,
   Discord `MessageFlags.SuppressEmbeds`; Bestätigungen gehen dort immer ohne Vorschau raus.
-- MCP: Nach `webRead` werden Tools mit `readOnly !== true` (`McpToolbox.mayMutate`) wie bestätigungspflichtige behandelt;
-  ohne `input.confirm` → `WEB_TAINT_TOOL_RESULT`. Der Systemprompt erklärt die Buttons, sobald Web-Tools und solche
-  MCP-Tools zusammenkommen.
+- MCP: Solange der Taint aktiv ist (`taint.active`, nach Webinhalten in diesem Lauf oder im geladenen Verlauf), werden
+  Tools mit `readOnly !== true` (`McpToolbox.mayMutate`) wie bestätigungspflichtige behandelt; ohne `input.confirm` →
+  `taintToolResult(taint)` („Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen …“). Der
+  Systemprompt erklärt die Buttons, sobald Web-Tools und solche MCP-Tools zusammenkommen.
 - Restrisiken: Lesende MCP-Tools und Links, die die Person selbst anklickt, sind nicht abgedeckt. Eine Firewall für
   ausgehenden Verkehr bleibt sinnvoll.
 - Datenabfluss: Ein Agent kann Daten in URLs schreiben. Gegenmaßnahmen: Prompt-Regel, Domain-Positivliste für sensible

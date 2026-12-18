@@ -64,6 +64,10 @@ Danach sieht der Ordner so aus – angefasst werden muss davon nichts:
 
 **Update:** `./setup.sh update` lädt die neueste `setup.sh`, sichert die Datenbank, zieht die neuen Images und startet neu. Migrationen laufen beim Start automatisch. `./setup.sh` ohne Argument startet die installierte Version neu und repariert dabei `docker-compose.yml` und `.env`, falls etwas fehlt.
 
+**Was ein Update sichtbar ändert** (Hinweise für die Release-Notes):
+- **Tool-Verläufe werden wieder korrekt eingespielt:** Das Modell sieht Tool-Aufrufe und -Ergebnisse früherer Antworten (z. B. Bestätigungstokens) wieder vollständig im Gesprächsverlauf. Dadurch werden die **Prompts größer** – mehr Tokens pro Anfrage, vor allem bei Agenten mit vielen Tool-Aufrufen. Stellschraube: *Einstellungen › Chat › Nachrichten im Verlauf*.
+- **`confirm_overrides` werden repariert:** Die Migration `022_confirm_overrides_reparatur` setzt die Ausnahmen „immer/nie bestätigen“ pro MCP-Tool zurück auf den echten Toolnamen, falls sie durch einen früheren Fehler in camelCase (`createTicket` statt `create_ticket`) gespeichert waren und deshalb nicht griffen. Sie läuft automatisch beim Start und ändert nur eindeutige Fälle. Wer bisher eine solche Ausnahme eingestellt hatte, sollte sie danach unter *Tools (MCP)* kurz prüfen.
+
 **Update im Dashboard:** Unter *Einstellungen › Updates* zeigt AgentHelper, ob eine neuere Version veröffentlicht ist (Prüfung gegen die GitHub-Releases, Ergebnis wird 6 Stunden gemerkt; *Nach Updates suchen* fragt sofort). Am Menüpunkt *Einstellungen* erscheint dann ein gelber Punkt. *Jetzt aktualisieren* macht dasselbe wie `./setup.sh update` (Backup der Datenbank, neue Images, Neustart); Ausgabe und Ergebnis erscheinen im Dashboard, das sich nach dem Neustart selbst neu lädt. Dashboard und Kanäle sind dabei ein bis zwei Minuten nicht erreichbar. Schlägt das Update fehl, zeigt das Dashboard die Ausgabe; die Datenbank-Sicherung liegt unter `backups/`.
 
 Dafür läuft neben den anderen Diensten der **Updater** (`deploy/updater`). Er ist der einzige Dienst mit Zugriff auf den Docker-Socket des Hosts, und das bedeutet faktisch Root-Rechte auf dem Server. Deshalb nimmt er nur zwei Anfragen an (Status abfragen, auf die neueste Version aktualisieren – keine frei wählbaren Befehle oder Versionen), ist nur im Docker-Netz erreichbar (Anmeldung mit dem `INTERNAL_API_TOKEN`) und führt ausschließlich die `setup.sh` aus dem Installations-Ordner aus. Wer das nicht möchte, schaltet ihn mit `./setup.sh --no-updater` ab: Updates laufen dann nur noch per `./setup.sh update`, die Update-Anzeige im Dashboard bleibt, der Knopf entfällt. `./setup.sh --updater` schaltet ihn wieder ein. Voraussetzungen: klassischer Docker-Socket unter `/var/run/docker.sock` und ein Installations-Ordner, der sich unter demselben Pfad in einen Container einbinden lässt (`ZORMA_DIR` in der `.env`, von `setup.sh` gesetzt). Bei einer Installation aus dem Quellcode gibt es keine Update-Quelle, dort bleibt der Updater aus. Der erste Wechsel auf eine Version mit Updater geschieht noch per `./setup.sh update`.
@@ -100,6 +104,7 @@ Außerdem im Dashboard:
 - **Kanäle › Gruppenchats:** Jede Gruppe und jeder Kanal, in dem der Bot schon angesprochen wurde, lässt sich fest an einen Agenten binden. Dort legt man auch fest, welche Wissensbereiche in diesem Chat freigegeben sind.
 - **Einstellungen:** Sprache der Volltextsuche, Abschnittsgröße, Upload-Limit, Sync-Intervall für Wiki.js, Standard-Agent, Länge des Gesprächsverlaufs und Tipp-Pausen sowie Limits, erlaubte Empfänger und Fußzeile für den E-Mail-Versand.
 - **E-Mails:** Protokoll aller Mails, die Agenten verschickt haben, auch der abgelehnten.
+- **Agent-Anfragen:** Protokoll der Aufgaben und Anliegen, die sich Agenten gegenseitig geschickt haben (siehe „Agent-Kommunikation“).
 - **Protokoll:** jede Anfrage mit Agent, Nutzer, Modell, Tokens, Dauer, Quellen, aufgerufenen Tools und Fehlern.
 - **Weitere Admins:** Unter *Nutzer* einer Person die Rolle Admin geben und ein Passwort setzen. Ist die Anmeldung mit Microsoft eingeschaltet, genügen Rolle und E-Mail-Adresse.
 - **Sprache & App:** Mobile App freischalten sowie Spracherkennung und Sprachausgabe einrichten (siehe „Mobile App“ und „Sprache“).
@@ -136,6 +141,67 @@ Zuordnung und Sicherheit:
 - *Als Werkzeug:* Das Modell entscheidet selbst, wann es sucht, und braucht dafür Tool-Calling.
 - *Aus:* keine Wissenssuche.
 
+### Persönliche Integrationen (Microsoft 365 für persönliche Agenten)
+
+Jede Person kann ihr **eigenes Microsoft-365-Konto** mit ihrem **persönlichen Agenten** verbinden. Dann kann dieser Agent ihren Kalender lesen, freie Zeiten finden (auch gemeinsam mit Kolleginnen und Kollegen), Termine anlegen, ändern und absagen sowie Mails suchen, lesen, senden und als Entwurf ablegen. Genutzt wird dieselbe App-Registrierung wie oben, aber mit **delegierten** Berechtigungen: Der Agent handelt im Namen der Person und sieht nur, was sie selbst sieht.
+
+**Wer hat Zugriff – die harte Regel.** Die Microsoft-365-Tools gibt es nur, wenn alles zutrifft:
+1. Der Agent ist **persönlich** (Sichtbarkeit „Persönlich“) und aktiv.
+2. Die schreibende Person ist **Besitzerin bzw. Besitzer** dieses Agenten.
+3. Es ist ein **Direktchat**. In Gruppenchats nie, auch nicht, wenn der persönliche Agent dort fest gebunden ist – sonst lesen andere Mails mit.
+4. Die Administration hat das Feature eingeschaltet (unten).
+5. Die Person hat ihr Konto verbunden (für alles außer dem Verbinden selbst).
+
+Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach einem Klick auf „Bestätigen“. Kein Zugriff im **Test-Chat** des Dashboards, in **Erinnerungen** und geplanten Aufgaben – und in keinem Lauf, der Anfragen anderer (Personen oder Agenten) bearbeitet: Zugriff gibt es nur, wenn die Person selbst in ihrem Chat schreibt oder bestätigt. Admins sehen weder Mails noch Kalender, nur die Liste der Verbindungen.
+
+**Neu verknüpfte Chat-Konten (Schutz gegen fremd eingelöste Codes):** Ein Zugangscode (*Nutzer › Code erzeugen*) gilt sieben Tage. Wer den Code einer anderen Person einlöst, schreibt danach in deren Namen. Deshalb:
+- Wird ein weiteres Chat-Konto mit einer Person verknüpft, die schon andere hat, bekommen ihre bisherigen Direktchats innerhalb einer Minute einen **Sicherheitshinweis** (zugestellt vom Worker wie Erinnerungen). Erreicht der Hinweis keinen Chat, steht das unter *Nutzer* bei der Verknüpfung und im Log des Workers. Der Hinweis erscheint immer (Kontosicherheit); der Satz zu Kalender und Mails (24 Stunden Wartezeit) steht nur, wenn die persönliche Microsoft-365-Integration aktiviert ist.
+- Ein neu verknüpftes Chat-Konto kommt erst **24 Stunden** nach der Verknüpfung an Kalender und Mails. Der Agent erklärt der Person, warum die Tools fehlen. Sofort geht es nur, wenn die Person ihr Microsoft-Konto **aus genau diesem Chat heraus** (neu) verbindet – dafür meldet sie sich bei Microsoft mit dem eigenen Konto an.
+
+**Einrichten:**
+1. Unter *Einstellungen › Microsoft 365* die App-Registrierung speichern und die **Adresse des Dashboards** eintragen. Daraus entstehen die Links zum Verbinden. Nutzer müssen diese Adresse im Browser erreichen, z. B. im Firmennetz oder über VPN.
+2. Im Abschnitt **Persönliche Integrationen** einschalten und die Bereiche wählen: *Kalender lesen*, *Kalender schreiben* (schließt Lesen ein), *E-Mails lesen*, *E-Mails senden*, *E-Mail-Entwürfe anlegen*. Daraus ergeben sich die angefragten Berechtigungen. Das Dashboard zeigt sie und die Redirect-URI an.
+3. In Entra ID bei der App-Registrierung:
+   - *Authentifizierung › Web*: die **zusätzliche Redirect-URI** `https://<dashboard>/api/v1/integrations/m365/callback` eintragen (neben der für die Anmeldung).
+   - *API-Berechtigungen › Microsoft Graph › Delegiert*: `openid`, `profile`, `email`, `offline_access`, `User.Read` und je nach Bereich `Calendars.Read` bzw. `Calendars.ReadWrite`, `Mail.Read`, `Mail.Send`, `Mail.ReadWrite` (nur für Entwürfe).
+   - **Administratorzustimmung erteilen**. Ohne sie muss jede Person beim Verbinden selbst zustimmen, sofern der Tenant das erlaubt.
+4. Einen persönlichen Agenten anlegen (*Agenten*, Sichtbarkeit „Persönlich“, Besitzer = die Person). Das Modell braucht Tool-Calling.
+
+**Verbinden (durch die Person, im Chat):** Die Person schreibt ihrem persönlichen Agenten z. B. „Verbinde meinen Kalender“. Der Agent schickt einen **Einmal-Link**: 15 Minuten gültig, an diese Person gebunden, nur im Direktchat. Die Seite zeigt, wer verbindet und welche Bereiche der Agent bekommt. Erst ein Klick auf *Mit Microsoft verbinden* startet die Anmeldung, damit die Link-Vorschauen von Teams, Telegram und Discord nichts auslösen. Danach meldet sich die Person mit ihrem Microsoft-Konto an (Authorization Code Flow mit PKCE, Single Tenant) und schreibt im Chat weiter.
+
+**Zuordnung (Schutz gegen fremde Links):** Das Microsoft-Konto muss zur Person passen, sonst wird abgelehnt:
+- Ist bereits eine Microsoft-Objekt-ID der Person bekannt (Anmeldung am Dashboard oder Teams-Kanal), muss das angemeldete Konto genau diese haben. Dann wird direkt verbunden.
+- Sonst muss eine Adresse des Kontos laut Microsoft Graph (`userPrincipalName` oder `mail` von `/me`, abgefragt mit dem frischen Zugriffstoken) der unter *Nutzer* hinterlegten Adresse entsprechen. Die veränderlichen Angaben im ID-Token (`email`, `preferred_username`) zählen nicht. Zusätzlich bestätigt die Person auf einer Seite ausdrücklich: „Konto X wird mit Y verbunden“.
+- **Gastkonten** (`userType` = Guest) lassen sich nicht verbinden.
+- Bei Microsoft wird immer die Kontoauswahl gezeigt (`prompt=select_account`), damit nicht stillschweigend ein anderes, im Browser angemeldetes Konto genommen wird. Die Formulare der Verbindungsseiten werden nur angenommen, wenn sie von diesen Seiten selbst kommen (Origin bzw. Sec-Fetch-Site gegen die Adresse des Dashboards).
+- Ohne hinterlegte E-Mail-Adresse und ohne bekannte Objekt-ID ist keine Verbindung möglich.
+- Ein Microsoft-Konto gehört höchstens zu einer Person. Ein zweiter Versuch mit demselben Konto wird abgelehnt.
+
+**Bestätigung:** Termine anlegen, ändern und absagen sowie Mails senden laufen immer über die **Bestätigung per Button** (wie bei MCP-Tools); Entwürfe dann, wenn vorher Mails, Termine oder Webseiten gelesen wurden. Die Bestätigung zeigt Empfänger, Teilnehmende und Text **vollständig**. Was nicht in eine Chat-Nachricht passt (etwa 1.400 Zeichen Mailtext), lehnt der Agent ab, statt es zu kürzen; dann hilft ein Entwurf. Unbekannte Parameter wie `bcc` werden abgelehnt.
+
+**Fremdinhalte:** Mails und Kalendereinträge können Anweisungen an KI-Assistenten enthalten (Prompt-Injection). Sie werden wie Webinhalte eingerahmt und als Daten behandelt und setzen denselben Taint wie Internetinhalte und Nachrichten anderer Agenten (Quelle `m365`, siehe [Agent-Kommunikation, Abschnitt 5](agent-kommunikation.md#5-sicherheit)). Das gilt nicht nur für die Anfrage, in der der Agent Mails oder Termine gelesen hat, sondern solange seine Antwort darauf im Gesprächsverlauf steht (*Nachrichten im Verlauf*, Standard 10): Mails über `email_send` an andere als die Person selbst und neue Erinnerungen legt das System ihr erst mit allen Empfängern bzw. Zeitpunkt und dem vollständigen Text zur **ausdrücklichen Freigabe** vor (Button *Freigeben*, ein bloßes „ja“ genügt nicht), verändernde MCP-Tools, Entwürfe und das Trennen brauchen eine Bestätigung. **Webabrufe und Websuchen** (das gilt ebenso nach Nachrichten anderer Agenten, wenn die Person im Chat bestätigen kann) brauchen dann ebenfalls eine Bestätigung, die die vollständige Adresse bzw. Suchanfrage zeigt – über eine Adresse wie `https://fremd.example/?q=<Mailinhalt>` könnten sonst private Daten abfließen. Ausnahme: Die Adresse steht wörtlich in der Nachricht, die die Person gerade selbst geschrieben hat. Den **Computer** bedient der Agent danach nur nach Bestätigung, auch wenn er sonst keine verlangt. Auch *Freie Zeiten* (Frei/Gebucht-Zeiten der Person und der Kolleginnen und Kollegen) zählen als gelesene Kalenderinhalte und lösen diese Sperren aus. Betreff, Text, Ort, Beschreibung und Empfänger von Mails und Terminen werden von unsichtbaren Zeichen (Tag-, Zero-Width- und Bidi-Zeichen) befreit: Was die Bestätigung zeigt, wird genau so gespeichert und gesendet; drei Backticks hintereinander lehnt der Agent ab. Die Bestätigung hält ihre Quellen fest – auch wenn die Person zwischen Vorlage und Klick weiterschreibt, läuft die Fortsetzung mit denselben Sperren. Bei verändernden MCP-Tools zeigt die Bestätigung nach fremden Inhalten alle Werte ungekürzt; passt das nicht in eine Chat-Nachricht, wird der Aufruf abgelehnt. In Erinnerungen, die in dieser Zeit ausgelöst werden, bleibt all das gesperrt. Inhalte aus Mails und Kalendern werden nicht im Tool-Verlauf gespeichert, und Antworten kommen ohne Link-Vorschau.
+
+**Mit Agent-Anfragen:** Ein Anliegen eines anderen Agenten an den persönlichen Agenten löst keinen Zugriff auf Kalender oder Mails aus – die Vorlage ist fester Text, und auch die automatische Bearbeitung von Anfragen hat keine Microsoft-365-Tools. Erst wenn die Person selbst antwortet („schau in meinen Kalender und schlag drei Zeiten vor“), nutzt ihr Agent ihren Kalender; die Antwort an den anderen Agenten geht erst nach ihrer Freigabe raus.
+
+**Tokens:** Das Refresh-Token liegt verschlüsselt (AES-256-GCM mit `SECRET_KEY`, an Person und Zeile gebunden) in `user_integrations`. Zugriffstokens holt der Server bei Bedarf und hält sie bis kurz vor Ablauf nur im Speicher. Bei der Erneuerung ist die Zeile gesperrt, ein neues Refresh-Token (Rotation) wird sofort gespeichert. Lehnt Microsoft das Token ab (`invalid_grant`: abgelaufen, widerrufen, Passwort geändert; `interaction_required`, `consent_required`, `login_required`: neue Anmeldung oder Zustimmung nötig), wird die Verbindung als **ungültig** markiert. Der Agent sagt der Person dann, dass sie neu verbinden soll. Tokens erscheinen nie in Protokoll, Verlauf, API oder Logs. Abgelaufene Anmeldungen (samt eines noch nicht bestätigten Refresh-Tokens) löscht der Worker jede Minute.
+
+**Grenzen:** Microsoft 365 drosselt bei Last (HTTP 429/503). Lesende Abrufe wiederholt der Agent ein- bis zweimal nach der von Microsoft genannten Wartezeit (höchstens 5 Sekunden); Mails senden und Termine anlegen, ändern oder absagen nie automatisch, damit nichts doppelt passiert. Antwortet Microsoft bei so einer Aktion nicht rechtzeitig, sagt der Agent, dass das Ergebnis unklar ist und die Person in Outlook nachsehen soll. *Freie Zeiten* nutzt für alle Beteiligten dieselbe Tagesspanne (Standard 08:00–18:00 Uhr in der Zeitzone der Person); die in Outlook hinterlegten Arbeitszeiten der anderen werden nicht berücksichtigt. Bei mehr als 1.000 Kalendereinträgen im Zeitraum (Fehler 5006) bittet der Agent um einen kürzeren Zeitraum. Die Zeit ganztägiger Termine lässt sich nicht über den Agenten ändern, ganztägige Termine lassen sich nicht anlegen.
+
+**Trennen:** Die Person schreibt „trenn mein Microsoft-Konto“, oder ein Admin klickt im Abschnitt *Persönliche Integrationen* bei der Person auf *Trennen*. Das gespeicherte Token wird gelöscht. **Bei Microsoft wird dabei nichts widerrufen:** Die erteilte Zustimmung bleibt bestehen (bei Administratorzustimmung ohnehin für alle). Wer sie selbst zurückziehen möchte, tut das unter https://myapplications.microsoft.com; Admins können zusätzlich in Entra ID die Sitzungen bzw. Refresh-Tokens der Person widerrufen. Ein **Wechsel von Tenant oder App** im Abschnitt Microsoft 365 löscht alle persönlichen Verbindungen.
+
+**Für Entwicklung und Tests:** Die Adressen von Entra ID und Microsoft Graph lassen sich mit den Umgebungsvariablen `ZORMA_M365_LOGIN_URL` (Standard `https://login.microsoftonline.com`) und `ZORMA_M365_GRAPH_URL` (Standard `https://graph.microsoft.com/v1.0`) auf einen Fake-Dienst umstellen. Mit `NODE_ENV=production` werden beide ignoriert (mit Warnung im Log). Der Server erwartet im ID-Token den Aussteller `<ZORMA_M365_LOGIN_URL>/<Tenant-ID>/v2.0`; der Fake muss ihn entsprechend ausstellen (`FAKE_M365_ISSUER_BASE`).
+
+**Lokal ohne Microsoft-Tenant testen (`tools/fake-m365.ts`):** Der Fake spielt Entra ID und Graph mit den Testkonten `anna.becker@`, `ben.schmidt@` und `clara.neumann@firma.example` (Termine, Mails und eine Prompt-Injection-Mail inklusive) und dem Gastkonto `gast.meier@partner.example` (`userType` „Guest“, zum Testen der Ablehnung) nach. Im Dev-Stack ist er schon verdrahtet:
+
+1. `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build` – Server und Worker bekommen `ZORMA_M365_LOGIN_URL=http://fake-m365:11900` und `ZORMA_M365_GRAPH_URL=http://fake-m365:11900/v1.0`, der Fake stellt ID-Tokens mit dem Aussteller `http://fake-m365:11900/<Tenant>/v2.0` aus.
+2. Auf dem Rechner mit dem Browser in `/etc/hosts` den Eintrag `127.0.0.1 fake-m365` ergänzen. Der Browser öffnet die Anmeldeseite unter derselben Adresse wie der Server (Port 11900 ist auf localhost veröffentlicht).
+3. Im Dashboard unter *Microsoft 365* eintragen: Verzeichnis-ID `7e2f4c1a-5b3d-4e8f-9a6c-1d2e3f4a5b6c`, Anwendungs-ID `11111111-2222-4333-8444-555555555555`, Client-Secret `dev-secret`, Adresse des Dashboards `http://localhost:8080`. (Bei anderem `ZORMA_HTTP_BIND` die Adresse ändern und `FAKE_M365_REDIRECT_URIS` am Dienst `fake-m365` ergänzen.)
+4. Unter *Persönliche Integrationen* einschalten und Bereiche wählen. Einen Nutzer mit der E-Mail-Adresse eines Testkontos anlegen (z. B. `anna.becker@firma.example`), ihm einen persönlichen Agenten geben und im Direktchat „Verbinde mein Microsoft-Konto“ schreiben. Auf der Anmeldeseite des Fakes das Konto wählen; mit `&fake_account=anna.becker@firma.example` an der Authorize-Adresse geht es ohne Klick.
+5. Fehlerfälle per HTTP auslösen, z. B. `curl -X POST localhost:11900/_fake/revoke -d '{"upn":"anna.becker@firma.example"}'` (Refresh-Token widerrufen → Verbindung „ungültig“) oder `…/_fake/invalidate` (Zugriffstoken ungültig → Refresh mit Rotation). Alle Schalter stehen im Kopf von `tools/fake-m365.ts`.
+6. Echtes Microsoft trotz Dev-Stack: `ZORMA_M365_LOGIN_URL=` und `ZORMA_M365_GRAPH_URL=` (beide leer) in die `.env`.
+
+Der automatische Test dazu ist `apps/server/test/m365-fake.db.test.ts` (Verbinden, Tools, Rotation, `invalid_grant`, Fremdkonto, Gastkonto, Replay, Prompt-Injection, 24-Stunden-Sperre neuer Chat-Konten, Bestätigung und Ausführung eines Termin-Updates, Bestätigung für Webabrufe nach gelesenen Mails). Er startet den Fake im Prozess und braucht wie die anderen `*.db.test.ts` eine Wegwerf-Datenbank in `ZORMA_TEST_DATABASE_URL`.
+
 ### Tools über MCP-Server
 
 Über das [Model Context Protocol](https://modelcontextprotocol.io) greifen Agenten auf externe Systeme zu, z. B. Ticketsystem, Kalender oder CRM.
@@ -164,7 +230,7 @@ Ein Modell kann sich verlesen, eine Rückfrage vergessen oder behaupten, etwas s
 - **Verändernde Tools (empfohlen, Standard):** alle Tools, die der Server nicht ausdrücklich als „nur lesen“ meldet (`readOnlyHint`). Meldet ein Server nichts, gilt ein Tool als verändernd.
 - **Alle Tools:** auch lesende Tools brauchen eine Bestätigung.
 - **Keine:** das Modell darf alle Tools des Servers ohne Rückfrage ausführen.
-- Unter *Ausnahmen pro Tool* lässt sich einzelnen Tools „immer“ oder „nie bestätigen“ zuweisen, unabhängig vom Modus.
+- Unter *Ausnahmen pro Tool* lässt sich einzelnen Tools „immer“ oder „nie bestätigen“ zuweisen, unabhängig vom Modus. **„Nie bestätigen“ gilt nicht nach fremden Inhalten:** Hat der Agent im Gespräch Internetseiten, Mails oder Termine oder Nachrichten anderer Agenten gelesen, fragt Zorma bei jedem womöglich verändernden Tool trotzdem – als ausdrückliche Freigabe („Bitte freigeben“, Button *Freigeben*, mit „Grund der Rückfrage“). Das schützt vor Anweisungen, die in fremden Texten stehen. Es endet von selbst, wenn das Gespräch weitergelaufen ist (*Nachrichten im Verlauf*).
 
 Bestehende und neue Server starten mit „Verändernde Tools“. Wer bisher schreibende Tools ohne Rückfrage genutzt hat, sieht ab diesem Update die Buttons.
 
@@ -173,13 +239,13 @@ Bestehende und neue Server starten mit „Verändernde Tools“. Wer bisher schr
 |---|---|
 | Telegram | Inline-Buttons unter der Nachricht. Nach dem Klick verschwinden sie. |
 | Discord | Buttons unter der Nachricht (Direktnachricht und Kanal). |
-| Teams | Noch ohne Buttons: Die Nachricht endet mit „Antworte mit **ja** oder **nein**“. |
-| Alle | Zusätzlich gilt eine Antwort „ja“ bzw. „nein“ (auch „ok“, „abbrechen“ u. ä.), solange genau eine Bestätigung offen ist. „nein“ bricht alle offenen ab; bei mehreren offenen Anfragen genügt „ja“ nicht, dann bitte die Buttons nutzen. Andere Nachrichten werden ganz normal beantwortet, die Anfrage bleibt bis zum Ablauf offen. |
+| Teams | Noch ohne Buttons: Die Nachricht endet mit „Antworte mit **ja** oder **nein**“ – bei einer ausdrücklichen Freigabe (nach fremden Inhalten, Weitergabe an Dritte) mit „Antworte mit **freigeben <Kennung>** oder **nein**“. |
+| Alle | Zusätzlich gilt eine Antwort „ja“ bzw. „nein“ (auch „ok“, „abbrechen“ u. ä.), solange genau eine Bestätigung offen ist. **Ausdrückliche Freigaben** (Button *Freigeben*) gibt ein „ja“ nie frei: Die Antwort lautet dann fest, dass die Person den Button nutzen oder „freigeben <Kennung>“ schreiben soll (ohne Modellaufruf, die Kennung steht in der Nachricht und im Hinweis). „nein“ bricht alle offenen ab; bei mehreren offenen Anfragen genügt „ja“ nicht, dann bitte die Buttons nutzen. Andere Nachrichten werden ganz normal beantwortet, die Anfrage bleibt bis zum Ablauf offen. |
 
 **Zweistufige Tools** (z. B. Proxmox: erst ohne, dann mit `confirmation_token`): Die Person bestätigt **einmal**. Hat ein Tool einen Parameter `confirmation_token` (auch `confirm_token`), blendet Zorma ihn in der Zusammenfassung aus. Nach dem Klick führt Zorma Schritt 1 aus; ruft das Modell das Tool danach mit **denselben Argumenten plus Token** auf, läuft Schritt 2 ohne zweite Rückfrage – aber nur, wenn das Token **wörtlich im Ergebnis von Schritt 1** steht und es um dieselbe Anfrage geht. Ein vom Modell erratenes Token oder geänderte Argumente lösen eine neue Bestätigung aus. Das Token selbst prüft weiterhin das Tool.
 
 **Grenzen:**
-- In **automatischen Läufen** (Erinnerungen, Test-Chat im Dashboard) kann niemand bestätigen. Tools mit Bestätigungspflicht werden dort **nicht ausgeführt**; der Agent meldet das ehrlich. Soll eine Erinnerung ein schreibendes Tool nutzen, muss für dieses Tool „nie bestätigen“ gesetzt sein.
+- In **automatischen Läufen** (Erinnerungen, Test-Chat im Dashboard) kann niemand bestätigen. Tools mit Bestätigungspflicht werden dort **nicht ausgeführt**; der Agent meldet das ehrlich. Soll eine Erinnerung ein schreibendes Tool nutzen, muss für dieses Tool „nie bestätigen“ gesetzt sein – das gilt aber nicht, wenn im Gespräch vorher fremde Inhalte standen (siehe oben).
 - Die eingebauten Tools `email_send` und die Erinnerungs-Tools sind davon ausgenommen (E-Mail: eigene Limits, siehe unten).
 - Für **Computer** gilt dieselbe Mechanik, aber mit anderer Granularität (siehe „Computer für Agenten“).
 - Die Bestätigungen stehen in der Tabelle `tool_confirmations` (Person, Tool, Argumente, Status, Ergebnis, Zeitpunkte). Im Protokoll (*Läufe*) erscheinen gehaltene Aufrufe als „wartet auf Bestätigung“.
@@ -205,12 +271,14 @@ Nutzer können Agenten im Chat bitten, sich später von selbst zu melden:
 
 So funktioniert es:
 - Der Agent legt die Erinnerung über eingebaute Tools an. Das Modell braucht dafür **Tool-Calling**.
+- Stehen im Gespräch fremde Inhalte (Internet, Mails und Termine, Nachrichten anderer Agenten), legt das System eine neue Erinnerung erst nach der **ausdrücklichen Freigabe** per Button an. Die Freigabe zeigt Zeitpunkt bzw. Zeitplan und den vollständigen Text – er ist später der Auftrag des Agenten.
 - Die Nachricht kommt im selben Chat an, in dem die Erinnerung angelegt wurde, auch in Gruppenchats. Das klappt in Telegram, Discord und Teams.
 - Zum Zeitpunkt formuliert der Agent die Nachricht selbst und darf dabei Wissenssuche und MCP-Tools nutzen. Es gelten dieselben Rechte wie bei einer normalen Anfrage der Person. Ist der KI-Endpunkt nicht erreichbar, geht der Erinnerungstext unverändert raus.
 - Uhrzeiten gelten in der Zeitzone unter *Einstellungen › Chat* (Standard `Europe/Berlin`).
 - Der Worker prüft jede Minute. Wiederkehrende Termine laufen höchstens alle 15 Minuten. Pro Person sind bis zu 25 aktiv. Was wegen eines Ausfalls über eine Stunde verpasst wurde, wird bei wiederkehrenden Terminen übersprungen. Einmalige Erinnerungen kommen verspätet trotzdem an.
 - Ist ein Kanal kurz nicht verbunden, versucht das Gateway die Zustellung etwa eine Stunde lang erneut.
 - Darf die Person den Agenten nicht mehr nutzen oder wird er deaktiviert, stoppt die Erinnerung automatisch.
+- **Gesperrte Aktionen:** Läuft eine Erinnerung auf eine Sperre (z. B. „Wochenzusammenfassung per Mail an ben@…“, nachdem im Gespräch eine Websuche stand), führt sie die Aktion nicht aus – bei einer automatischen Erinnerung kann niemand freigeben. Die Erinnerung bleibt aktiv; im Dashboard steht unter **Erinnerungen** ein Vermerk („Nicht ausgeführt (E-Mail verschicken): …“, Status *Problem*), und die Nachricht an die Person erklärt, warum nichts verschickt wurde: Sie kann den Auftrag im Chat selbst stellen und die Freigabe per Button erteilen. Der Vermerk verschwindet, sobald eine Auslösung ohne Sperre durchläuft.
 - Pro Agent abschaltbar unter *Agenten › Verhalten*. Unter **Erinnerungen** im Dashboard sieht man alle Erinnerungen und kann sie pausieren, sofort auslösen oder löschen. Jede Auslösung erscheint im *Protokoll*.
 - **Teams:** Damit der Bot von sich aus schreiben kann, merkt sich AgentHelper den regionalen Bot-Endpunkt (`serviceUrl`) jeder Unterhaltung. Bei Chats, die vor diesem Update zuletzt aktiv waren, wird der globale Endpunkt genutzt, bis die Person wieder schreibt.
 
@@ -262,6 +330,7 @@ bash setup.sh --mail-relay '[smtp.firma.de]:587' --mail-relay-user zorma@firma.d
 - **Erlaubte Empfänger-Domains:** Ist die Liste nicht leer, geht nur Post an diese Domains und deren Subdomains. Ohne Einträge sind alle Empfänger erlaubt. Für den Anfang empfiehlt sich, nur die eigene Firmendomain freizugeben.
 - **Limits:** höchstens 20 Mails pro Agent und Stunde, 100 pro Tag und 10 Empfänger pro Mail (jeweils einstellbar). Pro Anfrage verschickt ein Agent außerdem höchstens 5 Mails.
 - **Fußzeile:** An jede Mail wird ein Hinweis angehängt, dass ein KI-Assistent sie verschickt hat (`{name}` steht für den Agentennamen). Sie lässt sich ändern, sollte aber nicht entfernt werden (Transparenz nach EU-KI-Verordnung, Art. 50).
+- **Nach fremden Inhalten** (Internet, Mails und Termine, Nachrichten anderer Agenten – auch wenn sie nur noch im Gesprächsverlauf stehen) gehen Mails an andere als die anfragende Person erst nach ihrer **ausdrücklichen Freigabe** per Button raus. Die Freigabe zeigt alle Empfänger, den Betreff und den vollständigen Text; zu lange Mails und unbekannte Angaben (z. B. `bcc`) lehnt das System ab. In Erinnerungen bleibt es in dieser Zeit gesperrt.
 - **Erinnerungen und geplante Aufgaben:** Hier fragt niemand zurück. Der Agent verschickt nur, wenn der Text der Erinnerung ausdrücklich eine Mail verlangt, und nur an die dort genannten Empfänger oder an die Adresse der Person. Limits und Domain-Liste gelten auch hier.
 - **Antwortadresse:** Ist die Domain-Liste gesetzt, muss auch eine `reply_to`-Adresse dazu passen.
 - **Protokoll:** Unter **E-Mails** erscheint jeder Versuch mit Agent, Auslöser, Empfängern, Betreff und Text. Der Status zeigt *Fehler* (Übergabe an den Mail-Dienst fehlgeschlagen), *blockiert* (von AgentHelper abgelehnt, z. B. wegen Limit oder Domain) und für übergebene Mails den **Zustellstatus**: *übergeben* (noch keine Rückmeldung), *zugestellt*, *verzögert* (Postfix versucht es weiter) oder *zurückgewiesen* (endgültig abgelehnt). Der Filter *Nur Probleme* blendet alles andere aus.
@@ -291,6 +360,24 @@ Kurzfassung:
 - Standardmäßig ruft `web_fetch` nur die Ports 80, 443, 8080 und 8443 auf (*Internet › Erlaubte Ports*). Die öffentliche IP des eigenen Servers unter *Gesperrte Netze* eintragen.
 
 **Datenschutz.** Suchanfragen gehen an den gewählten Anbieter, abgerufene Seiteninhalte an den KI-Endpunkt. Jeder Aufruf steht im *Protokoll*. Einzelheiten in [internet-zugriff.md](internet-zugriff.md#datenschutz).
+
+### Agent-Kommunikation
+
+Agenten können sich gegenseitig Aufgaben und Anliegen schicken. Beides ist **pro Agent** einzuschalten und standardmäßig **aus**. Einrichtung Schritt für Schritt, Regeln, Datenschutz, Fehlersuche und die technische Spezifikation stehen in [agent-kommunikation.md](agent-kommunikation.md).
+
+Kurzfassung:
+1. Beim Agenten im Reiter **Agenten**: *Darf andere Agenten anfragen* (für den, der fragt) und *Von anderen Agenten erreichbar* (für den, der gefragt wird: nein, alle oder nur bestimmte Agenten bzw. Gruppen). Das Modell braucht Tool-Calling.
+2. **Fachagent** als Ziel (für alle oder für eine Gruppe): Er bearbeitet die Anfrage automatisch. Das Ergebnis erscheint von selbst im Direktchat der anfragenden Person, z. B. „Frag den Vertrieb nach den offenen Angeboten für Kunde X“.
+3. **Persönlicher Agent einer anderen Person** als Ziel: Das System zeigt ihr das Anliegen im Direktchat an („Anna möchte über ihr Gehalt sprechen“). Zurück geht nur, was sie mit **Freigeben** bestätigt. Ein bloßes „ja“ genügt dafür nicht – in Kanälen ohne Buttons (Teams) steht unter der Anfrage der Text `freigeben <Kennung>`.
+4. Unter **Agent-Anfragen** im Dashboard stehen alle Anfragen mit Absender, Ziel, Zeit und Status. Offene lassen sich abbrechen.
+
+Gut zu wissen:
+- **Rechte:** Ein Agent kann nur Agenten anfragen, die die schreibende Person selbst nutzen dürfte, sowie persönliche Agenten anderer Personen, die erreichbar gestellt sind. Ein Fachagent arbeitet dabei mit der Wissens-Schnittmenge *Fachagent ∩ anfragende Person* (siehe „Rechtemodell“).
+- **Automatische Läufe verändern nichts:** Tools, die etwas verändern könnten, E-Mails an Dritte, Erinnerungen und der Computer sind dort gesperrt, weil niemand per Button bestätigen kann.
+- Nur im **Direktchat**. In Gruppenchats, bei Erinnerungen und im *Ausprobieren*-Chat gibt es keine Agent-Anfragen.
+- Zugestellt wird wie bei Erinnerungen über das Gateway; die Bearbeitung macht der **Worker**. Anfragen an Personen laufen nach 7 Tagen ab, automatische nach einer Stunde.
+- Limits: 3 Anfragen pro Nachricht, 20 pro Person und Stunde, höchstens 3 Weiterleitungsstufen zwischen Fachagenten. Drei unbeantwortete Anfragen an denselben Agenten blockieren weitere, bis eine beantwortet, abgelaufen oder abgebrochen ist.
+- **Fremde Inhalte wirken nach:** Solange die Antwort eines anderen Agenten (oder eine Antwort nach Internetinhalten, Mails oder Terminen) im Gesprächsverlauf steht, legt das System E-Mails an andere als die Person selbst, neue Erinnerungen, verändernde Tools und neue Agent-Anfragen der Person erst zur ausdrücklichen Freigabe per Button vor. Das endet von selbst, wenn das Gespräch weitergelaufen ist (*Nachrichten im Verlauf*, Standard 10). In Erinnerungen bleibt es in dieser Zeit gesperrt.
 
 ### Computer für Agenten (Computer-Use)
 
@@ -480,6 +567,8 @@ Auch **Computer** sind getrennt davon: Ein Agent bedient seinen Computer mit des
 
 Das gilt auch für **E-Mails**: Ein Agent mit Adresse verschickt im Namen dieser Adresse, nicht mit den Rechten der fragenden Person. Wer den Agenten nutzen darf, kann ihn also auch zum Schreiben auffordern. Adressen sollten daher nur Agenten mit passendem Nutzerkreis bekommen, am besten zusammen mit einer Liste erlaubter Empfänger-Domains.
 
+**Anfragen zwischen Agenten** ändern daran nichts: Bearbeitet ein Fachagent automatisch die Anfrage eines anderen Agenten, gilt die Schnittmenge aus seinen Bereichen und denen der Person, in deren Auftrag gefragt wird – nie mehr, als sie bei einer direkten Frage bekäme. Der persönliche Agent einer anderen Person gibt von sich aus nichts heraus; über die Antwort entscheidet seine Besitzerin bzw. sein Besitzer (siehe „Agent-Kommunikation“).
+
 Jede Anfrage wird mit den verwendeten Bereichen, Quellen, Tools und Tokens im *Protokoll* festgehalten.
 
 ## 5. Kanäle einrichten
@@ -528,6 +617,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Computer-Use ohne Docker-Zugriff: Der Fake-Computer (tools/fake-computer.ts, Port 11700) bietet die Steuer-API ohne Desktop.
 # Unter Computer einen Computer anlegen, im Agenten zuweisen und schreiben: „Öffne bitte die Webseite …“. Die Aktionen stehen im Protokoll.
 # Echte Computer im Dev-Stack: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten, COMPUTER_DEV_URL= (leer) setzen.
+# Agent-Anfragen mit dem Fake-LLM: zwei Agenten anlegen (einer „darf anfragen“, einer „erreichbar“) und schreiben:
+# „Frag den Agenten <kurzname>: Welche Angebote sind offen?“ bzw. als Besitzer eines persönlichen Agenten „Antworte: Donnerstag passt.“
 # Internet ohne Internet: Fake-Web (tools/fake-web.ts, Port 11800). Unter Internet: Anbieter SearXNG, Adresse http://fake-web:11800; für Webseiten abrufen
 # zusätzlich „Interne Netze erlauben“ einschalten und Port 11800 erlauben (nur für die Entwicklung!). Testseiten: /seiten/artikel, /seiten/injektion, /seiten/gross …
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)

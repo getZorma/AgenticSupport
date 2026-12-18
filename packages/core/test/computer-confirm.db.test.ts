@@ -124,7 +124,7 @@ const row = async (id: string) =>
 const lock = async () => (await sql<{ lockOwner: string | null; lastUsedAt: Date | null }[]>`select lock_owner, last_used_at from computers where id = ${computer.id}`)[0]!;
 let shotsBase = 0;
 const shots = () => fake.screenshots - shotsBase;
-const reset = (turns: typeof llmScript) => ((fake.actions.length = 0), (shotsBase = fake.screenshots), (llmCalls = 0), (llmScript = turns));
+const reset = (turns: typeof llmScript) => ((fake.actions.length = 0), (fake.execTimeouts.length = 0), (shotsBase = fake.screenshots), (llmCalls = 0), (llmScript = turns));
 const CLICK = { name: "computer_click", args: { x: 640, y: 400 } };
 
 test("Freigabe pro Anfrage: halten → fremder Klick → Bestätigen → Fortsetzung bedient den Computer", { skip }, async () => {
@@ -187,6 +187,24 @@ test("Shell-Befehl wird einzeln mit dem echten Befehl vorgelegt und nach „Best
   assert.match(done.result!, /^Exit-Code 0\n[\s\S]*fake: ls -la \/home\/computer/);
   assert.match(ok.reply!.text, /^Erledigt: Exit-Code 0/);
   assert.equal((await lock()).lockOwner, null);
+});
+
+test("Shell-Befehl mit timeout_seconds: Schlüssel bleiben in der Datenbank unverändert, das Zeitlimit kommt beim Computer an", { skip }, async () => {
+  const args = { command: "sleep 3; echo fertig", timeout_seconds: 7 };
+  reset(script([{ name: "computer_exec", args }], []));
+  const first = await say(tg.anna, "Führe den Befehl aus");
+  assert.equal(first.confirmations?.length, 1);
+  const id = first.confirmations![0]!.id;
+  assert.deepEqual((await row(id)).arguments, args, "timeout_seconds wird beim Lesen nicht zu timeoutSeconds");
+  assert.deepEqual(fake.actions, []);
+
+  const ok = await decide(tg.anna, id, "approve");
+  assert.equal(ok.settled, "approved");
+  assert.deepEqual(fake.actions, [{ type: "exec", command: args.command }]);
+  assert.deepEqual(fake.execTimeouts, [7000]);
+  const done = await row(id);
+  assert.equal(done.status, "executed");
+  assert.match(done.result!, /^Exit-Code 0\n/);
 });
 
 test("Abbrechen: nichts wird am Computer getan, die Antwort steht im Verlauf", { skip }, async () => {

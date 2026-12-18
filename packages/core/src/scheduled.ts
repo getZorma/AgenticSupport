@@ -9,6 +9,7 @@ import { splitIntoBubbles } from "./humanize.ts";
 import { conversationScope, findBinding } from "./router.ts";
 import { runAgent, type RuntimeDeps } from "./runtime.ts";
 import { formatInZone } from "./reminders.ts";
+import { touchedWeb } from "./web.ts";
 
 /** Auftrag an das Gateway: diese Nachricht in diesen Chat schicken. */
 export type DeliverJob = {
@@ -98,7 +99,7 @@ export async function fireReminder(deps: RuntimeDeps, job: FireReminderJob): Pro
       timeZone: r.timezone,
       email: { userId: r.userId, conversationId: r.conversationId, userEmail: r.userEmail, reminderId: r.id },
     });
-    reply = { text: run.text, messages: run.messages, sources: run.sources, agent: { slug: agent.slug, name: agent.name } };
+    reply = { text: run.text, messages: run.messages, sources: run.sources, agent: { slug: agent.slug, name: agent.name }, ...(touchedWeb(run.tools) ? { noLinkPreviews: true } : {}) };
   } catch (err) {
     runError = err instanceof Error ? err.message : String(err);
     const text = `⏰ Erinnerung: ${r.text}`;

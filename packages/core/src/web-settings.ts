@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { z } from "zod";
 import { hostIpSchema, ignoreTlsErrorsSchema } from "./net.ts";
+import { parseCidr, type WebProxy } from "./web-fetch.ts";
 
 /**
  * Internet-Zugriff der Agenten (docs/internet-zugriff.md): Websuche über einen Suchanbieter und Abruf öffentlicher Webseiten.
@@ -55,6 +56,23 @@ export const webSettingsSchema = z.object({
   allowedDomains: z.array(domainSchema).max(500).default([]),
   /** Immer gesperrt (inkl. Subdomains). Gilt für web_fetch und filtert Suchtreffer. */
   blockedDomains: z.array(domainSchema).max(500).default([]),
+  /** Erlaubte Ziel-Ports für web_fetch; leer = alle. Standard: übliche Web-Ports. */
+  allowedPorts: z.array(z.number().int().min(1).max(65535)).max(50).default([80, 443, 8080, 8443]),
+  /** Immer gesperrte Netze (CIDR oder einzelne IP), auch bei „Interne Netze erlauben“ – z. B. die öffentliche IP des
+   *  eigenen Servers oder intern genutzte öffentliche Adressbereiche. */
+  blockedNetworks: z
+    .array(z.string().trim().toLowerCase().refine((v) => parseCidr(v) !== null, "Ungültiges Netz – bitte z. B. 203.0.113.7 oder 198.51.100.0/24 angeben"))
+    .max(200)
+    .default([]),
+  /** HTTP(S)-Proxy für Abruf und Websuche (Brave, Tavily), z. B. http://proxy.firma.de:3128; leer = direkt. */
+  proxyUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^https?:\/\/[^/?#@]+\/?$/i.test(v), "Bitte eine Proxy-Adresse wie http://proxy:3128 angeben (ohne Pfad und ohne Zugangsdaten)")
+    .default(""),
+  /** Anmeldung am Proxy (Basic); Passwort ist ein Geheimnis. */
+  proxyUsername: z.string().trim().max(200).default(""),
+  proxyPassword: z.string().max(500).default(""),
   userAgent: z.string().trim().min(1).max(300).default("Mozilla/5.0 (compatible; ZormaAgent/1.0; KI-Assistent)"),
 });
 
@@ -65,4 +83,23 @@ export function webSearchConfigured(s: WebSettings): boolean {
   if (s.provider === "") return false;
   if (s.provider === "searxng") return s.baseUrl !== "";
   return s.apiKey !== "";
+}
+
+/** Proxy für ausgehende Web-Verbindungen laut Einstellungen, sonst undefined. */
+export function webProxy(s: Pick<WebSettings, "proxyUrl" | "proxyUsername" | "proxyPassword">): WebProxy | undefined {
+  if (!s.proxyUrl) return undefined;
+  return { url: s.proxyUrl, ...(s.proxyUsername ? { username: s.proxyUsername, password: s.proxyPassword } : {}) };
+}
+
+/** Sicherheitsregeln für safeFetch aus den Einstellungen (web_fetch und Testabruf). */
+export function webFetchPolicy(s: WebSettings) {
+  const proxy = webProxy(s);
+  return {
+    allowPrivateNetworks: s.allowPrivateNetworks,
+    allowedDomains: s.allowedDomains,
+    blockedDomains: s.blockedDomains,
+    allowedPorts: s.allowedPorts,
+    blockedNetworks: s.blockedNetworks,
+    ...(proxy ? { proxy } : {}),
+  };
 }

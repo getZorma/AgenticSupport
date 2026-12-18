@@ -11,9 +11,12 @@ import type { ToolCallLog } from "./mcp.ts";
 import { extractContent } from "./web-extract.ts";
 import { safeFetch } from "./web-fetch.ts";
 import { describeWebSearchError, webSearch } from "./web-search.ts";
-import { webSearchConfigured, type WebSettings } from "./web-settings.ts";
+import { webFetchPolicy, webSearchConfigured, type WebSettings } from "./web-settings.ts";
 
 export const WEB_SERVER = "web";
+
+/** Hat der Lauf Web-Tools aufgerufen? Dann gilt seine Antwort als von Webinhalten beeinflusst (keine Link-Vorschauen). */
+export const touchedWeb = (tools: Pick<ToolCallLog, "server">[]): boolean => tools.some((t) => t.server === WEB_SERVER);
 export const WEB_TOOL_NAMES = ["web_search", "web_fetch"];
 /** Bereich (`SourceRef.space`) der Quellen aus dem Internet. */
 export const WEB_SOURCE_SPACE = "Web";
@@ -279,9 +282,7 @@ export class WebTools {
           timeoutMs: s.fetchTimeoutSeconds * 1000,
           maxBytes: s.fetchMaxKb * 1024,
           userAgent: s.userAgent,
-          allowPrivateNetworks: s.allowPrivateNetworks,
-          allowedDomains: s.allowedDomains,
-          blockedDomains: s.blockedDomains,
+          ...webFetchPolicy(s),
           ...(signal ? { signal } : {}),
         });
         const redirected = !sameUrl(res.url, args.url);

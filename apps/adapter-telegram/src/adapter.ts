@@ -2,10 +2,14 @@ import { Api, Bot, GrammyError, InlineKeyboard } from "grammy";
 import { FRIENDLY_ERROR, confirmationData, deliverReply, parseConfirmationData, type AdapterContext, type ConfirmationRequest, type OutboundReply, type RunningAdapter } from "@zorma/channel-sdk";
 import { markdownToTelegramHtml } from "./format.ts";
 
+/** Telegram ruft Links für die Vorschau selbst ab – nach Webinhalten und bei Bestätigungen abschalten. */
+const NO_PREVIEW = { link_preview_options: { is_disabled: true } } as const;
+const previewOptions = (reply: OutboundReply) => (reply.noLinkPreviews ? NO_PREVIEW : {});
+
 /** Nachricht mit den Buttons „Bestätigen“ und „Abbrechen“. HTML abgelehnt → als Klartext. */
 export async function sendConfirmation(api: Pick<Api, "sendMessage">, chatId: number | string, c: ConfirmationRequest, extra: { replyTo?: number } = {}): Promise<void> {
   const keyboard = new InlineKeyboard().text(`✅ ${c.approveLabel}`, confirmationData(c.id, "approve")).text(`✖️ ${c.denyLabel}`, confirmationData(c.id, "deny"));
-  const options = { reply_markup: keyboard, ...(extra.replyTo ? { reply_parameters: { message_id: extra.replyTo } } : {}) };
+  const options = { reply_markup: keyboard, ...NO_PREVIEW, ...(extra.replyTo ? { reply_parameters: { message_id: extra.replyTo } } : {}) };
   await api
     .sendMessage(chatId, markdownToTelegramHtml(c.text), { ...options, parse_mode: "HTML" })
     .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? api.sendMessage(chatId, c.text, options) : Promise.reject(err)));
@@ -19,8 +23,8 @@ async function sendReply(api: Api, chatId: number, reply: OutboundReply, humanTy
       typing: () => api.sendChatAction(chatId, "typing"),
       send: (part, i) =>
         api
-          .sendMessage(chatId, markdownToTelegramHtml(part), { parse_mode: "HTML", ...(replyTo && i === 0 ? { reply_parameters: { message_id: replyTo } } : {}) })
-          .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? api.sendMessage(chatId, part) : Promise.reject(err))),
+          .sendMessage(chatId, markdownToTelegramHtml(part), { parse_mode: "HTML", ...previewOptions(reply), ...(replyTo && i === 0 ? { reply_parameters: { message_id: replyTo } } : {}) })
+          .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? api.sendMessage(chatId, part, previewOptions(reply)) : Promise.reject(err))),
     },
     { maxLength: 4000, humanTyping },
   );
@@ -69,10 +73,11 @@ export async function startTelegram(config: TelegramConfig, ctx: AdapterContext)
             tg
               .reply(markdownToTelegramHtml(part), {
                 parse_mode: "HTML",
+                ...previewOptions(reply),
                 // Wie ein Mensch: im Einzelchat kein Zitat, in Gruppen nur die erste Nachricht als Antwort markieren
                 ...(!isPrivate && i === 0 ? { reply_parameters: { message_id: tg.message.message_id } } : {}),
               })
-              .catch((err) => (err instanceof GrammyError ? tg.reply(part) : Promise.reject(err))),
+              .catch((err) => (err instanceof GrammyError ? tg.reply(part, previewOptions(reply)) : Promise.reject(err))),
         },
         { maxLength: 4000, humanTyping: ctx.humanTyping() },
       );
@@ -165,9 +170,9 @@ export async function startTelegram(config: TelegramConfig, ctx: AdapterContext)
           typing: () => bot.api.sendChatAction(conversationId, "typing"),
           send: (part) =>
             bot.api
-              .sendMessage(conversationId, markdownToTelegramHtml(part), { parse_mode: "HTML" })
+              .sendMessage(conversationId, markdownToTelegramHtml(part), { parse_mode: "HTML", ...previewOptions(reply) })
               // HTML abgelehnt (z. B. kaputtes Markup) → als Klartext
-              .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? bot.api.sendMessage(conversationId, part) : Promise.reject(err))),
+              .catch((err) => (err instanceof GrammyError && err.error_code === 400 ? bot.api.sendMessage(conversationId, part, previewOptions(reply)) : Promise.reject(err))),
         },
         { maxLength: 4000, humanTyping: ctx.humanTyping() },
       );

@@ -7,6 +7,8 @@ const MAX_LENGTH = 1900;
 const sendConfirmation = (channel: SendableChannels, c: ConfirmationRequest) =>
   channel.send({
     content: c.text.slice(0, MAX_LENGTH),
+    // Bestätigungen zeigen Tool-Argumente; Discord soll darin enthaltene Links nicht selbst abrufen
+    flags: MessageFlags.SuppressEmbeds,
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId(confirmationData(c.id, "approve")).setLabel(c.approveLabel).setStyle(ButtonStyle.Success),
@@ -18,6 +20,9 @@ const sendConfirmation = (channel: SendableChannels, c: ConfirmationRequest) =>
 const sendConfirmations = async (channel: SendableChannels, reply: OutboundReply) => {
   for (const c of reply.confirmations ?? []) await sendConfirmation(channel, c);
 };
+
+/** Nachricht für Discord; nach Webinhalten ohne Link-Vorschau (Discord ruft Links dafür selbst ab). */
+const outgoing = (reply: OutboundReply, content: string) => (reply.noLinkPreviews ? { content, flags: MessageFlags.SuppressEmbeds as const } : { content });
 
 export type DiscordConfig = { botToken: string };
 
@@ -68,7 +73,7 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
           typing,
           // Im DM ganz normal schreiben; im Kanal die erste Nachricht als Antwort (ohne Ping), damit klar ist, wem sie gilt
           send: (part, i) =>
-            !isDirect && i === 0 ? message.reply({ content: part, allowedMentions: { repliedUser: false } }) : channel.send(part),
+            !isDirect && i === 0 ? message.reply({ ...outgoing(reply, part), allowedMentions: { repliedUser: false } }) : channel.send(outgoing(reply, part)),
         },
         { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() },
       );
@@ -102,7 +107,8 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
       if (outcome.settled) await interaction.editReply({ components: [] }).catch(() => {});
       else await interaction.followUp({ content: outcome.notice, flags: MessageFlags.Ephemeral }).catch(() => {});
       if (outcome.reply && channel?.isSendable()) {
-        await deliverReply(outcome.reply, { typing, send: (part) => channel.send(part) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
+        const followUp = outcome.reply;
+        await deliverReply(followUp, { typing, send: (part) => channel.send(outgoing(followUp, part)) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
         await sendConfirmations(channel, outcome.reply);
       }
     } catch (err) {
@@ -139,7 +145,7 @@ export async function startDiscord(config: DiscordConfig, ctx: AdapterContext): 
     send: async ({ conversationId, reply }) => {
       const channel = await client.channels.fetch(conversationId);
       if (!channel?.isSendable()) throw new Error(`Discord-Kanal ${conversationId} ist für den Bot nicht erreichbar`);
-      await deliverReply(reply, { typing: () => channel.sendTyping(), send: (part) => channel.send(part) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
+      await deliverReply(reply, { typing: () => channel.sendTyping(), send: (part) => channel.send(outgoing(reply, part)) }, { maxLength: MAX_LENGTH, humanTyping: ctx.humanTyping() });
       await sendConfirmations(channel, reply);
     },
     stop: () => client.destroy(),

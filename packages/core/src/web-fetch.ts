@@ -1,5 +1,6 @@
 import { promises as dns, type LookupOptions } from "node:dns";
-import { isIP } from "node:net";
+import { connect as netConnect, isIP, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { Agent, fetch as undiciFetch } from "undici";
 
 /**
@@ -33,12 +34,21 @@ export type SafeFetchOptions = {
   allowPrivateNetworks: boolean;
   allowedDomains: string[]; // leer = alle
   blockedDomains: string[];
+  /** Erlaubte Ziel-Ports; leer/undefined = alle. */
+  allowedPorts?: number[];
+  /** Immer gesperrte Netze (CIDR oder IP), auch bei allowPrivateNetworks. */
+  blockedNetworks?: string[];
+  /** Verbindung über einen HTTP(S)-Proxy (CONNECT-Tunnel zur geprüften IP). */
+  proxy?: WebProxy;
   maxRedirects?: number; // Standard 5
   accept?: string;
   signal?: AbortSignal;
   /** Für Tests austauschbar; Standard: dns.promises.lookup(host, { all: true, verbatim: true }). */
   lookup?: (hostname: string) => Promise<{ address: string; family: number }[]>;
 };
+
+/** HTTP(S)-Proxy; Zugangsdaten werden als Proxy-Authorization (Basic) gesendet. */
+export type WebProxy = { url: string; username?: string; password?: string };
 
 export type FetchedResource = {
   url: string; // endgültige URL nach Weiterleitungen
@@ -153,6 +163,48 @@ export function isPublicAddress(ip: string): boolean {
   return bytes !== null && isPublicIPv4(bytes);
 }
 
+/** Netz in CIDR-Schreibweise („198.51.100.0/24“, „2001:db8::/32“) oder einzelne IP; null bei ungültiger Angabe. */
+export function parseCidr(entry: string): { bytes: number[]; bits: number } | null {
+  const [addr = "", prefix, ...rest] = entry.trim().replace(/^\[|\]$/g, "").split("/");
+  if (rest.length > 0 || addr.includes("%")) return null;
+  const bytes = addr.includes(":") ? parseIPv6(addr) : parseIPv4(addr);
+  if (!bytes) return null;
+  const max = bytes.length * 8;
+  if (prefix === undefined) return { bytes, bits: max };
+  if (!/^\d{1,3}$/.test(prefix) || Number(prefix) > max) return null;
+  return { bytes, bits: Number(prefix) };
+}
+
+function inNetwork(bytes: number[], net: { bytes: number[]; bits: number }): boolean {
+  if (bytes.length !== net.bytes.length) return false;
+  for (let i = 0, left = net.bits; left > 0; i++, left -= 8) {
+    const mask = left >= 8 ? 0xff : (0xff << (8 - left)) & 0xff;
+    if (((bytes[i] ?? 0) & mask) !== ((net.bytes[i] ?? 0) & mask)) return false;
+  }
+  return true;
+}
+
+/** Liegt `ip` in einem der Netze? IPv4-mapped/-kompatible IPv6-Adressen werden auch gegen IPv4-Netze geprüft. */
+export function inNetworks(ip: string, networks: string[]): boolean {
+  if (networks.length === 0) return false;
+  const addr = ip.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const candidates: number[][] = [];
+  if (addr.includes(":")) {
+    const v6 = parseIPv6(addr);
+    if (!v6) return false;
+    candidates.push(v6);
+    if (v6.slice(0, 10).every((x) => x === 0) && ((v6[10] === 0xff && v6[11] === 0xff) || (v6[10] === 0 && v6[11] === 0))) candidates.push(v6.slice(12));
+  } else {
+    const v4 = parseIPv4(addr);
+    if (!v4) return false;
+    candidates.push(v4);
+  }
+  return networks.some((n) => {
+    const net = parseCidr(n);
+    return net !== null && candidates.some((c) => inNetwork(c, net));
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Domainlisten
 
@@ -239,11 +291,17 @@ async function checkTarget(url: URL, opts: SafeFetchOptions, signal: AbortSignal
   if (!hostAllowed(host, opts)) {
     throw new WebFetchError("blocked", `Die Domain ${host} ist für den Abruf gesperrt bzw. nicht freigegeben.`);
   }
+  const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+  if (opts.allowedPorts?.length && !opts.allowedPorts.includes(port)) {
+    throw new WebFetchError("blocked", `Port ${port} ist für den Abruf nicht freigegeben (erlaubt: ${opts.allowedPorts.join(", ")}).`);
+  }
+  const blockedNetworks = opts.blockedNetworks ?? [];
   const literal = isIP(host);
   if (literal !== 0) {
     if (!opts.allowPrivateNetworks && !isPublicAddress(host)) {
       throw new WebFetchError("blocked", `Die Adresse ${host} ist intern und darf nicht abgerufen werden.`);
     }
+    if (inNetworks(host, blockedNetworks)) throw new WebFetchError("blocked", `Die Adresse ${host} liegt in einem gesperrten Netz.`);
     return [{ address: host, family: literal }];
   }
   if (!opts.allowPrivateNetworks && isInternalName(host)) {
@@ -266,6 +324,8 @@ async function checkTarget(url: URL, opts: SafeFetchOptions, signal: AbortSignal
       throw new WebFetchError("blocked", `${host} zeigt auf die interne Adresse ${internal.address} und darf nicht abgerufen werden.`);
     }
   }
+  const banned = addresses.find((a) => inNetworks(a.address, blockedNetworks));
+  if (banned) throw new WebFetchError("blocked", `${host} zeigt auf ${banned.address} in einem gesperrten Netz und darf nicht abgerufen werden.`);
   return addresses;
 }
 
@@ -291,6 +351,100 @@ function pinnedAgent(host: string, addresses: Address[]): Agent {
     else callback(null, usable[0]!.address, usable[0]!.family);
   };
   return new Agent({ connect: { lookup: lookup as never } });
+}
+
+const PROXY_CONNECT_TIMEOUT_MS = 15_000;
+const MAX_PROXY_RESPONSE_HEAD = 16 * 1024;
+
+/** Öffnet über den Proxy einen CONNECT-Tunnel zu `ip:port` (die geprüfte Adresse – der Proxy löst nichts selbst auf). */
+/** `retry`: Fehler betrifft nur diese Ziel-Adresse (Proxy erreichbar, aber Ziel nicht) – eine andere Adresse kann helfen. */
+function proxyTunnel(proxy: WebProxy, ip: string, port: number, done: (err: Error | null, socket?: Socket, retry?: boolean) => void): void {
+  const p = new URL(proxy.url);
+  const proxyPort = Number(p.port || (p.protocol === "https:" ? 443 : 80));
+  const proxyHost = p.hostname.replace(/^\[|\]$/g, "");
+  const socket: Socket = p.protocol === "https:" ? tlsConnect({ host: proxyHost, port: proxyPort, servername: isIP(proxyHost) ? undefined : proxyHost }) : netConnect({ host: proxyHost, port: proxyPort });
+  let finished = false;
+  const finish = (err: Error | null, s?: Socket, retry = false) => {
+    if (finished) return;
+    finished = true;
+    socket.setTimeout(0);
+    socket.removeListener("data", onData);
+    if (err) socket.destroy();
+    done(err, s, retry);
+  };
+  socket.setTimeout(PROXY_CONNECT_TIMEOUT_MS, () => finish(new Error("Zeitüberschreitung beim Verbinden mit dem Proxy")));
+  socket.once("error", (err) => finish(err));
+  socket.once("close", () => finish(new Error("Der Proxy hat die Verbindung geschlossen")));
+  const authority = isIP(ip) === 6 ? `[${ip}]:${port}` : `${ip}:${port}`;
+  const auth = proxy.username ? `Proxy-Authorization: Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ""}`).toString("base64")}\r\n` : "";
+  socket.once(p.protocol === "https:" ? "secureConnect" : "connect", () => socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}\r\n`));
+  let head = Buffer.alloc(0);
+  const onData = (chunk: Buffer) => {
+    head = Buffer.concat([head, chunk]);
+    const end = head.indexOf("\r\n\r\n");
+    if (end === -1) {
+      if (head.length > MAX_PROXY_RESPONSE_HEAD) finish(new Error("Ungültige Antwort des Proxys"));
+      return;
+    }
+    const status = /^HTTP\/1\.[01] (\d{3})/.exec(head.subarray(0, end).toString("latin1"))?.[1];
+    if (status !== "200") {
+      const hint = status === "407" ? " – Anmeldung am Proxy fehlgeschlagen" : "";
+      finish(new Error(`Der Proxy lehnt die Verbindung ab (HTTP ${status ?? "?"}${hint})`), undefined, status !== "407");
+      return;
+    }
+    const rest = head.subarray(end + 4);
+    socket.removeAllListeners("close");
+    socket.removeAllListeners("error");
+    if (rest.length > 0) socket.unshift(rest);
+    finish(null, socket);
+  };
+  socket.on("data", onData);
+}
+
+type ConnectorOptions = { hostname: string; protocol: string; port: string; servername?: string | null };
+type ConnectorCallback = (...args: [null, Socket] | [Error, null]) => void;
+
+/** Dispatcher über den Proxy: Tunnel zur geprüften IP, TLS (SNI, Zertifikat) gegen den Hostnamen. */
+function proxiedAgent(host: string, addresses: Address[], proxy: WebProxy): Agent {
+  const connect = (options: ConnectorOptions, callback: ConnectorCallback): void => {
+    const fail = (err: Error) => callback(err, null);
+    if (normalizeHost(options.hostname) !== host) {
+      fail(new Error(`Unerwarteter Hostname ${options.hostname}`));
+      return;
+    }
+    const https = options.protocol === "https:";
+    const port = Number(options.port || (https ? 443 : 80));
+    const tryAddress = (i: number, lastError?: Error) => {
+      const target = addresses[i];
+      if (!target) {
+        fail(lastError ?? new Error(`Keine Adresse für ${host}`));
+        return;
+      }
+      proxyTunnel(proxy, target.address, port, (err, socket, retry) => {
+        if (err || !socket) {
+          // Proxy nicht erreichbar oder Anmeldung abgelehnt: andere Adressen helfen dann nicht
+          if (retry) tryAddress(i + 1, err ?? undefined);
+          else fail(err ?? new Error("Proxy-Fehler"));
+          return;
+        }
+        if (!https) {
+          callback(null, socket);
+          return;
+        }
+        const tls = tlsConnect({ socket, servername: isIP(host) ? undefined : host, ALPNProtocols: ["http/1.1"] });
+        tls.once("secureConnect", () => {
+          tls.removeAllListeners("error");
+          callback(null, tls);
+        });
+        tls.once("error", (e) => {
+          socket.destroy();
+          fail(e);
+        });
+      });
+    };
+    tryAddress(0);
+  };
+  return new Agent({ connect: connect as never });
 }
 
 function parseContentType(header: string | null): { contentType: string; charset?: string } {
@@ -360,7 +514,8 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Fe
   try {
     for (let redirects = 0; ; redirects++) {
       const addresses = await checkTarget(current, opts, signal).catch((err: unknown) => fail(err, current));
-      const dispatcher = pinnedAgent(normalizeHost(current.hostname), addresses);
+      const host = normalizeHost(current.hostname);
+      const dispatcher = opts.proxy ? proxiedAgent(host, addresses, opts.proxy) : pinnedAgent(host, addresses);
       try {
         let res: Awaited<ReturnType<typeof undiciFetch>>;
         try {

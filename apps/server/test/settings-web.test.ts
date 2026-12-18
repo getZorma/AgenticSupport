@@ -20,11 +20,11 @@ const store = {
     llm: {}, knowledge: {}, chat: { defaultAgent: "x", timezone: "Europe/Berlin", historyMessages: 10, humanTyping: false }, mail: {}, assist: {}, speech: {},
     index: null,
   }),
-  masked: (section: string) => (section === "web" ? { ...web, apiKey: maskSecret(web.apiKey) } : {}),
+  masked: (section: string) => (section === "web" ? { ...web, apiKey: maskSecret(web.apiKey), proxyPassword: maskSecret(web.proxyPassword) } : {}),
   save: async (section: string, input: unknown) => {
     assert.equal(section, "web");
     const parsed = webSettingsSchema.parse(input);
-    web = { ...parsed, apiKey: keepSecret(parsed.apiKey, web.apiKey) };
+    web = { ...parsed, apiKey: keepSecret(parsed.apiKey, web.apiKey), proxyPassword: keepSecret(parsed.proxyPassword, web.proxyPassword) };
   },
 } as never;
 
@@ -183,7 +183,7 @@ test("POST /settings/web/fetch-test: private Adressen sind standardmäßig gespe
 });
 
 test("POST /settings/web/fetch-test: Titel, Textauszug (≤ 500 Zeichen) und Länge; HTTP-Fehler; Binärtyp; abgeschaltet", async () => {
-  web = webSettingsSchema.parse({ allowPrivateNetworks: true });
+  web = webSettingsSchema.parse({ allowPrivateNetworks: true, allowedPorts: [] });
   const ok = await call("POST", "/settings/web/fetch-test", { url: `${base}/seite` });
   assert.equal(ok.json.ok, true, JSON.stringify(ok.json));
   assert.equal(ok.json.status, 200);
@@ -207,7 +207,7 @@ test("POST /settings/web/fetch-test: Titel, Textauszug (≤ 500 Zeichen) und Lä
 
   assert.equal((await call("POST", "/settings/web/fetch-test", { url: "" })).status, 400);
 
-  web = webSettingsSchema.parse({ allowPrivateNetworks: true, fetchEnabled: false });
+  web = webSettingsSchema.parse({ allowPrivateNetworks: true, allowedPorts: [], fetchEnabled: false });
   const off = await call("POST", "/settings/web/fetch-test", { url: `${base}/seite` });
   assert.equal(off.json.ok, false);
   assert.match(off.json.error, /abgeschaltet/);
@@ -217,4 +217,24 @@ test("webSearchConfigured stimmt mit der API-Ansicht überein", async () => {
   web = webSettingsSchema.parse({ provider: "searxng", baseUrl: base });
   assert.equal((await call("GET", "/settings")).json.webSearchConfigured, webSearchConfigured(web));
   assert.equal((await call("GET", "/settings")).json.webSearchConfigured, true);
+});
+
+test("PUT /settings/web: Proxy-Passwort maskiert; bleibt nur für denselben Proxy und dieselbe Anmeldung erhalten", async () => {
+  web = webSettingsSchema.parse({});
+  const put = async (body: Record<string, unknown>) => call("PUT", "/settings/web", body);
+  assert.equal((await put({ proxyUrl: "http://proxy:3128", proxyUsername: "zorma", proxyPassword: "pw-geheim" })).status, 200);
+  assert.equal(web.proxyPassword, "pw-geheim");
+  const view = (await call("GET", "/settings")).json as { web: WebSettings };
+  assert.notEqual(view.web.proxyPassword, "pw-geheim");
+  assert.ok(view.web.proxyPassword.length > 0);
+
+  // Maskiert zurück, gleicher Proxy → behalten
+  assert.equal((await put({ ...view.web, maxResults: 7 })).status, 200);
+  assert.equal(web.proxyPassword, "pw-geheim");
+  // Maskiert zurück, aber andere Proxy-Adresse → nicht an den neuen Proxy weitergeben
+  assert.equal((await put({ ...view.web, proxyUrl: "http://anderer-proxy:3128" })).status, 200);
+  assert.equal(web.proxyPassword, "");
+  // Ungültige Proxy-Adresse (mit Zugangsdaten) → 400
+  assert.equal((await put({ proxyUrl: "http://u:p@proxy:3128" })).status, 400);
+  web = webSettingsSchema.parse({});
 });

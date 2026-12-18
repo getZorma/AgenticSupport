@@ -121,6 +121,12 @@ WebSettings = {
   allowPrivateNetworks: boolean,             // auch interne Adressen (SSRF-Schutz aus!), Standard false
   allowedDomains: string[],                  // leer = alle; sonst nur diese (inkl. Subdomains), "*.x.de" = nur Subdomains
   blockedDomains: string[],                  // immer gesperrt; filtert auch Suchtreffer
+  allowedPorts: number[],                    // erlaubte Ziel-Ports von web_fetch, leer = alle, Standard [80, 443, 8080, 8443]
+  blockedNetworks: string[],                 // IP oder CIDR, immer gesperrt (auch bei allowPrivateNetworks), höchstens 200
+  // Proxy (web_fetch und Suche bei Brave/Tavily)
+  proxyUrl: string,                          // "http(s)://host:port" ohne Pfad/Zugangsdaten, "" = direkt
+  proxyUsername: string,
+  proxyPassword: string /*maskiert*/,        // Maske gilt nur bei unveränderter proxyUrl und proxyUsername, sonst ""
   userAgent: string
 }
 ```

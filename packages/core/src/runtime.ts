@@ -380,6 +380,10 @@ const WEB_TAINT_REMINDER_RESULT =
   "Fehler: Nicht angelegt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
   "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
 
+const WEB_TAINT_TOOL_RESULT =
+  "Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen. Danach brauchen Tools, die etwas verändern können, " +
+  "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
+
 /** Gehen alle Empfänger (to, cc) einer email_send-Anfrage an die anfragende Person selbst? */
 function onlyToRequester(rawArgs: string, userEmail: string | null): boolean {
   if (!userEmail) return false;
@@ -439,7 +443,7 @@ async function runLoop(
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: toolbox.hasConfirmedTools && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || (!!ctx.web && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -711,11 +715,13 @@ async function runLoop(
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const granted = args && grants.find((g) => grantCovers(g, fn, args));
-        if (toolbox.requiresConfirmation(fn) && args && !granted) {
+        // Nach Webinhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
+        const tainted = webRead && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
+        if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
           if (!input.confirm) {
-            result = UNCONFIRMABLE_RESULT;
+            result = tainted ? WEB_TAINT_TOOL_RESULT : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
             const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });

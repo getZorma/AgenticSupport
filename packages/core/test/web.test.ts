@@ -224,7 +224,7 @@ test("web_fetch: Abruf mit den Grenzen aus den Einstellungen; eine Adresse ohne 
   const signal = new AbortController().signal;
   await web.call("web_fetch", args({ url: " example.org/seite?a=1 " }), signal);
   assert.equal(seen[0]!.url, "https://example.org/seite?a=1");
-  assert.deepEqual(seen[0]!.opts, { timeoutMs: 7000, maxBytes: 64 * 1024, userAgent: "TestAgent/1", allowPrivateNetworks: true, allowedDomains: ["example.org"], blockedDomains: ["boese.example"], signal });
+  assert.deepEqual(seen[0]!.opts, { timeoutMs: 7000, maxBytes: 64 * 1024, userAgent: "TestAgent/1", allowPrivateNetworks: true, allowedDomains: ["example.org"], blockedDomains: ["boese.example"], allowedPorts: [80, 443, 8080, 8443], blockedNetworks: [], signal });
   // Andere Schemata gehen unverändert an safeFetch, das sie ablehnt
   await web.call("web_fetch", args({ url: "ftp://example.org/datei" }));
   assert.equal(seen[1]!.url, "ftp://example.org/datei");

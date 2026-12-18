@@ -154,6 +154,11 @@ export type WebSettings = {
   allowPrivateNetworks: boolean;
   allowedDomains: string[];
   blockedDomains: string[];
+  allowedPorts: number[]; // leer = alle
+  blockedNetworks: string[]; // CIDR oder IP
+  proxyUrl: string; // leer = direkt
+  proxyUsername: string;
+  proxyPassword: string; // maskiert
   userAgent: string;
 };
 export type WebSearchHit = { title: string; url: string; snippet: string; published?: string };

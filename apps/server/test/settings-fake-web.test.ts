@@ -78,7 +78,7 @@ test("fake-web: Testsuche mit ungespeicherten Formularwerten (SearXNG → fake-w
   assert.equal(saves.length, 0, "die Testsuche speichert nichts");
   assert.equal(web.provider, "");
 
-  const saved = await call("PUT", "/settings/web", { provider: "searxng", baseUrl: base, apiKey: "proxy-geheim", maxResults: 4, allowPrivateNetworks: true });
+  const saved = await call("PUT", "/settings/web", { provider: "searxng", baseUrl: base, apiKey: "proxy-geheim", maxResults: 4, allowPrivateNetworks: true, allowedPorts: [] });
   assert.equal(saved.status, 200, JSON.stringify(saved.json));
   assert.equal(saved.json.settings.webSearchConfigured, true);
   assert.equal(web.apiKey, "proxy-geheim");

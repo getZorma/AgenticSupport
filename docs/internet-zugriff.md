@@ -124,7 +124,22 @@ Anfragen stark, und Suchanfragen Ihrer Nutzer gingen an fremde Betreiber.
 | Private Netze erlauben | Auch interne Adressen abrufbar (siehe Empfehlungen). | aus |
 | Erlaubte Domains | Leer = alle. Sonst **nur** diese Domains. | leer |
 | Gesperrte Domains | Immer gesperrt. | leer |
+| Erlaubte Ports | Ziel-Ports, die `web_fetch` aufrufen darf (auch nach Weiterleitungen). Leer = alle. | 80, 443, 8080, 8443 |
+| Gesperrte Netze | IP-Adressen oder Netze (CIDR, z. B. `198.51.100.0/24`), die nie abgerufen werden – **auch bei *Private Netze erlauben***. Hier die öffentliche IP des eigenen Servers und intern genutzte öffentliche Adressbereiche eintragen. | leer |
 | User-Agent | Kennung, mit der sich Zorma bei Webseiten meldet | `Mozilla/5.0 (compatible; ZormaAgent/1.0; KI-Assistent)` |
+
+**Proxy**
+
+| Einstellung | Wirkung | Standard |
+|---|---|---|
+| Proxy-Adresse | HTTP(S)-Proxy, z. B. `http://proxy.firma.de:3128`, ohne Pfad und Zugangsdaten. Gilt für `web_fetch` und die Suche bei Brave und Tavily, nicht für SearXNG (meist intern). Leer = direkt. | leer |
+| Benutzername / Passwort | Anmeldung am Proxy (Basic). Das Passwort wird verschlüsselt gespeichert und nur an denselben Proxy geschickt: Ändert sich Adresse oder Benutzername, muss es neu eingegeben werden. | leer |
+
+Auch über den Proxy prüft Zorma jede Zieladresse selbst: Es löst den Namen auf, prüft die IP (intern, gesperrte Netze)
+und lässt den Proxy per `CONNECT` nur zu **genau dieser IP** verbinden. Den Namen löst der Proxy also nicht neu auf
+(kein DNS-Rebinding über den Proxy), TLS und Zertifikat werden weiter gegen den Hostnamen geprüft. Der Proxy muss
+`CONNECT` deshalb auch für Port 80 und für IP-Adressen als Ziel erlauben. Umgebungsvariablen wie `HTTPS_PROXY` wertet
+Zorma nicht aus.
 
 **Domainlisten:** `example.com` gilt für `example.com` **und** alle Subdomains, `*.example.com` nur für Subdomains. Erlaubt sind auch interne Namen ohne Punkt (`intranet`) und IP-Adressen (exakter Vergleich, IPv6 in kompakter Schreibweise).
 Die Listen gelten für `web_fetch` **und filtern die Suchtreffer** (Treffer außerhalb der Positivliste bzw. in
@@ -140,18 +155,26 @@ besser Computer-Use ([computer-use.md](computer-use.md)).
 - **Agenten mit Zugriff auf vertrauliche Daten:** Eine **Positivliste** nutzen (*Erlaubte Domains*), damit der Agent nur
   ausgewählte Seiten abruft und nur dort Treffer sieht. Ein Agent kann Inhalte aus dem Gespräch in eine Adresse oder
   Suchanfrage schreiben, besonders wenn eine Webseite ihn dazu anstiftet. Eine Positivliste begrenzt diesen Abfluss
-  über `web_fetch` wirksam, die Anweisung im Systemprompt allein nicht. Nicht erfasst sind Links in der Antwort selbst:
-  Telegram und Discord rufen verlinkte Adressen für die Link-Vorschau ab, ohne dass jemand klickt. Zusätzlich gilt: Internetzugriff nur Agenten geben, die ihn
+  über `web_fetch` wirksam, die Anweisung im Systemprompt allein nicht. Links in der Antwort selbst ruft niemand
+  ungefragt ab: Antworten nach Web-Aufrufen verschicken Telegram und Discord **ohne Link-Vorschau**, ebenso alle
+  Bestätigungsanfragen. Ein Klick der Person auf einen Link bleibt aber möglich. Zusätzlich gilt: Internetzugriff nur Agenten geben, die ihn
   wirklich brauchen. Suche und Abruf lassen sich getrennt freigeben, z. B. nur der Abruf für eine bekannte Seite.
 - **Interne Netze nur in Ausnahmefällen:** *Private Netze erlauben* öffnet `web_fetch` für alles, was der Server
   erreicht: Intranet, Docker-Netze, Datenbank, Cloud-Metadaten (`169.254.169.254`) und die Computer-Container. Wenn
   nötig, die Option nur mit einer **Positivliste** der konkreten internen Hosts kombinieren und den Agenten möglichst
   wenig Rechte geben. Für einzelne interne Systeme ist ein MCP-Server (siehe Betriebshandbuch) meist die bessere Wahl.
+- **Eigenen Server sperren:** Die öffentliche IP des Zorma-Servers (und weitere öffentliche Adressen im eigenen Netz)
+  unter *Gesperrte Netze* eintragen. Sonst erreicht ein Agent über diese Adresse Dienste, die nur nach außen gesperrt
+  sein sollen. *Erlaubte Ports* auf die üblichen Web-Ports zu beschränken (Standard) hält Verwaltungsoberflächen,
+  Datenbanken und Mail-Server anderer Hosts fern.
 - **Webinhalte sind nicht vertrauenswürdig.** Zorma rahmt sie ein und weist das Modell an, Aufforderungen auf Webseiten
   nicht zu folgen. Das ist kein vollständiger Schutz. Zusätzlich gilt: Hat ein Agent in einer Anfrage Internetinhalte
   gelesen, verschickt er darin E-Mails nur an die anfragende Person selbst und legt keine Erinnerungen an. Er bittet
-  dann um Bestätigung in der nächsten Nachricht. MCP-Tools mit Bestätigung behalten ihren Button; MCP-Tools **ohne**
-  Bestätigung sind nicht geschützt – vorsichtig sein bei Agenten, die Internetzugriff **und** schreibende Tools haben.
+  dann um Bestätigung in der nächsten Nachricht. MCP-Tools, die etwas verändern können, brauchen nach Webinhalten
+  **immer** die Bestätigung per Button – auch wenn der MCP-Server sonst keine verlangt. Als „nur lesend“ gelten dabei
+  nur Tools, die der Server ausdrücklich so meldet (`readOnlyHint`). Ohne Bestätigungsmöglichkeit (geplante Aufgaben,
+  E-Mail) werden sie nicht ausgeführt. Lesende Tools laufen weiter; auch über deren Parameter könnte ein Agent Daten an
+  den MCP-Server geben – MCP-Server mit Zugriff nach außen deshalb nur zusammen mit einer Positivliste.
 - **Geplante Aufgaben** laufen mit denselben Rechten und lesen dabei Webinhalte, ohne dass jemand mitliest. Hier
   besonders sparsam sein.
 
@@ -207,7 +230,10 @@ besser Computer-Use ([computer-use.md](computer-use.md)).
   Agent antwortet mit dem bisher Gefundenen (die Chat-Kanäle warten höchstens 180 Sekunden auf eine Antwort).
 - **Nach einer Bestätigung:** Muss die Person ein anderes Tool per Button bestätigen (z. B. ein Ticket anlegen), sieht der
   Agent im Folgezug die Web-Ergebnisse nicht mehr. Er sucht dann ggf. erneut.
-- **Kein HTTP-Proxy:** Abrufe und Suchanfragen gehen direkt ins Internet.
+- **Teams und die App:** Die Link-Vorschau wird nur in Telegram und Discord abgeschaltet, deren Server Links selbst
+  abrufen. Für Teams und die Mobile App gibt es keine solche Einstellung.
+- **PDFs:** Ein Wächter beendet das Lesen, sobald der Server-Prozess um mehr als 256 MB wächst. Läuft gleichzeitig etwas
+  anderes Speicherhungriges, kann ein großes, harmloses PDF deshalb mit „zu viel Speicher benötigt“ abgelehnt werden.
 
 ## Technische Spezifikation
 
@@ -391,7 +417,8 @@ Runtime (runtime.ts):
 
 `tools/fake-web.ts`: Fake-Suchanbieter im SearXNG-JSON-Format (`/search?q=…&format=json`) plus einige statische
 Testseiten (HTML, Weiterleitung, große Seite, PDF-freier Binärinhalt). In `docker-compose.dev.yml` als Dienst
-`fake-web` (Port 11800); für Entwicklung `provider = searxng`, `baseUrl = http://fake-web:11800`.
+`fake-web` (Port 11800); für Entwicklung `provider = searxng`, `baseUrl = http://fake-web:11800`. Für `web_fetch` gegen
+fake-web zusätzlich *Interne Netze erlauben* und Port 11800 unter *Erlaubte Ports* eintragen.
 
 ## 7. Sicherheit
 
@@ -402,9 +429,21 @@ Testseiten (HTML, Weiterleitung, große Seite, PDF-freier Binärinhalt). In `doc
   die anfragende Person und `reminder_create` gar nicht (runtime.ts, `webRead`); MCP-Tools mit Bestätigung behalten sie.
 - Ressourcen: Antworten sind durch `fetchMaxKb` und das Zeitlimit begrenzt (auch komprimierte). Die HTML-Extraktion
   ist linear (nur äußerste `main`/`article` sind Kandidaten). PDFs werden in einem Worker-Thread gelesen (20 s,
-  256 MB Heap, höchstens 100 Seiten); dekomprimierte Streams können kurzzeitig trotzdem viel Speicher belegen.
-- Restrisiken: Alle Ports öffentlicher Hosts sind erreichbar, ebenso die öffentliche IP des eigenen Servers und intern
-  genutzte öffentliche Adressbereiche – dafür eine Firewall/ein Egress-Netz vorsehen. Link-Vorschauen der Chat-Kanäle
-  können Daten aus Links in Antworten abrufen. `web_fetch` ignoriert HTTP-Proxy-Variablen, die Websuche nutzt sie.
+  256 MB Heap, höchstens 100 Seiten). Entpackte Datenströme liegen außerhalb des Heaps; dafür misst der Haupt-Thread
+  alle 10 ms den Speicher des Prozesses (RSS) und beendet den Worker bei mehr als 256 MB Zuwachs (PDF-Bombe mit 800 MB
+  Inhalt: Spitze rund +280 MB statt +1,9 GB, Abbruch nach rund 3 s statt 20 s).
+- Ports und Netze: `allowedPorts` (Standard 80, 443, 8080, 8443) und `blockedNetworks` (CIDR, gilt auch bei
+  `allowPrivateNetworks`, IPv4-mapped IPv6 wird mitgeprüft) werden bei jeder Station geprüft, vor der Verbindung.
+- Proxy: `SafeFetchOptions.proxy` → eigener undici-Connector, der per `CONNECT <geprüfte IP>:<port>` tunnelt und TLS mit
+  SNI/Zertifikatsprüfung gegen den Hostnamen aufbaut; mehrere IPs werden der Reihe nach versucht (nicht bei 407 oder
+  unerreichbarem Proxy). Websuche (Brave/Tavily) nutzt undici `ProxyAgent`.
+- Link-Vorschauen: `OutboundReply.noLinkPreviews` ist gesetzt, wenn der Lauf ein Web-Tool aufgerufen hat (`touchedWeb`
+  in web.ts; router.ts, confirmation-flow.ts, scheduled.ts). Telegram setzt dann `link_preview_options.is_disabled`,
+  Discord `MessageFlags.SuppressEmbeds`; Bestätigungen gehen dort immer ohne Vorschau raus.
+- MCP: Nach `webRead` werden Tools mit `readOnly !== true` (`McpToolbox.mayMutate`) wie bestätigungspflichtige behandelt;
+  ohne `input.confirm` → `WEB_TAINT_TOOL_RESULT`. Der Systemprompt erklärt die Buttons, sobald Web-Tools und solche
+  MCP-Tools zusammenkommen.
+- Restrisiken: Lesende MCP-Tools und Links, die die Person selbst anklickt, sind nicht abgedeckt. Eine Firewall für
+  ausgehenden Verkehr bleibt sinnvoll.
 - Datenabfluss: Ein Agent kann Daten in URLs schreiben. Gegenmaßnahmen: Prompt-Regel, Domain-Positivliste für sensible
   Agenten, Protokoll der aufgerufenen URLs im Lauf-Protokoll.

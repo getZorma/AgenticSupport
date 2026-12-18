@@ -61,7 +61,7 @@ before(async () => {
   await sql`update users set default_agent_id = ${ids.agent} where id in (${ids.anna}, ${ids.ben})`;
   await sql`
     insert into mcp_servers (id, slug, name, url, tools) values (${ids.server}, ${`pve-${tag}`}, 'Proxmox', 'http://unused', ${sql.json([
-      { name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vmid: { type: "number" } } } },
+      { name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vm_id: { type: "number" } } } },
     ])})`;
   await sql`insert into agent_mcp_servers (agent_id, server_id) values (${ids.agent}, ${ids.server})`;
 
@@ -73,7 +73,7 @@ before(async () => {
     loadToolbox: async () =>
       new McpToolbox(
         // Server-ID und Slug wie in der Datenbank, damit die Prüfung vor der Ausführung greift
-        [{ id: ids.server, slug: `pve-${tag}`, name: "Proxmox", connection: { url: "http://unused", transport: "auto", headers: [] }, tools: [{ name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vmid: { type: "number" } } } }] }],
+        [{ id: ids.server, slug: `pve-${tag}`, name: "Proxmox", connection: { url: "http://unused", transport: "auto", headers: [] }, tools: [{ name: "pve_guest_stop", description: "Fährt eine VM herunter", inputSchema: { type: "object", properties: { vm_id: { type: "number" } } } }] }],
         {
           connect: async () => ({
             client: {
@@ -105,7 +105,7 @@ const status = async (id: string) => (await sql<{ status: string; result: string
 const stopThenReport = () => {
   llmScript = (messages) => {
     const last = messages.filter((m) => m.role !== "system").at(-1);
-    return last?.role === "tool" ? { content: `Erledigt: ${last.content}` } : { content: "Ich stoppe die VM sofort – erledigt!", calls: [{ name: STOP(), args: { vmid: 105 } }] };
+    return last?.role === "tool" ? { content: `Erledigt: ${last.content}` } : { content: "Ich stoppe die VM sofort – erledigt!", calls: [{ name: STOP(), args: { vm_id: 105 } }] };
   };
 };
 
@@ -118,7 +118,7 @@ test("Bestätigung: halten → fremder Klick → Bestätigen → Doppelklick", {
   assert.deepEqual(executed, [], "vor der Bestätigung läuft nichts");
   const id = first.confirmations![0]!.id;
   const [row] = await sql<{ status: string; arguments: unknown; spaceIds: string[]; toolName: string; expiresAt: Date; userId: string }[]>`select * from tool_confirmations where id = ${id}`;
-  assert.deepEqual([row!.status, row!.arguments, row!.toolName, row!.userId], ["pending", { vmid: 105 }, "pve_guest_stop", ids.anna]);
+  assert.deepEqual([row!.status, row!.arguments, row!.toolName, row!.userId], ["pending", { vm_id: 105 }, "pve_guest_stop", ids.anna]);
   assert.ok(row!.expiresAt.getTime() > Date.now() + 10 * 60_000);
   // Verlauf enthält Anfrage und „noch nicht ausgeführt“
   const hist = await sql<{ role: string; content: string; toolTrace: { role: string }[] | null }[]>`
@@ -138,7 +138,7 @@ test("Bestätigung: halten → fremder Klick → Bestätigen → Doppelklick", {
   const ok = await decide(tg.anna, id, "approve");
   assert.equal(ok.settled, "approved");
   assert.equal(ok.reply?.text, "Erledigt: VM 105 wurde heruntergefahren");
-  assert.deepEqual(executed, [{ name: "pve_guest_stop", args: { vmid: 105 } }]);
+  assert.deepEqual(executed, [{ name: "pve_guest_stop", args: { vm_id: 105 } }]);
   assert.deepEqual(await status(id), { status: "executed", result: "VM 105 wurde heruntergefahren" });
 
   // Doppelklick und späte Verneinung: kein zweiter Lauf

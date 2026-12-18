@@ -1302,6 +1302,12 @@ function formatJson(text: string): string {
 const PDF_TIMEOUT_MS = 20_000;
 const PDF_MAX_PAGES = 100;
 const PDF_MAX_HEAP_MB = 256;
+/**
+ * Entpackte Datenströme liegen außerhalb des JS-Heaps (ArrayBuffer) und zählen nicht zu resourceLimits. Deshalb wacht
+ * der Haupt-Thread über den Speicher des ganzen Prozesses und beendet den Worker, wenn er um mehr als das wächst.
+ */
+const PDF_MAX_RSS_GROWTH_MB = 256;
+const PDF_RSS_POLL_MS = 10;
 
 async function extractPdf(body: Buffer, url: string, maxChars: number): Promise<{ title: string; text: string }> {
   const { Worker } = await import("node:worker_threads");
@@ -1313,13 +1319,22 @@ async function extractPdf(body: Buffer, url: string, maxChars: number): Promise<
   });
   type Result = { ok: true; title: string; pages: string[]; morePages: boolean } | { ok: false; error: string };
   let timer: NodeJS.Timeout | undefined;
+  let watchdog: NodeJS.Timeout | undefined;
+  const rssLimit = process.memoryUsage.rss() + PDF_MAX_RSS_GROWTH_MB * 1024 * 1024;
   const result = await new Promise<Result>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, error: `Zeitlimit von ${PDF_TIMEOUT_MS / 1000} s überschritten` }), PDF_TIMEOUT_MS);
+    watchdog = setInterval(() => {
+      if (process.memoryUsage.rss() <= rssLimit) return;
+      // Sofort beenden statt erst beim Auflösen: Jede Millisekunde kann weitere Hunderte MB entpacken
+      void worker.terminate();
+      resolve({ ok: false, error: "zu viel Speicher benötigt" });
+    }, PDF_RSS_POLL_MS);
     worker.once("message", (m: Result) => resolve(m));
     worker.once("error", (err: Error) => resolve({ ok: false, error: /memory|heap/i.test(err.message) ? "zu viel Speicher benötigt" : err.message }));
     worker.once("exit", (code) => resolve({ ok: false, error: `Worker beendet (${code})` }));
   }).finally(() => {
     clearTimeout(timer);
+    clearInterval(watchdog);
     void worker.terminate();
   });
   if (!result.ok) throw new Error(`PDF konnte nicht gelesen werden: ${result.error}`);

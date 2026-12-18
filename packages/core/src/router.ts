@@ -8,6 +8,7 @@ import type { Sql } from "./db.ts";
 import { parseDecisionText } from "./confirmations.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
+import { touchedWeb } from "./web.ts";
 
 export type ParsedCommand =
   | { kind: "help" }
@@ -248,6 +249,7 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       sources: out.sources,
       agent: { slug: agent.slug, name: agent.name },
       ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
+      ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
     };
   } catch (err) {
     await sql`

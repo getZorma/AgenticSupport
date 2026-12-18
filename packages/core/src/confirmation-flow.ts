@@ -10,6 +10,7 @@ import {
   type StoredConfirmation,
 } from "./confirmations.ts";
 import { splitIntoBubbles } from "./humanize.ts";
+import { touchedWeb } from "./web.ts";
 import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { findUserByChannel } from "./identity.ts";
@@ -155,6 +156,7 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
     sources: out.sources,
     agent: { slug: agent.slug, name: agent.name },
     ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
+    ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
   };
 }
 

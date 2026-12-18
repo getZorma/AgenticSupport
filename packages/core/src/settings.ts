@@ -138,7 +138,7 @@ const SECTIONS = {
   assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
   m365: { key: "m365", schema: m365SettingsSchema, secrets: ["clientSecret"] },
   speech: { key: "speech", schema: speechSettingsSchema, secrets: ["apiKey"] },
-  web: { key: "web", schema: webSettingsSchema, secrets: ["apiKey"] },
+  web: { key: "web", schema: webSettingsSchema, secrets: ["apiKey", "proxyPassword"] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
   discord: { key: "channel.discord", schema: discordSettingsSchema, secrets: ["botToken"] },
   teams: { key: "channel.teams", schema: teamsSettingsSchema, secrets: [] },

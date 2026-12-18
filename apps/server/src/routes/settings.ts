@@ -14,6 +14,7 @@ import {
   hostIpSchema,
   ignoreTlsErrorsSchema,
   keepSecret,
+  SECRET_MASK,
   knowledgeSettingsSchema,
   listModels,
   llmConfigured,
@@ -28,6 +29,7 @@ import {
   webSearch,
   webSearchConfigured,
   webSettingsSchema,
+  webFetchPolicy,
   type WebSettings,
   speechSettingsSchema,
   testSpeech,
@@ -207,6 +209,9 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
     // Den gespeicherten Schlüssel nur für dasselbe Ziel verwenden – sonst ließe er sich an eine beliebige Adresse schicken
     const sameTarget = merged.provider === stored.provider && (merged.baseUrl ?? "") === stored.baseUrl && (merged.hostIp ?? "") === stored.hostIp && !!merged.ignoreTlsErrors === stored.ignoreTlsErrors;
     merged.apiKey = keepSecret(typeof merged.apiKey === "string" ? merged.apiKey : undefined, sameTarget ? stored.apiKey : "");
+    // Ebenso das Proxy-Passwort nur für denselben Proxy und dieselbe Anmeldung
+    const sameProxy = (merged.proxyUrl ?? "") === stored.proxyUrl && (merged.proxyUsername ?? "") === stored.proxyUsername;
+    merged.proxyPassword = keepSecret(typeof merged.proxyPassword === "string" ? merged.proxyPassword : undefined, sameProxy ? stored.proxyPassword : "");
     const parsed = webSchema.safeParse(merged);
     if (!parsed.success) throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? "Ungültige Einstellungen" });
     return parsed.data;
@@ -214,6 +219,9 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
 
   api.put("/settings/web", async (c) => {
     const b = await body(c, webSchema);
+    // Maskiertes Proxy-Passwort nur für denselben Proxy übernehmen – nicht an eine neue Adresse weitergeben
+    const stored = store.get().web;
+    if (b.proxyPassword === SECRET_MASK && (b.proxyUrl !== stored.proxyUrl || b.proxyUsername !== stored.proxyUsername)) b.proxyPassword = "";
     await store.save("web", b);
     return c.json({ settings: view() });
   });
@@ -242,9 +250,7 @@ export function registerSettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): void
         timeoutMs: web.fetchTimeoutSeconds * 1000,
         maxBytes: web.fetchMaxKb * 1024,
         userAgent: web.userAgent,
-        allowPrivateNetworks: web.allowPrivateNetworks,
-        allowedDomains: web.allowedDomains,
-        blockedDomains: web.blockedDomains,
+        ...webFetchPolicy(web),
       });
       if (res.status >= 400) return c.json({ ok: false, status: res.status, finalUrl: res.url, error: `Die Seite antwortet mit HTTP ${res.status}` });
       const page = await extractContent(res, { maxChars: web.fetchMaxChars });

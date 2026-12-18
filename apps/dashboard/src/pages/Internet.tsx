@@ -21,6 +21,11 @@ const EMPTY: WebSettings = {
   allowPrivateNetworks: false,
   allowedDomains: [],
   blockedDomains: [],
+  allowedPorts: [80, 443, 8080, 8443],
+  blockedNetworks: [],
+  proxyUrl: "",
+  proxyUsername: "",
+  proxyPassword: "",
   userAgent: "Mozilla/5.0 (compatible; ZormaAgent/1.0; KI-Assistent)",
 };
 
@@ -47,6 +52,22 @@ const domainsError = (text: string): string | undefined => {
   if (bad.length) return `Ungültige Domain: ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? " …" : ""}`;
   return parseDomains(text).length > 500 ? "Höchstens 500 Einträge" : undefined;
 };
+/** Ports durch Komma/Leerzeichen getrennt; leer = alle. */
+const parsePorts = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).map((p) => p.trim()).filter(Boolean))];
+const portsError = (text: string): string | undefined => {
+  const bad = parsePorts(text).filter((p) => !/^\d{1,5}$/.test(p) || Number(p) < 1 || Number(p) > 65535);
+  if (bad.length) return `Ungültiger Port: ${bad.slice(0, 3).join(", ")}`;
+  return parsePorts(text).length > 50 ? "Höchstens 50 Ports" : undefined;
+};
+/** IPv4/IPv6 mit optionalem Präfix; die genaue Prüfung macht der Server. */
+const NETWORK_RE = /^(?:\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?|[0-9a-f:.]*:[0-9a-f:.]*(?:\/\d{1,3})?)$/;
+const networksError = (text: string): string | undefined => {
+  const bad = parseDomains(text).filter((n) => !NETWORK_RE.test(n));
+  if (bad.length) return `Ungültiges Netz: ${bad.slice(0, 3).join(", ")}`;
+  return parseDomains(text).length > 200 ? "Höchstens 200 Einträge" : undefined;
+};
+const proxyUrlError = (v: string): string | undefined =>
+  v.trim() === "" || /^https?:\/\/[^/?#@\s]+\/?$/i.test(v.trim()) ? undefined : "Bitte eine Adresse wie http://proxy:3128 angeben (ohne Pfad und ohne Zugangsdaten)";
 const isHttpUrl = (v: string) => /^https?:\/\/\S+$/.test(v.trim());
 
 export function InternetPage() {
@@ -56,6 +77,8 @@ export function InternetPage() {
   // Domainlisten als Text (eine pro Zeile), damit Zeilenumbrüche beim Tippen erhalten bleiben
   const [allowedText, setAllowedText] = useState("");
   const [blockedText, setBlockedText] = useState("");
+  const [portsText, setPortsText] = useState("");
+  const [networksText, setNetworksText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
 
@@ -74,6 +97,8 @@ export function InternetPage() {
     setForm(next);
     setAllowedText(next.allowedDomains.join("\n"));
     setBlockedText(next.blockedDomains.join("\n"));
+    setPortsText(next.allowedPorts.join(", "));
+    setNetworksText(next.blockedNetworks.join("\n"));
   };
 
   useEffect(() => {
@@ -93,6 +118,9 @@ export function InternetPage() {
   const langError = f.language.trim() !== "" && !/^[a-z]{2}$/i.test(f.language.trim()) ? "Bitte einen zweistelligen Sprachcode angeben, z. B. de" : undefined;
   const allowedError = domainsError(allowedText);
   const blockedError = domainsError(blockedText);
+  const portsErr = portsError(portsText);
+  const networksErr = networksError(networksText);
+  const proxyErr = proxyUrlError(f.proxyUrl);
   const uaError = f.userAgent.trim() === "" ? "Bitte einen User-Agent angeben" : f.userAgent.length > 300 ? "Höchstens 300 Zeichen" : undefined;
   const numbersInvalid = [
     [f.maxResults, 1, 20],
@@ -100,7 +128,7 @@ export function InternetPage() {
     [f.fetchMaxKb, 16, 20480],
     [f.fetchMaxChars, 1000, 100000],
   ].some(([v, min, max]) => !Number.isInteger(v) || v! < min! || v! > max!);
-  const canSave = !keyMissing && !baseUrlError && !ipError && !langError && !allowedError && !blockedError && !uaError && !numbersInvalid;
+  const canSave = !keyMissing && !baseUrlError && !ipError && !langError && !allowedError && !blockedError && !portsErr && !networksErr && !proxyErr && !uaError && !numbersInvalid;
   const canSearch = canSave && f.provider !== "" && query.trim() !== "";
   const canFetch = !allowedError && !blockedError && !uaError && !numbersInvalid && isHttpUrl(testUrl);
 
@@ -114,6 +142,11 @@ export function InternetPage() {
     userAgent: f.userAgent.trim(),
     allowedDomains: parseDomains(allowedText),
     blockedDomains: parseDomains(blockedText),
+    allowedPorts: parsePorts(portsText).map(Number),
+    blockedNetworks: parseDomains(networksText),
+    proxyUrl: f.proxyUrl.trim(),
+    proxyUsername: f.proxyUrl.trim() ? f.proxyUsername.trim() : "",
+    proxyPassword: f.proxyUrl.trim() && f.proxyUsername.trim() ? f.proxyPassword : "",
   });
 
   const save = async () => {
@@ -315,6 +348,28 @@ export function InternetPage() {
         </div>
         {(allowedError || blockedError) && <p className="mt-2 text-sm text-danger">{allowedError ?? blockedError}</p>}
 
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
+          <div>
+            <Field
+              label="Erlaubte Ports"
+              value={portsText}
+              onChange={setPortsText}
+              placeholder="80, 443, 8080, 8443"
+              error={portsErr}
+              description="Durch Komma getrennt. Leer = alle Ports. Andere Ports (z. B. Verwaltungsoberflächen) werden nie abgerufen."
+            />
+          </div>
+          <TextAreaField
+            label="Gesperrte Netze"
+            value={networksText}
+            onChange={setNetworksText}
+            rows={3}
+            placeholder={"203.0.113.7\n198.51.100.0/24"}
+            description="Eine IP oder ein Netz (CIDR) pro Zeile – immer gesperrt, auch wenn interne Netze erlaubt sind. Trage hier die öffentliche IP dieses Servers und intern genutzte öffentliche Adressbereiche ein."
+          />
+        </div>
+        {networksErr && <p className="mt-2 text-sm text-danger">{networksErr}</p>}
+
         <div className="mt-4">
           <Field label="User-Agent" value={f.userAgent} onChange={(userAgent) => set({ userAgent })} error={uaError} description="Kennung, mit der sich AgentHelper bei den Webseiten meldet." />
         </div>
@@ -372,6 +427,15 @@ export function InternetPage() {
             </div>
           )}
         </div>
+      </Section>
+
+      <Section title="Proxy" description="Nur nötig, wenn der Server nicht direkt ins Internet darf. Gilt für den Abruf von Webseiten und die Suche bei Brave und Tavily (nicht für SearXNG).">
+        <div className="grid gap-4 md:grid-cols-3">
+          <Field label="Proxy-Adresse" value={f.proxyUrl} onChange={(proxyUrl) => set({ proxyUrl, ...(f.proxyPassword === SECRET_MASK ? { proxyPassword: "" } : {}) })} placeholder="http://proxy.firma.de:3128" error={proxyErr} description="Leer = direkte Verbindung." />
+          <Field label="Benutzername (optional)" value={f.proxyUsername} onChange={(proxyUsername) => set({ proxyUsername, ...(f.proxyPassword === SECRET_MASK ? { proxyPassword: "" } : {}) })} />
+          <SecretField label="Passwort" mask={SECRET_MASK} value={f.proxyPassword} onChange={(proxyPassword) => set({ proxyPassword })} />
+        </div>
+        <p className="mt-2 text-xs text-muted">Der Server prüft jede Zieladresse weiterhin selbst und lässt den Proxy nur zur geprüften IP verbinden (CONNECT). Der Proxy muss CONNECT auch für Port 80 erlauben.</p>
       </Section>
 
       {saveError && (

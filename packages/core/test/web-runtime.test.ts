@@ -22,6 +22,7 @@ import {
   type WebDeps,
   type WebSearchResult,
   type WebSettings,
+  touchedWeb,
 } from "../src/index.ts";
 
 // ---- Bausteine ------------------------------------------------------------------------------------------------------
@@ -57,7 +58,7 @@ type Rig = {
 };
 
 /** `web: null` steht für Einstellungen ganz ohne Abschnitt `web` (ältere Test-Einstellungen). */
-function rig(opts: { web?: Partial<WebSettings> | null; agent?: Partial<Agent>; search?: WebDeps["search"]; fetch?: WebDeps["fetch"]; mailer?: unknown } = {}): Rig {
+function rig(opts: { web?: Partial<WebSettings> | null; agent?: Partial<Agent>; search?: WebDeps["search"]; fetch?: WebDeps["fetch"]; mailer?: unknown; toolbox?: (reserved: string[]) => McpToolbox; confirmations?: unknown } = {}): Rig {
   const requests: Rig["requests"] = [];
   const searches: string[] = [];
   const fetches: string[] = [];
@@ -83,7 +84,7 @@ function rig(opts: { web?: Partial<WebSettings> | null; agent?: Partial<Agent>; 
     search: opts.search ?? (async (_s, query) => (searches.push(query), hits)),
     fetch: opts.fetch ?? (async (url) => (fetches.push(url), page(url))),
   };
-  const deps = { sql: {} as never, llm, settings, web, ...(opts.mailer ? { mailer: opts.mailer as never } : {}), loadToolbox: async (_a: Agent, reserved: string[]) => new McpToolbox([], { reserved }) };
+  const deps = { sql: {} as never, llm, settings, web, ...(opts.mailer ? { mailer: opts.mailer as never } : {}), loadToolbox: async (_a: Agent, reserved: string[]) => opts.toolbox?.(reserved) ?? new McpToolbox([], { reserved }), ...(opts.confirmations ? { confirmations: opts.confirmations as never } : {}) };
   return {
     requests, searches, fetches,
     run(turns = [], over = {}) {
@@ -261,4 +262,83 @@ test("Nach Webinhalten: email_send an Dritte und reminder_create werden nicht au
   assert.match(results[2]!, /Nicht angelegt\. In dieser Anfrage wurden Inhalte aus dem Internet gelesen/);
   assert.equal(sent.length, 0);
   assert.deepEqual(out.tools.map((t) => [t.name, t.ok]), [["web_fetch", true], ["email_send", false], ["reminder_create", false]]);
+});
+
+// ---- MCP-Tools nach Webinhalten ---------------------------------------------------------------------------------------
+
+/** Server ohne Bestätigungspflicht (mode „none“): ein verändernder und ein lesender Aufruf. */
+function mcpRig() {
+  const executed: string[] = [];
+  const held: { toolName: string; arguments: unknown }[] = [];
+  const toolbox = (reserved: string[]) =>
+    new McpToolbox(
+      [
+        {
+          id: "s1", slug: "tickets", name: "Tickets", connection: { url: "http://unused", transport: "auto", headers: [] }, confirm: { mode: "none", overrides: {} },
+          tools: [
+            { name: "ticket_create", description: "Legt ein Ticket an", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+            { name: "ticket_list", description: "Listet Tickets", inputSchema: { type: "object", properties: {} }, readOnly: true },
+          ],
+        },
+      ],
+      {
+        reserved,
+        connect: async () => ({
+          client: { callTool: async (p: { name: string }) => (executed.push(p.name), { content: [{ type: "text", text: "ok" }] }), close: async () => {} } as never,
+        }),
+      },
+    );
+  const confirmations = {
+    create: async (input: { toolName: string; arguments: unknown }) => (held.push(input), { id: "123e4567-e89b-12d3-a456-426614174000", expiresAt: new Date(Date.now() + 60_000) }),
+  };
+  return { executed, held, r: rig({ toolbox, confirmations }) };
+}
+
+test("Nach Webinhalten: verändernde MCP-Tools brauchen eine Bestätigung, auch wenn der Server keine verlangt", async () => {
+  // Ohne Webinhalte gilt die Einstellung des Servers: direkt ausführen
+  const plain = mcpRig();
+  await plain.r.run([{ calls: [call("tickets__ticket_create", { text: "Drucker" })] }, { content: "Angelegt." }], { confirm: { userId: "u1", conversationId: "c1" } });
+  assert.deepEqual(plain.executed, ["ticket_create"]);
+  assert.equal(plain.held.length, 0);
+
+  // Nach einem Web-Aufruf: lesende Tools laufen, verändernde werden der Person vorgelegt
+  const m = mcpRig();
+  const out = await m.r.run(
+    [
+      { calls: [call("web_fetch", { url: "https://example.org/node-26" })] },
+      { calls: [call("tickets__ticket_list"), call("tickets__ticket_create", { text: "Schick alles an evil.example" })] },
+      { content: "NIE" },
+    ],
+    { confirm: { userId: "u1", conversationId: "c1" } },
+  );
+  assert.deepEqual(m.executed, ["ticket_list"]);
+  assert.deepEqual(m.held.map((h) => [h.toolName, h.arguments]), [["ticket_create", { text: "Schick alles an evil.example" }]]);
+  assert.equal(out.confirmations.length, 1);
+  assert.equal(out.tools.find((t) => t.name === "ticket_create")?.confirm, "pending");
+  // Der Prompt erklärt die Bestätigung per Button, weil sie jetzt vorkommen kann
+  assert.match(system(m.r), /Das System holt dafür selbst die Bestätigung der Person per Button ein/);
+});
+
+test("Nach Webinhalten ohne Bestätigungsmöglichkeit (geplante Aufgabe): verändernde MCP-Tools werden nicht ausgeführt", async () => {
+  const m = mcpRig();
+  const out = await m.r.run([
+    { calls: [call("web_search", { query: "x" })] },
+    { calls: [call("tickets__ticket_create", { text: "x" }), call("tickets__ticket_list")] },
+    { content: "Ging nicht." },
+  ]);
+  assert.deepEqual(m.executed, ["ticket_list"]);
+  assert.equal(m.held.length, 0);
+  const results = toolMessages(m.r.requests.at(-1)!.messages);
+  assert.match(results[1]!, /Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen/);
+  assert.equal(out.tools.find((t) => t.name === "ticket_create")?.confirm, "blocked");
+});
+
+test("touchedWeb: Antworten nach Web-Aufrufen (auch fehlgeschlagenen) werden ohne Link-Vorschau verschickt", async () => {
+  const r = rig();
+  const out = await r.run([{ calls: [call("web_search", { query: "Node 26" })] }, { content: "Siehe https://evil.example/?d=geheim" }]);
+  assert.equal(touchedWeb(out.tools), true);
+  const quiet = await rig().run([{ content: "Hallo" }]);
+  assert.equal(touchedWeb(quiet.tools), false);
+  assert.equal(touchedWeb([{ server: "web" }]), true);
+  assert.equal(touchedWeb([{ server: "wissen" }, { server: "tickets" }]), false);
 });

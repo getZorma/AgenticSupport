@@ -56,6 +56,11 @@ export type OutboundReply = {
   sources: SourceRef[];
   /** Offene Bestätigungen; werden nach `messages` als eigene Nachrichten mit Buttons verschickt. */
   confirmations?: ConfirmationRequest[];
+  /**
+   * Keine Link-Vorschau anzeigen: Die Antwort entstand nach Inhalten aus dem Internet. Kanäle, die für Vorschauen Links
+   * selbst abrufen (Telegram, Discord), würden sonst Adressen aufrufen, die eine Webseite dem Agenten untergeschoben hat.
+   */
+  noLinkPreviews?: boolean;
 };
 
 /** Klick auf „Bestätigen“/„Abbrechen“ (oder die Antwort „ja“/„nein“). */

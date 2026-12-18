@@ -1,6 +1,7 @@
+import { ProxyAgent } from "undici";
 import { fetchFor } from "./net.ts";
 import { hostAllowed } from "./web-fetch.ts";
-import type { WebSearchProvider, WebSettings } from "./web-settings.ts";
+import { webProxy, type WebSearchProvider, type WebSettings } from "./web-settings.ts";
 
 /**
  * Websuche über einen Suchanbieter (docs/internet-zugriff.md, Abschnitt 3.3): Brave Search, Tavily oder eine eigene
@@ -52,6 +53,25 @@ const SETTINGS_HINT = "Dashboard › Internet";
 type RawResult = { title?: unknown; url?: unknown; snippet?: unknown; published?: unknown };
 type ProviderRequest = { url: string; init: RequestInit; parse: (data: unknown) => RawResult[] | null };
 
+const proxyAgents = new Map<string, ProxyAgent>();
+
+/** fetch über den eingestellten Proxy, ohne Proxy das normale fetch. */
+function proxiedFetch(settings: WebSettings): typeof fetch {
+  const proxy = webProxy(settings);
+  if (!proxy) return fetch;
+  const token = proxy.username ? `Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ""}`).toString("base64")}` : undefined;
+  const key = `${proxy.url}\n${token ?? ""}`;
+  let dispatcher = proxyAgents.get(key);
+  if (!dispatcher) {
+    for (const old of proxyAgents.values()) void old.close().catch(() => {});
+    proxyAgents.clear();
+    dispatcher = new ProxyAgent({ uri: proxy.url, ...(token ? { token } : {}) });
+    proxyAgents.set(key, dispatcher);
+  }
+  const d = dispatcher;
+  return ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, dispatcher: d } as RequestInit)) as typeof fetch;
+}
+
 export async function webSearch(
   settings: WebSettings,
   query: string,
@@ -72,7 +92,8 @@ export async function webSearch(
   const timeout = AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   // Feste IP und TLS-Ausnahme nur für die eigene SearXNG-Instanz, nie für die öffentlichen APIs (Schlüssel im Header)
-  const doFetch = opts.fetchImpl ?? (provider === "searxng" ? fetchFor(req.url, { hostIp: settings.hostIp, ignoreTlsErrors: settings.ignoreTlsErrors }) : fetch);
+  // SearXNG läuft meist intern (feste IP/TLS wie andere interne Dienste); Brave/Tavily gehen bei Bedarf über den Proxy
+  const doFetch = opts.fetchImpl ?? (provider === "searxng" ? fetchFor(req.url, { hostIp: settings.hostIp, ignoreTlsErrors: settings.ignoreTlsErrors }) : proxiedFetch(settings));
 
   let res: Response;
   let body: string;

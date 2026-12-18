@@ -333,6 +333,16 @@ export class McpToolbox {
     return this.#byFunction.get(functionName)?.confirm ?? false;
   }
 
+  /** Verändert das Tool womöglich etwas? (Ohne readOnlyHint des Servers: ja.) */
+  mayMutate(functionName: string): boolean {
+    return this.#byFunction.get(functionName)?.tool.readOnly !== true;
+  }
+
+  /** Gibt es Tools, die womöglich etwas verändern? */
+  get hasMutatingTools(): boolean {
+    return [...this.#byFunction.values()].some((e) => e.tool.readOnly !== true);
+  }
+
   /** Gibt es überhaupt Tools mit Bestätigungspflicht? */
   get hasConfirmedTools(): boolean {
     return [...this.#byFunction.values()].some((e) => e.confirm);

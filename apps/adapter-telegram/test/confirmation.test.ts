@@ -32,3 +32,9 @@ test("sendConfirmation: HTML abgelehnt → Klartext, Buttons bleiben", async () 
   assert.equal(sent[0]!.text, c.text);
   assert.equal(sent[0]!.other.reply_markup.inline_keyboard.flat().length, 2);
 });
+
+test("sendConfirmation: ohne Link-Vorschau (die Zusammenfassung kann Adressen aus Tool-Argumenten enthalten)", async () => {
+  const sent: Sent[] = [];
+  await sendConfirmation({ sendMessage: async (chat: number | string, text: string, other: any) => void sent.push({ chat, text, other }) } as never, 42, c);
+  assert.deepEqual(sent[0]!.other.link_preview_options, { is_disabled: true });
+});

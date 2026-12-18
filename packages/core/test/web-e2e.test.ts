@@ -59,7 +59,7 @@ const agent: Agent = {
 };
 
 const settingsFor = (over: Partial<WebSettings> = {}): WebSettings => ({
-  ...webSettingsSchema.parse({ provider: "searxng", baseUrl: base, allowPrivateNetworks: true }),
+  ...webSettingsSchema.parse({ provider: "searxng", baseUrl: base, allowPrivateNetworks: true, allowedPorts: [] }),
   ...over,
 });
 

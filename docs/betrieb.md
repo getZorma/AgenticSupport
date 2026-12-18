@@ -285,7 +285,8 @@ Kurzfassung:
 - zum Suchanbieter: `api.search.brave.com` (Brave) bzw. `api.tavily.com` (Tavily). Eine eigene SearXNG-Instanz muss nur intern erreichbar sein.
 - zu den abgerufenen Webseiten: beliebige Ziele. Wer das einschränken will, tut es in Zorma mit einer **Positivliste** (*Erlaubte Domains*) und zusätzlich in der Firewall.
 - Die Namensauflösung der Container nutzt den DNS-Server des Docker-Hosts (siehe „Interne Adressen“).
-- **Ein HTTP-Proxy wird derzeit nicht unterstützt**: Zorma wertet `HTTP_PROXY`/`HTTPS_PROXY` nicht aus. Auf einem Netz, das ausgehenden Verkehr nur über einen Proxy erlaubt, muss die Firewall den direkten Zugang für `server` und `worker` zu den gewünschten Zielen freigeben (oder ein transparenter Proxy dazwischenliegen). Ohne Zugang melden Testsuche und Testabruf, dass der Anbieter bzw. die Seite nicht erreichbar ist.
+- **HTTP-Proxy:** Darf der Server nur über einen Proxy ins Internet, trägt man ihn unter *Internet › Proxy* ein (Adresse, optional Benutzername und Passwort). Er gilt für den Abruf von Webseiten und die Suche bei Brave und Tavily. Der Proxy muss `CONNECT` erlauben, auch zu IP-Adressen und Port 80 (Zorma prüft jedes Ziel selbst und lässt den Proxy nur zur geprüften IP verbinden). Umgebungsvariablen wie `HTTPS_PROXY` wertet Zorma nicht aus. Ohne Zugang melden Testsuche und Testabruf, dass der Anbieter bzw. die Seite nicht erreichbar ist.
+- Standardmäßig ruft `web_fetch` nur die Ports 80, 443, 8080 und 8443 auf (*Internet › Erlaubte Ports*). Die öffentliche IP des eigenen Servers unter *Gesperrte Netze* eintragen.
 
 **Datenschutz.** Suchanfragen gehen an den gewählten Anbieter, abgerufene Seiteninhalte an den KI-Endpunkt. Jeder Aufruf steht im *Protokoll*. Einzelheiten in [internet-zugriff.md](internet-zugriff.md#datenschutz).
 
@@ -526,7 +527,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # Unter Computer einen Computer anlegen, im Agenten zuweisen und schreiben: „Öffne bitte die Webseite …“. Die Aktionen stehen im Protokoll.
 # Echte Computer im Dev-Stack: docker build -t zorma-agents:dev-computer deploy/computer, Profil „computers“ einschalten, COMPUTER_DEV_URL= (leer) setzen.
 # Internet ohne Internet: Fake-Web (tools/fake-web.ts, Port 11800). Unter Internet: Anbieter SearXNG, Adresse http://fake-web:11800; für Webseiten abrufen
-# zusätzlich „Interne Netze erlauben“ einschalten (nur für die Entwicklung!). Testseiten: /seiten/artikel, /seiten/injektion, /seiten/gross …
+# zusätzlich „Interne Netze erlauben“ einschalten und Port 11800 erlauben (nur für die Entwicklung!). Testseiten: /seiten/artikel, /seiten/injektion, /seiten/gross …
 pnpm --filter @zorma/dashboard dev   # Dashboard mit Hot Reload, Proxy auf den Server (Port 18080)
 ```
 

@@ -470,7 +470,7 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
 }
 
 const M365_TAINT_WEB_RESULT =
-  "Nicht ausgeführt: In diesem Gespräch wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Webabrufe und Websuchen die Bestätigung der Person per Button " +
+  "Nicht ausgeführt: In diesem Gespräch wurden E-Mails, Kalendereinträge oder Nachrichten anderer Agenten gelesen. Danach brauchen Webabrufe und Websuchen die Bestätigung der Person per Button " +
   "(über Adresse oder Suchanfrage könnten sonst private Daten nach außen gehen) – in diesem Lauf ist das nicht möglich. Sag ehrlich, dass nichts abgerufen wurde.";
 
 /** Gehen alle Empfänger (to, cc) einer email_send-Anfrage an die anfragende Person selbst? */
@@ -518,7 +518,9 @@ async function runLoop(
   // aus dem Verlauf nach außen gehen. „agent“ nur mit Bestätigungsmöglichkeit: In der automatischen Bearbeitung einer
   // Agent-Anfrage (ohne confirm) stammt der Text von der anfragenden Person selbst, und die Rechte reichen nicht weiter als ihre.
   // „web“ löst das nicht aus: Fremde Webseiten sind kein Zugriff auf private Daten im Verlauf.
-  const needsWebConfirm = (): boolean => taint.has("m365") || (taint.has("agent") && !!input.confirm);
+  // Nach Agent-Nachrichten gilt die Sperre überall außer in der automatischen Bearbeitung einer Anfrage (dort stammt der Auftrag
+  // von der anfragenden Person selbst). Läufe ohne Bestätigungsmöglichkeit (z. B. Erinnerungen) werden damit gesperrt statt gehalten.
+  const needsWebConfirm = (): boolean => taint.has("m365") || (taint.has("agent") && !input.agentRequests?.parent);
   // Die Person hat die Nutzung des Computers für diese Anfrage freigegeben (Fortsetzung nach der Bestätigung)
   let computerGranted = false;
   let limitNoted = false;

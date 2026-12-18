@@ -641,11 +641,11 @@ test("Nachrichten anderer Agenten im Verlauf: Der Computer braucht die Bestätig
   assert.deepEqual(r.confirmations.created.map((c) => [c.toolName, c.explicit]), [["computer_use", true], ["computer_exec", true]]);
   assert.ok(out.confirmations.every((c) => c.approveLabel === "Freigeben"));
 
-  // Ohne Bestätigungsmöglichkeit (automatische Läufe) bleibt es bei den Einstellungen: nicht gesperrt
+  // Ohne Bestätigungsmöglichkeit (z. B. Erinnerung mit Agent-Nachricht im Verlauf): gesperrt, nichts getippt
   const auto = await rig({ computer: { requireConfirmation: false, allowShell: true } });
-  await auto.run({ history: [agentMsg], text: "Mach das" }, [{ calls: [call("computer_type", { text: "x" })] }, { content: "Getippt." }]);
+  await auto.run({ history: [agentMsg], text: "Mach das" }, [{ calls: [call("computer_type", { text: "x" })] }, { content: "Ging nicht." }]);
   assert.equal(auto.confirmations.created.length, 0);
-  assert.equal(auto.fake.actions.length, 1);
+  assert.equal(auto.fake.actions.length, 0);
 
   // Fremde Webinhalte allein lösen die Bestätigung nicht aus
   const web = await rig({ computer: { requireConfirmation: false, allowShell: true } });

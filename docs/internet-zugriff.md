@@ -14,14 +14,14 @@ Dieses Dokument hat zwei Teile: **Für Betreiber** (Einrichtung und Betrieb) und
 
 | Tool | Was der Agent damit tut |
 |---|---|
-| `web_search` | Sucht über einen Suchanbieter (Brave Search, Tavily oder eine eigene SearXNG-Instanz) und bekommt eine Trefferliste mit Titel, Adresse und Auszug. |
+| `web_search` | Sucht über einen Suchanbieter (Brave Search, Tavily, eine eigene SearXNG-Instanz oder das inkludierte SearXNG) und bekommt eine Trefferliste mit Titel, Adresse und Auszug. |
 | `web_fetch` | Ruft eine Webseite ab und liest ihren Inhalt als Text. Unterstützt werden HTML, Text, Markdown, CSV, JSON, XML/RSS und PDF. Bilder und andere Binärdateien lehnt das Tool ab. |
 
 Ein Agent bekommt ein Tool nur, wenn **beides** gilt:
 
 | Tool | Schalter beim Agenten | Globale Einstellung (Seite *Internet*) |
 |---|---|---|
-| `web_search` | *Im Internet suchen* | Suchanbieter eingerichtet (Brave/Tavily: API-Schlüssel eingetragen, SearXNG: Adresse eingetragen) |
+| `web_search` | *Im Internet suchen* | Suchanbieter eingerichtet (Brave/Tavily: API-Schlüssel eingetragen, SearXNG: Adresse eingetragen, inkludiertes SearXNG: Dienst installiert) |
 | `web_fetch` | *Webseiten abrufen* | *Webseiten abrufen* eingeschaltet (Standard: an) |
 
 Beide Schalter sind bei neuen und bestehenden Agenten **aus**. Es ändert sich also nichts, bis Sie einem Agenten den
@@ -67,6 +67,28 @@ Zorma ruft `https://api.search.brave.com` mit dem Schlüssel im Header `X-Subscr
 
 Zorma ruft `https://api.tavily.com/search` mit dem Schlüssel als `Authorization: Bearer` auf.
 
+#### Inkludiertes SearXNG
+
+Am einfachsten: AgentHelper bringt SearXNG als optionalen Dienst mit. Es braucht weder Konto noch Schlüssel.
+
+1. Auf dem Server `./setup.sh --searxng` ausführen. Das startet den Dienst `searxng` (Image `…:<version>-searxng`,
+   offizielles SearXNG mit fester Version und fertiger Konfiguration: JSON an, Bot-Schutz und Bild-Proxy aus, keine
+   Statistiken). Er ist nur im Docker-Netz erreichbar und hat keinen veröffentlichten Port.
+2. Im Dashboard unter *Internet*: Anbieter **Inkludiertes SearXNG**, *Testsuche*, speichern. Die Auswahl erscheint nur,
+   wenn der Dienst installiert ist.
+
+Hinweise:
+- **Quellen:** SearXNG fragt seine Standard-Suchmaschinen ab (u. a. Google, Bing, DuckDuckGo, Brave). Einzelne davon
+  drosseln oder verlangen ein CAPTCHA, wenn viele Anfragen von einer IP kommen. SearXNG nutzt dann die übrigen.
+- **Wikipedia, Wikidata und OpenStreetMap** verlangen eine Kontaktadresse und bleiben ohne sie aus. Dafür in der `.env`
+  `SEARXNG_CONTACT_URL=mailto:it@firma.de` (o. ä.) eintragen und `./setup.sh` ausführen.
+- **Proxy:** Das inkludierte SearXNG nutzt den Proxy aus dem Dashboard nicht. Es braucht direkten Internetzugang
+  (Port 443 nach außen).
+- **Abschalten:** `./setup.sh --no-searxng` entfernt den Dienst. Ist er danach noch als Anbieter gewählt, ist die
+  Websuche aus, und die Seite *Internet* zeigt einen Hinweis.
+- Eigene Anpassungen (andere Suchmaschinen, Limiter) sind im inkludierten Dienst nicht vorgesehen. Dafür eine eigene
+  Instanz betreiben (nächster Abschnitt).
+
 #### SearXNG (selbst gehostet)
 
 [SearXNG](https://docs.searxng.org) ist eine freie Metasuchmaschine, die Sie selbst betreiben. Es braucht keinen
@@ -107,7 +129,7 @@ Anfragen stark, und Suchanfragen Ihrer Nutzer gingen an fremde Betreiber.
 
 | Einstellung | Wirkung | Standard |
 |---|---|---|
-| Anbieter | Brave, Tavily oder SearXNG. Leer = Websuche für alle Agenten aus. | leer |
+| Anbieter | Brave, Tavily, SearXNG oder das inkludierte SearXNG (nur wenn installiert). Leer = Websuche für alle Agenten aus. | leer |
 | API-Schlüssel / Adresse | Schlüssel (Brave, Tavily; verschlüsselt gespeichert) bzw. Adresse der SearXNG-Instanz | – |
 | Treffer pro Suche | 1–20. Obergrenze; der Agent kann pro Aufruf weniger anfordern. | 5 |
 | Sprache | Bevorzugte Sprache der Treffer als Sprachcode (`de`, `en` …), leer = egal. Wirkt bei Brave und SearXNG, nicht bei Tavily; Codes, die Brave nicht kennt, werden ignoriert. | `de` |
@@ -132,7 +154,7 @@ Anfragen stark, und Suchanfragen Ihrer Nutzer gingen an fremde Betreiber.
 
 | Einstellung | Wirkung | Standard |
 |---|---|---|
-| Proxy-Adresse | HTTP(S)-Proxy, z. B. `http://proxy.firma.de:3128`, ohne Pfad und Zugangsdaten. Gilt für `web_fetch` und die Suche bei Brave und Tavily, nicht für SearXNG (meist intern). Leer = direkt. | leer |
+| Proxy-Adresse | HTTP(S)-Proxy, z. B. `http://proxy.firma.de:3128`, ohne Pfad und Zugangsdaten. Gilt für `web_fetch` und die Suche bei Brave und Tavily, nicht für SearXNG (meist intern) und nicht für das inkludierte SearXNG. Leer = direkt. | leer |
 | Benutzername / Passwort | Anmeldung am Proxy (Basic). Das Passwort wird verschlüsselt gespeichert und nur an denselben Proxy geschickt: Ändert sich Adresse oder Benutzername, muss es neu eingegeben werden. | leer |
 
 Auch über den Proxy prüft Zorma jede Zieladresse selbst: Es löst den Namen auf, prüft die IP (intern, gesperrte Netze)
@@ -353,6 +375,9 @@ export function describeWebSearchError(err: unknown): string;
 - Brave: `GET https://api.search.brave.com/res/v1/web/search?q=…&count=…&search_lang=…&safesearch=…`, Header `X-Subscription-Token`.
 - Tavily: `POST https://api.tavily.com/search` mit `Authorization: Bearer <key>`, Body `{ query, max_results, search_depth: "basic" }`.
 - SearXNG: `GET <baseUrl>/search?q=…&format=json&language=…&safesearch=0|1|2` (API-Schlüssel optional als `Authorization: Bearer`).
+- Inkludiertes SearXNG (`provider = "searxng-builtin"`): wie SearXNG, aber `baseUrl` = Umgebungsvariable `ZORMA_SEARXNG_URL`
+  (von `setup.sh` nur bei Profil `searxng` auf `http://searxng:8080` gesetzt), ohne Schlüssel, feste IP und TLS-Ausnahme.
+  Ohne die Variable gilt die Suche als nicht eingerichtet, und `PUT /settings/web` lehnt den Anbieter ab.
 - Verbindung über `fetchFor(url, { hostIp, ignoreTlsErrors })` aus net.ts (der Anbieter darf intern sein, z. B. SearXNG).
 - Zeitlimit 15 s. Treffer auf `count` (Standard `settings.maxResults`) begrenzen, nur http(s)-URLs, Duplikate entfernen,
   Treffer gegen `allowedDomains`/`blockedDomains` filtern (`hostAllowed` aus web-fetch.ts), HTML-Tags aus Snippets entfernen.

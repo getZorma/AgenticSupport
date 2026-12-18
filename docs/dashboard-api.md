@@ -29,7 +29,7 @@ Schreibende Requests mit Cookie brauchen `content-type: application/json` (bzw. 
 {
   checklist: { llm: boolean; knowledge: boolean; channels: boolean; users: boolean }, // erledigt?
   llm: { configured: boolean; chatModel: string; embeddingModel: string; dimensions: number | null },
-  web: { searchConfigured: boolean; provider: ""|"brave"|"tavily"|"searxng"; fetchEnabled: boolean }, // Internet global eingerichtet?
+  web: { searchConfigured: boolean; provider: ""|"brave"|"tavily"|"searxng"|"searxng-builtin"; fetchEnabled: boolean }, // Internet global eingerichtet?
   channels: ChannelStatus[],
   counts: { users: number; linkedUsers: number; agents: number; spaces: number; documents: number;
             documentsPending: number; documentsFailed: number; runs24h: number; errors24h: number },
@@ -51,7 +51,8 @@ ChannelStatus = { channel: "telegram"|"discord"|"teams"; enabled: boolean;
   assist: { model: string },  // Modell des Prompt-Assistenten, leer = Standard-Chat-Modell
   speech: SpeechSettings,     // Mobile App, Spracherkennung und Sprachausgabe (siehe unten)
   web: WebSettings,           // Internet-Zugriff der Agenten (siehe unten), apiKey maskiert
-  webSearchConfigured: boolean, // Anbieter samt nötiger Angaben eingetragen (brave/tavily: apiKey; searxng: baseUrl)
+  webSearchConfigured: boolean, // Anbieter samt nötiger Angaben eingetragen (brave/tavily: apiKey; searxng: baseUrl; searxng-builtin: Dienst installiert)
+  searxngBuiltin: boolean,      // inkludiertes SearXNG installiert (./setup.sh --searxng, Umgebungsvariable ZORMA_SEARXNG_URL)
   index: { model: string; dimensions: number; textSearch: string } | null   // aktuell aufgebauter Suchindex, nur lesen
 }
 MailSettings = {
@@ -74,7 +75,7 @@ MailSettings = {
 | `PUT /settings/speech` | wie `settings.speech` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext |
 | `POST /settings/speech/test` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: { ok, error?, sample? } \| null, tts: { ok, error?, bytes? } \| null }` – `null`, wenn das jeweilige Modell leer ist; `sample` = erkannter Text eines Beispieltons, `bytes` = Größe des erzeugten Audios. Speichert nichts. |
 | `POST /settings/speech/models` | wie `settings.speech` (Formularstand, `apiKey` darf Maske sein) | `{ stt: string[], tts: string[], voices: { [modell]: string[] }, error? }` – Sprachmodelle des Endpunkts (`GET /models?output_modalities=audio`). Nennt der Endpunkt Operationen und Stimmen (LLM Hub), zählen diese; sonst wird nach dem Modellnamen eingeordnet. Fehler stehen in `error`. |
-| `PUT /settings/web` | wie `settings.web` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext; bei `provider: "searxng"` ist `baseUrl` (http/https) Pflicht |
+| `PUT /settings/web` | wie `settings.web` (ganzer Abschnitt; `apiKey` darf Maske sein = behalten) | `{ settings }` – ungültige Werte ergeben 400 mit Fehlertext; bei `provider: "searxng"` ist `baseUrl` (http/https) Pflicht, `provider: "searxng-builtin"` nur bei installiertem Dienst (sonst 400) |
 | `POST /settings/web/test` | `{ settings?: Partial<WebSettings>, query?: string }` – Formularwerte über den gespeicherten Einstellungen (`apiKey` darf Maske sein = gespeicherter Schlüssel); `query` Standard `"Zorma"` | `{ ok: true, results: { title, url, snippet, published?: string }[] }` oder `{ ok: false, error: string }` (kein Anbieter gewählt, Schlüssel/Adresse fehlt, Anbieter nicht erreichbar, Schlüssel ungültig, Kontingent erschöpft …). Speichert nichts; ungültige Werte in `settings` → 400. |
 | `POST /settings/web/fetch-test` | `{ url: string }` – ruft die Seite mit den **gespeicherten** Einstellungen ab (SSRF-Schutz, Domainlisten, Größen wie bei `web_fetch`) | `{ ok: true, status, title, finalUrl, chars, excerpt /*≤ 500 Zeichen*/ }` oder `{ ok: false, error: string, status?: number, finalUrl?: string }` (z. B. gesperrte Adresse, Zeitüberschreitung, HTTP 404, nicht unterstützter Typ, Abruf abgeschaltet). Fehler kommen immer mit HTTP 200; 400 nur bei fehlender `url`. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
@@ -106,7 +107,7 @@ SpeechSettings = {
 ```ts
 WebSettings = {
   // Websuche (web_search)
-  provider: ""|"brave"|"tavily"|"searxng",  // leer = Websuche für alle Agenten aus, Standard ""
+  provider: ""|"brave"|"tavily"|"searxng"|"searxng-builtin",  // leer = Websuche für alle Agenten aus, Standard ""; searxng-builtin = inkludiertes SearXNG (Adresse kommt aus der Installation)
   apiKey: string /*maskiert*/,               // Brave, Tavily; bei SearXNG optional (Bearer)
   baseUrl: string,                           // nur SearXNG, z. B. "http://searxng:8080"
   hostIp: string, ignoreTlsErrors: boolean,  // feste IP / Zertifikatsprüfung des Suchanbieters

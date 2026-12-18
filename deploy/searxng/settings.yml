@@ -1,0 +1,23 @@
+# Konfiguration des inkludierten SearXNG (Standardwerte von SearXNG, hier nur die Abweichungen).
+# Wird mit dem Image ausgeliefert und bei Updates ersetzt. Eigene Anpassungen: docs/internet-zugriff.md.
+use_default_settings: true
+
+general:
+  instance_name: "AgentHelper-Suche"
+  enable_metrics: false
+
+search:
+  # Die Agenten fragen das JSON-Format ab; html bleibt für die Fehlersuche im Browser
+  formats: [html, json]
+  safe_search: 1
+  autocomplete: ""
+
+server:
+  # Nur Zorma fragt an (aus dem Docker-Netz) – der Bot-Schutz würde diese Anfragen bremsen und braucht Valkey
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+valkey:
+  url: false

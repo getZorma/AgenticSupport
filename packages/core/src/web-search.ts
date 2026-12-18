@@ -1,7 +1,7 @@
 import { ProxyAgent } from "undici";
 import { fetchFor } from "./net.ts";
 import { hostAllowed } from "./web-fetch.ts";
-import { webProxy, type WebSearchProvider, type WebSettings } from "./web-settings.ts";
+import { builtinSearxngUrl, webProxy, type WebSearchProvider, type WebSettings } from "./web-settings.ts";
 
 /**
  * Websuche über einen Suchanbieter (docs/internet-zugriff.md, Abschnitt 3.3): Brave Search, Tavily oder eine eigene
@@ -47,7 +47,7 @@ const MAX_SNIPPET_CHARS = 500;
 /** Größere Antworten eines Suchanbieters sind kein Suchergebnis mehr. */
 const MAX_RESPONSE_CHARS = 5_000_000;
 
-const LABEL: Record<WebSearchProvider, string> = { brave: "Brave Search", tavily: "Tavily", searxng: "SearXNG" };
+const LABEL: Record<WebSearchProvider, string> = { brave: "Brave Search", tavily: "Tavily", searxng: "SearXNG", "searxng-builtin": "SearXNG (inkludiert)" };
 const SETTINGS_HINT = "Dashboard › Internet";
 
 type RawResult = { title?: unknown; url?: unknown; snippet?: unknown; published?: unknown };
@@ -77,9 +77,20 @@ export async function webSearch(
   query: string,
   opts: { count?: number; signal?: AbortSignal; fetchImpl?: typeof fetch } = {},
 ): Promise<WebSearchResult[]> {
-  const provider = settings.provider;
-  if (provider === "") throw new WebSearchError("not_configured", `Es ist kein Suchanbieter eingerichtet (${SETTINGS_HINT}).`);
-  const label = LABEL[provider];
+  const chosen = settings.provider;
+  if (chosen === "") throw new WebSearchError("not_configured", `Es ist kein Suchanbieter eingerichtet (${SETTINGS_HINT}).`);
+  const builtin = chosen === "searxng-builtin";
+  if (builtin) {
+    const baseUrl = builtinSearxngUrl();
+    if (!baseUrl) {
+      throw new WebSearchError("not_configured", `Das inkludierte SearXNG ist auf diesem Server nicht installiert (./setup.sh --searxng) – bitte einen anderen Anbieter wählen (${SETTINGS_HINT}).`);
+    }
+    // Wie eine eigene SearXNG-Instanz, aber mit fester Adresse aus der Installation; Schlüssel, feste IP und TLS-Ausnahme
+    // aus dem Formular gelten hier nicht
+    settings = { ...settings, provider: "searxng", baseUrl, apiKey: "", hostIp: "", ignoreTlsErrors: false };
+  }
+  const provider: WebSearchProvider = builtin ? "searxng" : chosen;
+  const label = LABEL[chosen];
   const q = query.replace(/\s+/g, " ").trim().slice(0, MAX_QUERY_CHARS).trim();
   if (!q) throw new WebSearchError("invalid_query", "Die Suchanfrage ist leer.");
   const count = clampCount(Math.min(opts.count ?? settings.maxResults, settings.maxResults));

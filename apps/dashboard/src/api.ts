@@ -139,7 +139,8 @@ export type SpeechTestResult = {
 };
 /** Internet-Zugriff der Agenten (Seite „Internet“); apiKey ist maskiert */
 export type WebSettings = {
-  provider: "" | "brave" | "tavily" | "searxng";
+  /** searxng-builtin = das mitinstallierte SearXNG (./setup.sh --searxng) */
+  provider: "" | "brave" | "tavily" | "searxng" | "searxng-builtin";
   apiKey: string;
   baseUrl: string;
   hostIp: string;
@@ -190,6 +191,8 @@ export type Settings = {
   web: WebSettings;
   /** Websuche eingerichtet (Anbieter samt nötiger Angaben) */
   webSearchConfigured: boolean;
+  /** Das inkludierte SearXNG ist auf diesem Server installiert (./setup.sh --searxng) */
+  searxngBuiltin?: boolean;
   index: { model: string; dimensions: number; textSearch: string } | null;
 };
 export type LlmTestResult = {

@@ -15,8 +15,17 @@ const domainSchema = z
   .toLowerCase()
   .refine((v) => HOST_RE.test(v) || isIP(v.replace(/^\[|\]$/g, "")) === 6, "Ungültige Domain");
 
-export const WEB_SEARCH_PROVIDERS = ["brave", "tavily", "searxng"] as const;
+/** „searxng-builtin“ = das mitinstallierte SearXNG (./setup.sh --searxng), Adresse aus ZORMA_SEARXNG_URL. */
+export const WEB_SEARCH_PROVIDERS = ["brave", "tavily", "searxng", "searxng-builtin"] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+
+/**
+ * Adresse des inkludierten SearXNG (Dienst „searxng“), von setup.sh nur bei eingeschaltetem Dienst gesetzt; sonst "".
+ * Wird bei jedem Aufruf gelesen, damit Tests die Umgebung setzen können.
+ */
+export function builtinSearxngUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return env.ZORMA_SEARXNG_URL?.trim() ?? "";
+}
 
 export const webSettingsSchema = z.object({
   /** Suchanbieter; leer = Websuche für alle Agenten aus. */
@@ -82,6 +91,7 @@ export type WebSettings = z.infer<typeof webSettingsSchema>;
 export function webSearchConfigured(s: WebSettings): boolean {
   if (s.provider === "") return false;
   if (s.provider === "searxng") return s.baseUrl !== "";
+  if (s.provider === "searxng-builtin") return builtinSearxngUrl() !== "";
   return s.apiKey !== "";
 }
 

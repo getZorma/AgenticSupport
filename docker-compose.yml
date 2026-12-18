@@ -22,6 +22,8 @@ x-app: &app
     MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}
     # Quelle neuer Versionen für die Update-Anzeige im Dashboard (von setup.sh geschrieben)
     ZORMA_RELEASE_URL: ${ZORMA_RELEASE_URL:-}
+    # Inkludiertes SearXNG (Dienst „searxng“); leer = nicht installiert, dann fehlt der Anbieter im Dashboard
+    ZORMA_SEARXNG_URL: ${ZORMA_SEARXNG_URL:-}
 
 services:
   postgres:
@@ -157,6 +159,29 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  # Inkludierte Suchmaschine für die Websuche der Agenten (deploy/searxng). Kein veröffentlichter Port – nur server und
+  # worker fragen sie aus dem Docker-Netz ab. Läuft nur mit dem Profil „searxng“ (./setup.sh --searxng / --no-searxng);
+  # im Dashboard unter „Internet“ den Anbieter „Inkludiertes SearXNG“ wählen.
+  searxng:
+    image: ${ZORMA_SEARXNG_IMAGE:?ZORMA_SEARXNG_IMAGE fehlt – ./setup.sh ausführen}
+    profiles: ["searxng"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET fehlt – ./setup.sh ausführen}
+      # Optional: Kontakt (z. B. mailto:it@firma.de) – Wikipedia, Wikidata und OpenStreetMap verlangen ihn, ohne bleiben sie aus
+      SEARXNG_CONTACT_URL: ${SEARXNG_CONTACT_URL:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 networks:
   # Netz der Computer-Container (docs/computer-use.md). Dort hängen nur server und worker, nicht postgres, mail, updater, computers.

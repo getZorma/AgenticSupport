@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { cleanSnippet, describeWebSearchError, webSearch, WebSearchError } from "../src/web-search.ts";
-import { webSettingsSchema, type WebSettings } from "../src/web-settings.ts";
+import { webSearchConfigured, webSettingsSchema, type WebSettings } from "../src/web-settings.ts";
 
 const settings = (s: Partial<WebSettings>): WebSettings => webSettingsSchema.parse(s);
 
@@ -407,4 +407,31 @@ test("describeWebSearchError: auch für fremde Fehler eine lesbare Meldung", () 
   assert.match(describeWebSearchError(new DOMException("x", "AbortError")), /abgebrochen/);
   assert.equal(describeWebSearchError(new Error("anders")), "anders");
   assert.equal(describeWebSearchError("text"), "text");
+});
+
+test("Inkludiertes SearXNG: Adresse aus ZORMA_SEARXNG_URL, ohne Schlüssel; nicht installiert → verständlicher Fehler", async () => {
+  const before = process.env.ZORMA_SEARXNG_URL;
+  try {
+    delete process.env.ZORMA_SEARXNG_URL;
+    assert.equal(webSearchConfigured(settings({ provider: "searxng-builtin" })), false);
+    await rejectsWith(webSearch(settings({ provider: "searxng-builtin" }), "x"), "not_configured", /nicht installiert.*setup\.sh --searxng/);
+
+    process.env.ZORMA_SEARXNG_URL = "http://searxng:8080";
+    assert.equal(webSearchConfigured(settings({ provider: "searxng-builtin" })), true);
+    const { impl, calls } = fakeFetch({ results: [{ url: "https://a.example/", title: "A", content: "eins" }] });
+    const results = await webSearch(settings({ provider: "searxng-builtin", baseUrl: "http://fremd.example", apiKey: "geheim" }), "suche", { fetchImpl: impl });
+    assert.deepEqual(results, [{ title: "A", url: "https://a.example/", snippet: "eins" }]);
+    const url = new URL(calls[0]!.url);
+    assert.equal(url.origin, "http://searxng:8080");
+    assert.equal(url.pathname, "/search");
+    assert.equal(url.searchParams.get("format"), "json");
+    assert.equal(headersOf(calls[0]!).get("authorization"), null);
+
+    // Fehlermeldungen nennen den inkludierten Dienst
+    const failing = (async () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }))) as typeof fetch;
+    await rejectsWith(webSearch(settings({ provider: "searxng-builtin" }), "x", { fetchImpl: failing }), "network", /SearXNG \(inkludiert\).*lehnt die Verbindung ab/);
+  } finally {
+    if (before === undefined) delete process.env.ZORMA_SEARXNG_URL;
+    else process.env.ZORMA_SEARXNG_URL = before;
+  }
 });

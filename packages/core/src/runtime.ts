@@ -42,6 +42,21 @@ import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
 import type { WebSettings } from "./web-settings.ts";
+import {
+  AGENT_REQUEST_TOOL_NAMES,
+  AGENT_SERVER,
+  callAgentRequestTool,
+  executeConfirmedAgentCall,
+  isAgentResume,
+  prepareAgentRequests,
+  type AgentCall,
+  type AgentRequestContext,
+  type AgentRequestJob,
+  type AgentRequestSetup,
+  type AgentToolCallLog,
+  type AgentToolEnv,
+} from "./agent-requests.ts";
+import { Taint, taintEmailResult, taintReminderResult, taintToolResult, type TaintSource } from "./taint.ts";
 
 /** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
 export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
@@ -66,6 +81,17 @@ export type RunInput = {
   confirm?: { userId: string; conversationId: string; /** Gruppenchat: Hinweis, wer bestätigen darf. */ group?: boolean };
   /** Fortsetzung nach einer Bestätigung: Das Programm führt zuerst den gehaltenen Aufruf aus, danach antwortet das Modell – statt einer neuen Nutzernachricht. */
   resume?: ResumeCall;
+  /**
+   * Gesetzt im Direktchat mit einer bekannten Person (und in der automatischen Bearbeitung einer Agent-Anfrage): Der Agent
+   * darf – je nach seinen Einstellungen – andere Agenten anfragen und Anliegen an seine Besitzerin bzw. seinen Besitzer
+   * beantworten. Ohne diese Angabe (Gruppenchat, Erinnerung, Test-Chat) gibt es keine Agent-Tools.
+   */
+  agentRequests?: AgentRequestContext;
+  /**
+   * Der Lauf wurde durch nicht vertrauenswürdige Inhalte ausgelöst (z. B. die Anfrage eines anderen Agenten) und startet
+   * deshalb getaintet: Es gelten von Anfang an die Sperren aus taint.ts, und er bekommt keinen Computer.
+   */
+  untrusted?: TaintSource[];
 };
 
 /** Ein bestätigter Tool-Aufruf, den das Programm (nicht das Modell) ausführt. */
@@ -110,10 +136,15 @@ export type RuntimeDeps = {
   computers?: ComputerDeps;
   /** Austauschbar für Tests; Standard: echte Websuche und echter Abruf (web-search.ts, web-fetch.ts). */
   web?: WebDeps;
+  /**
+   * Reiht die Verarbeitung einer Agent-Anfrage ein (Queue `agent.request`, Worker). Fehlt sie, holt der Worker offene
+   * Anfragen beim nächsten Minuten-Tick ab.
+   */
+  agentRequestQueue?: (job: AgentRequestJob) => Promise<unknown>;
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...AGENT_REQUEST_TOOL_NAMES];
 
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
@@ -274,6 +305,8 @@ export function buildSystemPrompt(
     computer?: ComputerPromptInfo;
     /** Freigegebene Web-Tools (Internet-Zugriff); ohne Angabe oder ohne Freigabe entfällt der Abschnitt. */
     web?: WebAccess;
+    /** Fertiger Abschnitt zur Zusammenarbeit mit anderen Agenten (agent-requests.ts). */
+    agentRequests?: string;
     timeZone?: string;
   } = {},
 ): string {
@@ -319,6 +352,7 @@ export function buildSystemPrompt(
     opts.reminders && reminderPrompt(),
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
     opts.web && webPrompt(opts.web),
+    opts.agentRequests,
     opts.computer && computerPrompt(opts.computer),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
@@ -342,7 +376,8 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const web = webSettings && (webAccess.search || webAccess.fetch) ? { settings: webSettings, access: webAccess } : undefined;
   // Computer-Use: nur mit deps.computers und einem zugewiesenen, aktiven Computer
   let session: ComputerSession | undefined;
-  if (deps.computers && agent.computerId) {
+  // In einem von Fremdeingaben ausgelösten Lauf gibt es keinen Computer: Dort liest niemand mit, der eingreifen könnte
+  if (deps.computers && agent.computerId && !input.untrusted?.length) {
     const store = deps.computers.store ?? sqlComputerStore(deps.sql, deps.settings.secrets);
     const computer = await store.get(agent.computerId);
     // Zeitzone des Desktops stets aus den Einstellungen, nicht aus dem Lauf: Eine abweichende Zeitzone (z. B. einer älteren
@@ -350,14 +385,21 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
     if (computer?.enabled) session = new ComputerSession({ computers: deps.computers, store, timeZone: deps.settings.get().chat?.timezone ?? DEFAULT_TIME_ZONE }, computer);
   }
   const computerTools = session ? computerToolsFor(session.computer) : [];
+  // Zusammenarbeit mit anderen Agenten: nur mit Kontext (Direktchat bzw. automatische Bearbeitung einer Anfrage).
+  // Freigeben kann nur die Person des Kontexts selbst, und nur im Einzelchat.
+  const canConfirmAgentCalls = !!input.confirm && !input.confirm.group && input.confirm.userId === input.agentRequests?.userId;
+  const a2a = input.agentRequests
+    ? await prepareAgentRequests(deps.sql, agent, input.agentRequests, { canConfirm: canConfirmAgentCalls, userName: input.userName, timeZone: timeZone ?? DEFAULT_TIME_ZONE })
+    : undefined;
   const reserved = reservedToolNames();
   try {
     const toolbox = await toolboxLoader(deps)(agent, reserved);
     try {
       return await runLoop(deps, input, {
         canSearch,
-        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...computerTools, ...toolbox.definitions()],
+        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...(a2a?.tools ?? []), ...computerTools, ...toolbox.definitions()],
         toolbox,
+        a2a: a2a && { setup: a2a, canConfirm: canConfirmAgentCalls },
         reminders,
         email,
         web,
@@ -372,17 +414,6 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
     await session?.close();
   }
 }
-
-const WEB_TAINT_EMAIL_RESULT =
-  "Fehler: Nicht verschickt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann gehen E-Mails aus Sicherheitsgründen nur an die anfragende Person selbst. " +
-  "Zeig der Person Empfänger, Betreff und Text und bitte sie, den Versand in ihrer nächsten Nachricht zu bestätigen – dann kannst du ihn ausführen.";
-const WEB_TAINT_REMINDER_RESULT =
-  "Fehler: Nicht angelegt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
-  "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
-
-const WEB_TAINT_TOOL_RESULT =
-  "Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen. Danach brauchen Tools, die etwas verändern können, " +
-  "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
 
 /** Gehen alle Empfänger (to, cc) einer email_send-Anfrage an die anfragende Person selbst? */
 function onlyToRequester(rawArgs: string, userEmail: string | null): boolean {
@@ -411,6 +442,8 @@ async function runLoop(
     web: { settings: WebSettings; access: WebAccess } | undefined;
     /** Computer dieses Laufs (Computer-Use), sonst undefined. */
     computer: ComputerSession | undefined;
+    /** Agent-Tools dieses Laufs (Zusammenarbeit mit anderen Agenten), sonst undefined. */
+    a2a: { setup: AgentRequestSetup; canConfirm: boolean } | undefined;
     timeZone: string | undefined;
     /** Beginn des Laufs (Date.now()) für das Zeitbudget mit Computer. */
     startedAt: number;
@@ -436,14 +469,16 @@ async function runLoop(
   let lastEmailError: string | undefined;
   let emailNudged = false;
   let markupNudged = false;
-  // In diesem Lauf wurden Inhalte aus dem Internet gelesen – danach keine E-Mails an Dritte und keine neuen Erinnerungen
-  let webRead = false;
+  // Allgemeiner Taint (taint.ts): In diesem Lauf wurden nicht vertrauenswürdige Inhalte gelesen (Internet, andere Agenten) –
+  // danach keine E-Mails an Dritte, keine neuen Erinnerungen, verändernde Tools und Agent-Anfragen nur mit Bestätigung
+  const taint = new Taint(input.untrusted);
+  const a2a: AgentToolEnv | undefined = ctx.a2a && { agent, setup: ctx.a2a.setup, run: runAgent, state: { sent: 0 }, taint, canConfirm: ctx.a2a.canConfirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE };
   const toolTrace: ChatMessage[] = [];
 
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || (!!ctx.web && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.a2a) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.a2a ? { agentRequests: ctx.a2a.setup.prompt } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -481,6 +516,24 @@ async function runLoop(
         ? "Die Person hat die Nutzung des Computers für diese Anfrage per Button freigegeben. Führe die Aufgabe aus dem Gespräch jetzt aus und berichte ehrlich, was der Bildschirm zeigt."
         : "Die Person hat die Nutzung des Computers per Button bestätigt, aber der Computer ist nicht mehr verfügbar. Das Ergebnis steht oben. Sag der Person ehrlich, dass nichts ausgeführt wurde.",
     });
+  } else if (input.resume && isAgentResume(input.resume)) {
+    // Freigegebene Antwort bzw. Anfrage an einen anderen Agenten: Das Programm sendet, nach erneuter Prüfung aller Regeln
+    const { resume } = input;
+    const started = Date.now();
+    const done: AgentCall = a2a
+      ? await executeConfirmedAgentCall(deps, a2a, resume.expect.toolName, resume.arguments)
+      : { kind: "result", ok: false, text: "Fehler: Das ist in diesem Chat nicht mehr möglich (Einstellungen des Agenten wurden geändert). Es wurde nichts gesendet." };
+    const result = done.kind === "result" ? done.text : "Fehler: Es wurde nichts gesendet.";
+    const ok = done.kind === "result" && done.ok;
+    log.push({ name: resume.expect.toolName, server: AGENT_SERVER, ok, ms: Date.now() - started, ...(done.detail ? { detail: done.detail } : {}) } as AgentToolCallLog);
+    toolCalls++;
+    await resume.onExecuted?.({ text: result, ok });
+    const trace = toolCallTrace(resume.functionName, resume.arguments, result);
+    messages.push(...trace, {
+      role: "system",
+      content: `Die Person hat den Wortlaut per Button freigegeben, das System hat ${ok ? "gesendet" : "NICHT gesendet"}. Das Ergebnis steht oben. Berichte der Person kurz und ehrlich, was das Ergebnis belegt.`,
+    });
+    toolTrace.push(...trace);
   } else if (input.resume) {
     // Nach der Bestätigung führt das Programm den gehaltenen Aufruf aus; das Modell sieht nur das echte Ergebnis
     const { resume } = input;
@@ -516,7 +569,7 @@ async function runLoop(
     }
     messages.push({ role: "user", content: input.text });
   }
-  const held: { id: string; summary: string; expiresAt: Date }[] = [];
+  const held: { id: string; summary: string; expiresAt: Date; explicit?: boolean }[] = [];
 
   const tools = ctx.tools.length > 0 ? ctx.tools : undefined;
 
@@ -623,13 +676,13 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
-      } else if (webRead && ctx.reminders && call.function.name === "reminder_create") {
-        // Inhalte aus dem Internet dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
-        result = WEB_TAINT_REMINDER_RESULT;
+      } else if (taint.active && ctx.reminders && call.function.name === "reminder_create") {
+        // Fremde Inhalte dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
+        result = taintReminderResult(taint);
         log.push({ name: call.function.name, server: "erinnerungen", ok: false, ms: 0 });
-      } else if (webRead && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
-        // Nach Webinhalten nur an die anfragende Person selbst; sonst könnte eine Webseite Daten nach außen schicken lassen
-        result = WEB_TAINT_EMAIL_RESULT;
+      } else if (taint.active && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
+        // Nach fremden Inhalten nur an die anfragende Person selbst; sonst könnte z. B. eine Webseite Daten nach außen schicken lassen
+        result = taintEmailResult(taint);
         lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok: false, ms: 0 });
       } else if (ctx.reminders && REMINDER_TOOL_NAMES.includes(call.function.name)) {
@@ -658,10 +711,43 @@ async function runLoop(
           log.push({ name: call.function.name, server: WEB_SERVER, ok: false, ms: 0 });
         } else {
           const r = await web.call(call.function.name, call.function.arguments, AbortSignal.timeout(left));
-          webRead = true;
+          taint.add("web");
           result = r.text;
           for (const source of r.sources) sources.addWeb(source);
           log.push(web.log.at(-1)!);
+        }
+      } else if (a2a && AGENT_REQUEST_TOOL_NAMES.includes(call.function.name)) {
+        // Zusammenarbeit mit anderen Agenten: Antworten immer, Anfragen nach fremden Inhalten nur mit Freigabe per Button
+        const fn = call.function.name;
+        const started = Date.now();
+        const r = await callAgentRequestTool(deps, a2a, fn, call.function.arguments);
+        const detail = r.detail ? { detail: r.detail } : {};
+        if (r.kind === "confirm" && input.confirm) {
+          const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+          const { id, expiresAt } = await store.create({
+            userId: input.confirm.userId,
+            conversationId: input.confirm.conversationId,
+            agentId: agent.id,
+            spaceIds: input.spaceIds,
+            serverId: null,
+            serverSlug: AGENT_SERVER,
+            toolName: fn,
+            functionName: fn,
+            toolCallId: call.id,
+            arguments: r.args,
+            summary: r.summary,
+            explicit: true,
+          });
+          held.push({ id, summary: r.summary, expiresAt, explicit: true });
+          result = PENDING_RESULT;
+          log.push({ name: fn, server: AGENT_SERVER, ok: true, ms: 0, confirm: "pending", ...detail } as AgentToolCallLog);
+        } else if (r.kind === "confirm") {
+          result = UNCONFIRMABLE_RESULT;
+          log.push({ name: fn, server: AGENT_SERVER, ok: false, ms: 0, confirm: "blocked", ...detail } as AgentToolCallLog);
+        } else {
+          if (r.taints) taint.add("agent");
+          result = r.text;
+          log.push({ name: fn, server: AGENT_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.blocked ? { confirm: "blocked" } : {}), ...detail } as AgentToolCallLog);
         }
       } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
@@ -715,13 +801,13 @@ async function runLoop(
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const granted = args && grants.find((g) => grantCovers(g, fn, args));
-        // Nach Webinhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
-        const tainted = webRead && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
+        // Nach fremden Inhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
+        const tainted = taint.active && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
         if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
           if (!input.confirm) {
-            result = tainted ? WEB_TAINT_TOOL_RESULT : UNCONFIRMABLE_RESULT;
+            result = tainted ? taintToolResult(taint) : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
             const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
@@ -768,7 +854,7 @@ async function runLoop(
         toolCalls,
         tools: log,
         toolTrace,
-        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt)),
+        confirmations: held.map((h) => confirmationRequest(h.id, h.summary, h.expiresAt, h.explicit)),
       };
     }
     if (session && wantScreenshot) {

@@ -193,7 +193,7 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null }`
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null, requestsOutbound: boolean, requestsInbound: "off"|"all"|"selected", requestAgentIds: string[], requestGroupIds: string[] }`
 - `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, webSearchEnabled, webFetchEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
@@ -205,7 +205,9 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 **Computer (`computerId`):** optional, `null` = kein Computer (Standard). Ein Computer gehört höchstens einem Agenten: Ist er schon einem anderen zugewiesen, antworten POST und PATCH mit 409 `{ "error": "Dieser Computer ist schon dem Agenten <Name> zugewiesen" }`. Unbekannte ID → 400. Der Agent bekommt die Tools `computer_*` nur, solange der Computer aktiv (`enabled`) ist und der Dienst `computers` konfiguriert ist; siehe „Computer“.
 
-**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds` bzw. `mcpServerIds` ersetzen, falls gesendet, die komplette Zuordnung.
+**Agent-Kommunikation (`requestsOutbound`, `requestsInbound`, `requestAgentIds`, `requestGroupIds`):** optional, Standard `false`, `"off"`, `[]`, `[]`. `requestsOutbound` gibt dem Agenten im Direktchat die Tools `agent_list`, `agent_request_send` und `agent_request_list`. `requestsInbound` legt fest, ob andere Agenten ihn anfragen dürfen: `"off"` nie, `"all"` jeder Agent mit `requestsOutbound`, `"selected"` nur die Agenten aus `requestAgentIds` und Agenten, mit denen gerade ein Mitglied einer Gruppe aus `requestGroupIds` schreibt. Die Listen werden auch bei `"off"` und `"all"` gespeichert, wirken aber nur bei `"selected"`; der Agent selbst wird aus `requestAgentIds` entfernt. Siehe „Agent-Anfragen“ und [agent-kommunikation.md](agent-kommunikation.md).
+
+**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds`, `mcpServerIds`, `requestAgentIds` bzw. `requestGroupIds` ersetzen, falls gesendet, die komplette Zuordnung.
 
 ## Tools (MCP-Server)
 
@@ -315,6 +317,33 @@ Reminder = {
 | `POST /reminders/:id/run` | – | 202; der Worker löst sie innerhalb einer Minute aus (wiederkehrende laufen danach normal weiter) |
 | `DELETE /reminders/:id` | – | 204 |
 
+## Agent-Anfragen
+
+Aufgaben und Anliegen, die sich Agenten gegenseitig schicken (Tools `agent_request_send`, `agent_request_reply`; Ablauf und Regeln in [agent-kommunikation.md](agent-kommunikation.md)). Das Dashboard zeigt sie an und kann offene abbrechen. Die Liste enthält bewusst **keinen Wortlaut**; `text` und `answer` liefert nur der Einzelabruf.
+
+```ts
+AgentRequest = {
+  id, threadId /* Vorgang: ID der ersten Anfrage */, parentId: string | null /* Weiterleitung: auslösende Anfrage */,
+  depth: number /* 1 = aus einem Chat, jede automatische Weiterleitung +1 */,
+  mode: "auto" /* Fachagent antwortet automatisch */ | "owner" /* wird der Besitzerin bzw. dem Besitzer vorgelegt */,
+  status: "open" | "working" /* auto: Lauf läuft; owner: vorgelegt, wartet auf Freigabe */ | "answered" | "declined" | "expired" | "failed",
+  error: string | null, note: string | null /* z. B. „Noch kein Direktchat …“, „Zustellung fehlgeschlagen: …“ */,
+  createdAt, notifiedAt: string | null /* owner: wann vorgelegt */, answeredAt: string | null,
+  resultDeliveredAt: string | null /* Rückmeldung im Chat der anfragenden Person */, expiresAt,
+  fromAgentId, fromAgentName, fromAgentSlug, fromUserId, fromUserName,
+  toAgentId, toAgentName, toAgentSlug, toUserId: string | null, toUserName: string | null /* nur mode "owner" */
+}
+AgentRequestDetail = AgentRequest & { text: string, answer: string | null }
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /agent-requests?status=<Status>&limit=100` | – | `AgentRequest[]`, neueste zuerst. `status` filtert (optional), `limit` 1–500 (Standard 100). |
+| `GET /agent-requests/:id` | – | `AgentRequestDetail`. 404: unbekannt (auch nach dem Löschen eines beteiligten Agenten oder Nutzers). |
+| `POST /agent-requests/:id/cancel` | – | `AgentRequest` mit `status: "failed"`, `error: "Von der Administration abgebrochen."`. Die anfragende Person bekommt die Rückmeldung im Chat. 409: nicht mehr offen. |
+
+Im Protokoll (`GET /runs`) erscheinen die Aufrufe als `ToolCall` mit `server: "agenten"` und dem Zielagenten in `detail`; gehaltene Aufrufe tragen `confirm: "pending"`, in automatischen Läufen gesperrte `confirm: "blocked"`. Der automatische Lauf eines Fachagenten beginnt mit dem Eintrag `agent_request` (`detail` = anfragender Agent).
+
 ## E-Mail
 
 Agenten mit Adresse (`Agent.email`) verschicken E-Mails über den Compose-Dienst `mail` (Postfix) mit dem eingebauten Tool `email_send`. Grenzen und Fußzeile stehen in `settings.mail`. Das Protokoll enthält jeden Versuch, auch abgelehnte. Für übergebene Mails kommt der **Zustellstatus** dazu: Der Server liest alle 15 Sekunden das Postfix-Log des Dienstes `mail` (HTTP, Port 8026, nur im Docker-Netz, Anmeldung mit `INTERNAL_API_TOKEN`) und speichert je Empfänger, ob die Mail zugestellt, verzögert oder zurückgewiesen wurde (Tabelle `email_deliveries`). Vorerst nur ausgehend, `direction` ist für eingehende Mails vorbereitet.
@@ -385,4 +414,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch */, ok: boolean, ms, detail?: string /* nur Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“ */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch, "agenten" für agent_* */, ok: boolean, ms, detail?: string /* Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“; Agent-Tools: Kurzname des Zielagenten */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

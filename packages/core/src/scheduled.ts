@@ -20,6 +20,8 @@ export type DeliverJob = {
   reply: OutboundReply;
   /** Herkunft – bei Zustellfehlern wird der Fehler an der Erinnerung vermerkt. */
   reminderId?: string;
+  /** Herkunft – bei Zustellfehlern wird der Fehler an der Agent-Anfrage vermerkt (`agent_requests.note`). */
+  agentRequestId?: string;
 };
 
 export type FireReminderJob = { reminderId: string; scheduledFor: string };

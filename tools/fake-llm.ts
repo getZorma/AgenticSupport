@@ -8,6 +8,9 @@
  *  - Computer-Use: Passt die Nutzernachricht zu „computer|browser|webseite|öffne“ und gibt es computer_*-Tools, ruft er nacheinander
  *    computer_screenshot, computer_click und computer_type auf und meldet dann „Erledigt: …“. Screenshots (Nachrichten mit
  *    Array-Inhalt) gelten nicht als Nutzernachricht. Dazu passt tools/fake-computer.ts.
+ *  - Agent-Anfragen (docs/agent-kommunikation.md): „Frag den Agenten <kurzname>: <Text>“ ruft agent_request_send auf,
+ *    „Antworte: <Text>“ beantwortet das erste offene Anliegen aus dem System-Prompt mit agent_request_reply (danach folgt
+ *    die Freigabe per Button). Sonst werden die Agent-Tools nicht benutzt.
  * Modelle: fake-chat, fake-embed, fake-stt, fake-tts (die Modellnamen werden nicht geprüft)
  * Start: node tools/fake-llm.ts  (PORT, FAKE_DIMENSIONS)
  */
@@ -33,6 +36,9 @@ type Tool = { function: { name: string; parameters?: { properties?: Record<strin
 const isReminderTool = (t: Tool) => t.function.name.startsWith("reminder_");
 const isEmailTool = (t: Tool) => t.function.name === "email_send";
 const isComputerTool = (t: Tool) => t.function.name.startsWith("computer_");
+const isAgentTool = (t: Tool) => t.function.name.startsWith("agent_");
+const AGENT_SEND = /frag(?:e)? (?:bitte )?(?:den |die )?agent(?:en|in)? @?([a-z0-9][a-z0-9-]*)\s*[:,]?\s*([\s\S]*)/i;
+const AGENT_REPLY = /^antworte[^:]*:\s*([\s\S]+)/i;
 
 /** Text einer Nachricht; Nachrichten mit Array-Inhalt (Screenshots) haben für den Fake keinen. */
 const textOf = (m: Msg | undefined): string => (typeof m?.content === "string" ? m.content : "");
@@ -49,6 +55,9 @@ const COMPUTER_STEPS: { name: string; arguments: unknown }[] = [
 
 /** Werkzeuge, die der Fake für die Nachricht aufrufen würde – Erinnerungs-Tools nur bei „erinner…“, E-Mail-Tool nur bei „mail“, Computer-Tools nur bei „computer|browser|webseite|öffne“. */
 function usableTools(tools: Tool[], text: string): Tool[] {
+  if (AGENT_SEND.test(text) && tools.some((t) => t.function.name === "agent_request_send")) return tools.filter((t) => t.function.name === "agent_request_send");
+  if (AGENT_REPLY.test(text) && tools.some((t) => t.function.name === "agent_request_reply")) return tools.filter((t) => t.function.name === "agent_request_reply");
+  tools = tools.filter((t) => !isAgentTool(t));
   if (/erinner/i.test(text)) return tools.filter(isReminderTool);
   if (/mail/i.test(text) && tools.some(isEmailTool)) return tools.filter(isEmailTool);
   if (/computer|browser|webseite|öffne/i.test(text) && tools.some(isComputerTool)) return tools.filter(isComputerTool);
@@ -66,7 +75,17 @@ function localMinute(ms: number): string {
 }
 
 /** Wählt search_knowledge, sonst das erste Tool, dessen Name im Text vorkommt, sonst das erste Tool. */
-function pickTool(tools: Tool[], text: string): { name: string; arguments: string } {
+function pickTool(tools: Tool[], text: string, system = ""): { name: string; arguments: string } {
+  // „Frag den Agenten vertrieb: Welche Angebote sind offen?“ → Anfrage an diesen Agenten
+  if (tools[0]?.function.name === "agent_request_send") {
+    const [, agent = "", message = ""] = AGENT_SEND.exec(text) ?? [];
+    return { name: "agent_request_send", arguments: JSON.stringify({ agent, message: message.trim() || text }) };
+  }
+  // „Antworte: Donnerstag passt.“ → Antwort auf das erste offene Anliegen (die ID steht im System-Prompt)
+  if (tools[0]?.function.name === "agent_request_reply") {
+    const id = /Anfrage-ID ([0-9a-f-]{36})/.exec(system)?.[1] ?? "";
+    return { name: "agent_request_reply", arguments: JSON.stringify({ id, answer: AGENT_REPLY.exec(text)?.[1]?.trim() ?? text }) };
+  }
   // „Erinnere mich in 2 Minuten …“ → einmalig zur nächsten vollen Minute danach (Ortszeit Europe/Berlin),
   // sonst werktags um 8 Uhr – damit sich der Ablauf ohne echtes Modell ausprobieren lässt
   if (tools.some((t) => t.function.name === "reminder_create")) {
@@ -113,7 +132,7 @@ function chat(body: { model: string; messages: Msg[]; tools?: Tool[] }) {
       message = { role: "assistant", content: "Erledigt: Ich habe den Computer bedient (Screenshot, Klick, Eingabe)." };
     }
   } else if (tools.length && !usedTool) {
-    message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser) }] };
+    message = { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: pickTool(tools, lastUser, textOf(messages[0])) }] };
   } else if (usedTool && !turn.some((m) => m.role === "tool" && textOf(m).includes("[1]"))) {
     // Ergebnis eines externen Tools (MCP) einfach wiedergeben
     const result = textOf([...turn].reverse().find((m) => m.role === "tool"));

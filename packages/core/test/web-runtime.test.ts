@@ -33,7 +33,7 @@ type Turn = { content?: string | null; calls?: { name: string; args?: unknown }[
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: true, webFetchEnabled: true,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: true, webFetchEnabled: true, requestsOutbound: false, requestsInbound: "off",
 };
 const webSettings = (over: Partial<WebSettings> = {}): WebSettings => ({ ...webSettingsSchema.parse({ provider: "searxng", baseUrl: "http://searxng:8080" }), ...over });
 

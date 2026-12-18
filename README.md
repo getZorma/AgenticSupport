@@ -12,6 +12,7 @@ KI-Agenten mit **zentraler Wissensdatenbank** für Unternehmen, erreichbar über
 - **Updates im Dashboard:** Neue Versionen werden unter Einstellungen › Updates angezeigt und mit einem Klick installiert (Datenbank-Backup, neue Images, Neustart). Dafür läuft ein schlanker Updater-Dienst mit Docker-Zugriff, abschaltbar mit `./setup.sh --no-updater`.
 - **Computer-Use (optional):** Agenten können einen eigenen Linux-Desktop mit Browser bedienen: Sie sehen den Bildschirm, klicken und tippen. Die Computer laufen als abgeschottete Container und werden im Dashboard angelegt und Agenten zugewiesen. Standardmäßig aus, einschalten mit `./setup.sh --computers`. Dafür läuft ein zweiter Dienst mit Docker-Zugriff, siehe [Betriebshandbuch](docs/betrieb.md#computer-für-agenten-computer-use) und [Spezifikation](docs/computer-use.md).
 - **Internet-Zugriff (optional, pro Agent):** Agenten können im Internet recherchieren (Brave Search, Tavily, eigenes SearXNG oder das mitinstallierbare SearXNG, `./setup.sh --searxng`) und Webseiten abrufen. Beides schaltet man pro Agent im Dashboard ein, Anbieter und Grenzen stehen auf der Seite „Internet“. Standardmäßig aus; interne Netze sind gesperrt, Domain-Listen begrenzen den Zugriff. Siehe [Betriebshandbuch](docs/betrieb.md#internet-zugriff-für-agenten) und [Anleitung und Spezifikation](docs/internet-zugriff.md).
+- **Agent-Kommunikation (optional, pro Agent):** Agenten schicken sich Aufgaben und Anliegen. Ein Fachagent (z. B. Vertrieb) bearbeitet die Aufgabe automatisch mit den Rechten der anfragenden Person, das Ergebnis erscheint von selbst im Chat. Der persönliche Agent einer anderen Person legt ihr das Anliegen nur vor; zurück geht, was sie per Button freigibt. Wer wen anfragen darf, steht beim Agenten; alle Anfragen stehen im Protokoll „Agent-Anfragen“. Standardmäßig aus. Siehe [Betriebshandbuch](docs/betrieb.md#agent-kommunikation) und [Anleitung und Spezifikation](docs/agent-kommunikation.md).
 - **Wissensquellen:** Datei-Upload (Markdown, Text, HTML, PDF, DOCX) und Wiki.js, indexiert in Postgres mit pgvector. Die Suche kombiniert Vektor- und Volltextsuche, Antworten kommen mit Quellenangaben.
 
 ## Struktur
@@ -56,6 +57,7 @@ mit Co-Author- oder „Generated with“-Zeilen und Werkzeughinweisen ab; im Aus
 - [Architekturkonzept](docs/architektur-konzept.md)
 - [Dashboard-API](docs/dashboard-api.md)
 - [Internet-Zugriff](docs/internet-zugriff.md): Einrichtung für Betreiber und Spezifikation der Websuche und des Webabrufs für Agenten
+- [Agent-Kommunikation](docs/agent-kommunikation.md): Einrichtung für Betreiber und Spezifikation der Anfragen von Agent zu Agent
 - [Computer-Use](docs/computer-use.md): Spezifikation für Computer, die Agenten bedienen
 - [App-API](docs/app-api.md): Schnittstelle der Mobile-App (Kanal „App“)
 - [Recherche bestehender Agent-Frameworks](docs/recherche-agent-frameworks.md)

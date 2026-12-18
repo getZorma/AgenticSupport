@@ -92,7 +92,7 @@ channels: [teams, discord, telegram]
 limits: { max_steps: 15, monthly_budget_eur: 200 }
 ```
 - Nutzer können persönliche Agenten aus Vorlagen erstellen. Wissensbereiche dürfen sie nur zuweisen, wenn sie selbst Zugriff darauf haben.
-- Delegation: Ein Agent kann andere Agenten als Tool aufrufen. Dabei gilt weiter die Rechte-Schnittmenge des ursprünglichen Nutzers.
+- Delegation (umgesetzt als Agent-Kommunikation): Ein Agent kann einem anderen Agenten eine Aufgabe oder ein Anliegen schicken (`agent_request_send`). Ein Fachagent bearbeitet sie automatisch mit der Rechte-Schnittmenge *Zielagent ∩ ursprünglicher Nutzer*; der persönliche Agent einer anderen Person legt ihr das Anliegen vor, und zurück geht nur, was sie per Button freigibt. Texte anderer Agenten gelten als Fremdeingabe (Rahmen, allgemeiner Taint). Siehe [agent-kommunikation.md](agent-kommunikation.md).
 
 ### 2.5 Router
 Der Router entscheidet, welcher Agent auf eine eingehende Nachricht antwortet:
@@ -178,6 +178,7 @@ instanz ─────┬─ user ── channel_identity (teams|discord|telegr
               ├─ agent (visibility, owner) ── agent_space ── agent_tool
               ├─ channel_binding (channel, conversation_id → agent_id, space-Freigabe)
               ├─ conversation ── message ── run (tokens, kosten, tool_calls, quellen)
+              ├─ agent_request (von agent/user → an agent, modus auto|owner, status, antwort, tiefe, vorgang)
               ├─ user_memory
               ├─ knowledge_proposal (status: offen|freigegeben|abgelehnt)
               ├─ tool / mcp_server ── credential (verschlüsselt)

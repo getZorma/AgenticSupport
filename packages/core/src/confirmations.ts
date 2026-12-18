@@ -14,6 +14,7 @@ import type { McpToolRef } from "./mcp.ts";
 export const CONFIRMATION_TTL_MS = 15 * 60_000;
 export const APPROVE_LABEL = "Bestätigen";
 export const DENY_LABEL = "Abbrechen";
+export const EXPLICIT_APPROVE_LABEL = "Freigeben";
 
 export type ConfirmationStatus = "pending" | "approved" | "executed" | "failed" | "denied" | "expired";
 
@@ -39,9 +40,15 @@ export type StoredConfirmation = {
   channel: Channel;
   externalConversationId: string;
   conversationType: "direct" | "group";
+  /**
+   * Ausdrückliche Freigabe nötig: Ein bloßes „ja“ im Chat genügt nicht, nur der Button oder „freigeben <Kennung>“.
+   * Für Aufrufe, die etwas an Dritte weitergeben (Antworten und Anfragen an andere Agenten) – ein „ja“ auf eine
+   * Rückfrage des Agenten darf so etwas nicht versehentlich freigeben.
+   */
+  explicit?: boolean;
 };
 
-export type NewConfirmation = Pick<StoredConfirmation, "userId" | "conversationId" | "agentId" | "spaceIds" | "serverId" | "serverSlug" | "toolName" | "functionName" | "toolCallId" | "arguments" | "summary">;
+export type NewConfirmation = Pick<StoredConfirmation, "userId" | "conversationId" | "agentId" | "spaceIds" | "serverId" | "serverSlug" | "toolName" | "functionName" | "toolCallId" | "arguments" | "summary" | "explicit">;
 
 /** Speicher für gehaltene Aufrufe. Austauschbar für Tests. */
 export type ConfirmationStore = {
@@ -57,16 +64,16 @@ export type ConfirmationStore = {
 
 const SELECT = (sql: Sql) => sql`
   select t.id, t.user_id, t.conversation_id, t.agent_id, t.space_ids, t.server_id, t.server_slug, t.tool_name, t.function_name, t.tool_call_id,
-         t.arguments, t.summary, t.status, t.result, t.expires_at, c.channel, c.external_id as external_conversation_id, c.type as conversation_type
+         t.arguments, t.summary, t.status, t.result, t.expires_at, t.explicit, c.channel, c.external_id as external_conversation_id, c.type as conversation_type
   from tool_confirmations t join conversations c on c.id = t.conversation_id`;
 
 export function sqlConfirmationStore(sql: Sql): ConfirmationStore {
   return {
     async create(c) {
       const [row] = await sql<{ id: string; expiresAt: Date }[]>`
-        insert into tool_confirmations (user_id, conversation_id, agent_id, space_ids, server_id, server_slug, tool_name, function_name, tool_call_id, arguments, summary, expires_at)
+        insert into tool_confirmations (user_id, conversation_id, agent_id, space_ids, server_id, server_slug, tool_name, function_name, tool_call_id, arguments, summary, explicit, expires_at)
         values (${c.userId}, ${c.conversationId}, ${c.agentId}, ${c.spaceIds}::uuid[], ${c.serverId}, ${c.serverSlug}, ${c.toolName}, ${c.functionName}, ${c.toolCallId},
-                ${sql.json(c.arguments as never)}, ${c.summary}, now() + ${CONFIRMATION_TTL_MS / 1000} * interval '1 second')
+                ${sql.json(c.arguments as never)}, ${c.summary}, ${c.explicit ?? false}, now() + ${CONFIRMATION_TTL_MS / 1000} * interval '1 second')
         returning id, expires_at`;
       return row!;
     },
@@ -139,12 +146,17 @@ export function confirmationSummary(p: { ref: McpToolRef; args: Record<string, u
   return build(40).slice(0, MAX_SUMMARY_CHARS);
 }
 
-export const confirmationRequest = (id: string, text: string, expiresAt: Date): ConfirmationRequest => ({
+/** Kennung für die Freigabe per Text („freigeben 3fa9c1“): die ersten Zeichen der ID der Bestätigung. */
+export const approvalCode = (confirmationId: string): string => confirmationId.replaceAll("-", "").slice(0, 6).toLowerCase();
+
+/** `explicit`: Freigabe nur per Button oder mit Kennung – Kanäle ohne Buttons zeigen dann „freigeben <Kennung>“ statt „ja“. */
+export const confirmationRequest = (id: string, text: string, expiresAt: Date, explicit = false): ConfirmationRequest => ({
   id,
   text,
-  approveLabel: APPROVE_LABEL,
+  approveLabel: explicit ? EXPLICIT_APPROVE_LABEL : APPROVE_LABEL,
   denyLabel: DENY_LABEL,
   expiresAt: expiresAt.toISOString(),
+  ...(explicit ? { approveText: `freigeben ${approvalCode(id)}` } : {}),
 });
 
 /** Ergebnis für das Modell, solange der Aufruf noch wartet. Die Person sieht die Zusammenfassung mit den Buttons. */
@@ -173,6 +185,11 @@ export function parseDecisionText(text: string): ConfirmationDecision | undefine
   if (YES.test(t)) return "approve";
   if (NO.test(t)) return "deny";
   return undefined;
+}
+
+/** Erkennt „freigeben 3fa9c1“ und liefert die Kennung (siehe `approvalCode`). */
+export function parseApprovalText(text: string): string | undefined {
+  return /^\s*freigeben\s+([0-9a-f]{6})\s*[.!]?\s*$/i.exec(text)?.[1]?.toLowerCase();
 }
 
 // ---- Zweistufige Tools -------------------------------------------------------------------------------

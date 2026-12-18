@@ -8,6 +8,7 @@ import type { SourceRef } from "@zorma/channel-sdk";
 import type { Agent } from "./agents.ts";
 import type { ChatTool } from "./llm.ts";
 import type { ToolCallLog } from "./mcp.ts";
+import { framedUntrusted } from "./taint.ts";
 import { extractContent } from "./web-extract.ts";
 import { safeFetch } from "./web-fetch.ts";
 import { describeWebSearchError, webSearch } from "./web-search.ts";
@@ -387,17 +388,8 @@ const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const errorText = (err: unknown) => clip(oneLine(err instanceof Error ? err.message : String(err)), MAX_ERROR_CHARS);
 
-/** Fremder Text darf den Rahmen nicht selbst schließen oder einen neuen öffnen. */
-const neutralize = (s: string) =>
-  s
-    .replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
-    .replace(/[<＜﹤‹«]{3,}/g, (m) => "‹".repeat(m.length))
-    .replace(/[>＞﹥›»]{3,}/g, (m) => "›".repeat(m.length));
-
-/** Rahmt Webinhalt ein, damit das Modell Inhalt und Anweisungen trennt. */
-function framed(label: string, body: string): string {
-  return `${WEB_FRAME_OPEN} – ${neutralize(label)}\n${neutralize(body)}\n>>>`;
-}
+/** Rahmt Webinhalt ein, damit das Modell Inhalt und Anweisungen trennt (allgemeiner Mechanismus: taint.ts). */
+const framed = (label: string, body: string): string => framedUntrusted(WEB_FRAME_OPEN, label, body);
 
 /**
  * Fehler, dessen Einzelheiten fremde Zeichenketten enthalten können (Weiterleitungsziel, Antwort des Suchanbieters …):

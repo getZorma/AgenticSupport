@@ -44,7 +44,7 @@ const TOKEN = "t".repeat(40);
 const agent: Agent = {
   id: "a1", slug: "it", name: "IT", description: "", visibility: "global", ownerUserId: null, ownerGroupId: null, model: "m",
   instructions: "", retrievalMode: "off", topK: 6, temperature: null, enabled: true, addressForm: "du", persona: "", remindersEnabled: false,
-  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false,
+  email: null, emailSenderName: null, computerId: null, webSearchEnabled: false, webFetchEnabled: false, requestsOutbound: false, requestsInbound: "off",
 };
 const settings = { get: () => ({ llm: { chatModel: "m" }, chat: { timezone: "Europe/Berlin", historyMessages: 20 } }) } as never;
 

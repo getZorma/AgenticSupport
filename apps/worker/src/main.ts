@@ -15,10 +15,13 @@ import {
   loadEnv,
   markDocumentFailed,
   migrate,
+  processAgentRequestJob,
   QUEUES,
   sendJob,
   SettingsStore,
+  sweepAgentRequests,
   syncWikiJsSource,
+  type AgentRequestJob,
   type DeliverJob,
   type FireReminderJob,
   type IngestDocumentJob,
@@ -30,8 +33,15 @@ const sql = createSql(env);
 await migrate(sql);
 const settings = await SettingsStore.create(sql, env.SECRET_KEY, { watch: true });
 // Läufe aus Erinnerungen dürfen den Computer des Agenten ebenfalls nutzen; den Leerlauf-Stopp macht nur der Server
-const deps = { sql, settings, llm: createLlm(settings), mailer: createSmtpMailer(env.SMTP_URL), computers: createComputerDeps(env) };
 const boss = await createBoss(env, { worker: true });
+const deps = {
+  sql,
+  settings,
+  llm: createLlm(settings),
+  mailer: createSmtpMailer(env.SMTP_URL),
+  computers: createComputerDeps(env),
+  agentRequestQueue: (job: AgentRequestJob) => boss.send(QUEUES.agentRequest, job),
+};
 
 /** Upload-Dokument: Datei lesen → Text extrahieren → indexieren. */
 await boss.work<IngestDocumentJob>(QUEUES.ingestDocument, { batchSize: 1 }, async ([job]) => {
@@ -115,6 +125,21 @@ await boss.work<FireReminderJob>(QUEUES.reminderFire, { batchSize: 1, localConcu
   if (delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
   console.log(`Erinnerung ${job!.data.reminderId} ausgelöst (${delivery.channel})`);
 });
+
+/**
+ * Agent-Anfragen (docs/agent-kommunikation.md): Ein Fachagent bearbeitet die Anfrage, oder sie wird der Besitzerin bzw. dem
+ * Besitzer eines persönlichen Agenten vorgelegt; Ergebnisse gehen in den Chat der anfragenden Person zurück. Zustellung
+ * wie bei Erinnerungen über das Gateway (Kanal `app`: Die Nachricht steht schon im Verlauf).
+ */
+await boss.work<AgentRequestJob>(QUEUES.agentRequest, { batchSize: 1, localConcurrency: 4 }, async ([job]) => {
+  const delivery = await processAgentRequestJob(deps, job!.data);
+  if (delivery && delivery.channel !== APP_CHANNEL) await boss.send(QUEUES.deliver, delivery satisfies DeliverJob);
+});
+/** Jede Minute: abgelaufene Anfragen schließen und alles einreihen, was noch nicht bearbeitet bzw. zurückgemeldet ist. */
+await boss.work(QUEUES.agentRequestTick, async () => {
+  for (const job of await sweepAgentRequests(sql)) await boss.send(QUEUES.agentRequest, job satisfies AgentRequestJob);
+});
+await boss.schedule(QUEUES.agentRequestTick, "* * * * *");
 
 // Liegengebliebene Upload-Dokumente (z. B. nach Modellwechsel) erneut einreihen
 const pending = await sql<{ id: string }[]>`

@@ -129,7 +129,7 @@ await Promise.all(CHANNELS.map(reconcile));
 /** Vom Bot ausgehende Nachrichten zustellen. Ist der Kanal gerade nicht verbunden, versucht pg-boss es später erneut. */
 const boss = await createBoss(env, { worker: false });
 await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
-  const { channel, reminderId } = job!.data;
+  const { channel, reminderId, agentRequestId } = job!.data;
   // App: Die Nachricht steht bereits im Verlauf (`messages`), die App holt sie beim nächsten Abruf selbst ab
   if (channel === "app") return;
   try {
@@ -138,10 +138,14 @@ await boss.work<DeliverJob>(QUEUES.deliver, { batchSize: 1 }, async ([job]) => {
     if (!running) throw new Error(`${channel} ist gerade nicht verbunden`);
     await running.send(job!.data);
     if (reminderId) await sql`update reminders set last_error = null where id = ${reminderId} and last_error like 'Zustellung%'`;
+    if (agentRequestId) await sql`update agent_requests set note = null where id = ${agentRequestId} and note like 'Zustellung%'`;
   } catch (err) {
     console.error(`[${channel}] Zustellung fehlgeschlagen (Versuch ${job!.retryCount + 1}):`, message(err));
     if (reminderId) {
       await sql`update reminders set last_error = ${`Zustellung fehlgeschlagen: ${message(err)}`} where id = ${reminderId}`.catch(() => {});
+    }
+    if (agentRequestId) {
+      await sql`update agent_requests set note = ${`Zustellung fehlgeschlagen: ${message(err)}`} where id = ${agentRequestId}`.catch(() => {});
     }
     throw err;
   }

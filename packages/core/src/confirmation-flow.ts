@@ -2,6 +2,7 @@ import type { ConfirmationAnswer, ConfirmationOutcome, InboundMessage, OutboundR
 import { canUseAgent } from "./access.ts";
 import { getAgentById, type Agent } from "./agents.ts";
 import {
+  approvalCode,
   DENIED_RESULT,
   DENIED_TEXT,
   sqlConfirmationStore,
@@ -113,6 +114,8 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
       reminders: { userId: user.id, agentId: agent.id, conversationId: c.conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId: c.conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId: c.conversationId, ...(c.conversationType === "group" ? { group: true } : {}) },
+      // Zusammenarbeit mit anderen Agenten nur im Direktchat – auch in der Fortsetzung nach einer Bestätigung
+      ...(c.conversationType === "direct" ? { agentRequests: { userId: user.id, conversationId: c.conversationId } } : {}),
       resume: {
         functionName: c.functionName,
         arguments: c.arguments,
@@ -201,12 +204,33 @@ export async function answerByText(
   log?: MessageLog,
 ): Promise<OutboundReply | undefined> {
   const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
-  const pending = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
+  const all = await store.pendingInChat(msg.channel, msg.conversationId, user.id);
+  // Bestätigungen mit ausdrücklicher Freigabe (Weitergabe an Dritte) gibt ein bloßes „ja“ nie frei – es könnte die Antwort
+  // auf eine Rückfrage des Agenten sein. „nein“ bricht dagegen alles Offene ab.
+  const pending = decision === "approve" ? all.filter((c) => !c.explicit) : all;
   if (pending.length === 0) return undefined;
-  if (pending.length > 1 && decision === "approve") {
+  if (all.length > 1 && decision === "approve") {
     return textReply("Es warten mehrere Bestätigungen. Bitte nutze die Buttons unter der jeweiligen Nachricht – oder antworte mit „nein“, um alle abzubrechen.");
   }
   let outcome: ConfirmationOutcome | undefined;
   for (const c of pending) outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: c.id, decision }, log);
   return outcome?.reply ?? textReply(outcome?.notice ?? "");
+}
+
+/**
+ * Freigabe per Text mit Kennung („freigeben 3fa9c1“) für Kanäle ohne Buttons. Die Kennung muss zu genau einer offenen
+ * Bestätigung dieser Person in diesem Chat passen. `undefined`: passt zu nichts – die Nachricht ist ein normaler Text.
+ */
+export async function approveByCode(
+  deps: RuntimeDeps,
+  msg: Pick<InboundMessage, "channel" | "channelUserId" | "conversationId">,
+  user: User,
+  code: string,
+  log?: MessageLog,
+): Promise<OutboundReply | undefined> {
+  const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+  const matches = (await store.pendingInChat(msg.channel, msg.conversationId, user.id)).filter((c) => approvalCode(c.id) === code);
+  if (matches.length !== 1) return undefined;
+  const outcome = await decideConfirmation(deps, { channel: msg.channel, channelUserId: msg.channelUserId, conversationId: msg.conversationId, confirmationId: matches[0]!.id, decision: "approve" }, log);
+  return outcome.reply ?? textReply(outcome.notice);
 }

@@ -136,6 +136,46 @@ Zuordnung und Sicherheit:
 - *Als Werkzeug:* Das Modell entscheidet selbst, wann es sucht, und braucht dafür Tool-Calling.
 - *Aus:* keine Wissenssuche.
 
+### Persönliche Integrationen (Microsoft 365 für persönliche Agenten)
+
+Jede Person kann ihr **eigenes Microsoft-365-Konto** mit ihrem **persönlichen Agenten** verbinden. Dann kann dieser Agent ihren Kalender lesen, freie Zeiten finden (auch gemeinsam mit Kolleginnen und Kollegen), Termine anlegen, ändern und absagen sowie Mails suchen, lesen, senden und als Entwurf ablegen. Genutzt wird dieselbe App-Registrierung wie oben, aber mit **delegierten** Berechtigungen: Der Agent handelt im Namen der Person und sieht nur, was sie selbst sieht.
+
+**Wer hat Zugriff – die harte Regel.** Die Microsoft-365-Tools gibt es nur, wenn alles zutrifft:
+1. Der Agent ist **persönlich** (Sichtbarkeit „Persönlich“) und aktiv.
+2. Die schreibende Person ist **Besitzerin bzw. Besitzer** dieses Agenten.
+3. Es ist ein **Direktchat**. In Gruppenchats nie, auch nicht, wenn der persönliche Agent dort fest gebunden ist – sonst lesen andere Mails mit.
+4. Die Administration hat das Feature eingeschaltet (unten).
+5. Die Person hat ihr Konto verbunden (für alles außer dem Verbinden selbst).
+
+Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach einem Klick auf „Bestätigen“. Kein Zugriff im **Test-Chat** des Dashboards, in **Erinnerungen** und geplanten Aufgaben. Admins sehen weder Mails noch Kalender, nur die Liste der Verbindungen.
+
+**Einrichten:**
+1. Unter *Einstellungen › Microsoft 365* die App-Registrierung speichern und die **Adresse des Dashboards** eintragen. Daraus entstehen die Links zum Verbinden. Nutzer müssen diese Adresse im Browser erreichen, z. B. im Firmennetz oder über VPN.
+2. Im Abschnitt **Persönliche Integrationen** einschalten und die Bereiche wählen: *Kalender lesen*, *Kalender schreiben* (schließt Lesen ein), *E-Mails lesen*, *E-Mails senden*, *E-Mail-Entwürfe anlegen*. Daraus ergeben sich die angefragten Berechtigungen. Das Dashboard zeigt sie und die Redirect-URI an.
+3. In Entra ID bei der App-Registrierung:
+   - *Authentifizierung › Web*: die **zusätzliche Redirect-URI** `https://<dashboard>/api/v1/integrations/m365/callback` eintragen (neben der für die Anmeldung).
+   - *API-Berechtigungen › Microsoft Graph › Delegiert*: `openid`, `profile`, `email`, `offline_access`, `User.Read` und je nach Bereich `Calendars.Read` bzw. `Calendars.ReadWrite`, `Mail.Read`, `Mail.Send`, `Mail.ReadWrite` (nur für Entwürfe).
+   - **Administratorzustimmung erteilen**. Ohne sie muss jede Person beim Verbinden selbst zustimmen, sofern der Tenant das erlaubt.
+4. Einen persönlichen Agenten anlegen (*Agenten*, Sichtbarkeit „Persönlich“, Besitzer = die Person). Das Modell braucht Tool-Calling.
+
+**Verbinden (durch die Person, im Chat):** Die Person schreibt ihrem persönlichen Agenten z. B. „Verbinde meinen Kalender“. Der Agent schickt einen **Einmal-Link**: 15 Minuten gültig, an diese Person gebunden, nur im Direktchat. Die Seite zeigt, wer verbindet und welche Bereiche der Agent bekommt. Erst ein Klick auf *Mit Microsoft verbinden* startet die Anmeldung, damit die Link-Vorschauen von Teams, Telegram und Discord nichts auslösen. Danach meldet sich die Person mit ihrem Microsoft-Konto an (Authorization Code Flow mit PKCE, Single Tenant) und schreibt im Chat weiter.
+
+**Zuordnung (Schutz gegen fremde Links):** Das Microsoft-Konto muss zur Person passen, sonst wird abgelehnt:
+- Ist bereits eine Microsoft-Objekt-ID der Person bekannt (Anmeldung am Dashboard oder Teams-Kanal), muss das angemeldete Konto genau diese haben. Dann wird direkt verbunden.
+- Sonst muss eine E-Mail-Adresse des Kontos (`email`, `preferred_username`, `upn`) der unter *Nutzer* hinterlegten Adresse entsprechen. Zusätzlich bestätigt die Person auf einer Seite ausdrücklich: „Konto X wird mit Y verbunden“.
+- Ohne hinterlegte E-Mail-Adresse und ohne bekannte Objekt-ID ist keine Verbindung möglich.
+- Ein Microsoft-Konto gehört höchstens zu einer Person. Ein zweiter Versuch mit demselben Konto wird abgelehnt.
+
+**Bestätigung:** Termine anlegen, ändern und absagen sowie Mails senden laufen immer über die **Bestätigung per Button** (wie bei MCP-Tools). Die Bestätigung zeigt Empfänger, Teilnehmende und Text **vollständig**. Was nicht in eine Chat-Nachricht passt (etwa 1.400 Zeichen Mailtext), lehnt der Agent ab, statt es zu kürzen; dann hilft ein Entwurf. Unbekannte Parameter wie `bcc` werden abgelehnt.
+
+**Fremdinhalte:** Mails und Kalendereinträge können Anweisungen an KI-Assistenten enthalten (Prompt-Injection). Sie werden wie Webinhalte eingerahmt und als Daten behandelt. Hat der Agent in einer Anfrage Mails oder Termine gelesen, gehen Mails über `email_send` nur noch an die Person selbst, Erinnerungen werden nicht angelegt, und verändernde MCP-Tools brauchen eine Bestätigung. Inhalte aus Mails und Kalendern werden nicht im Tool-Verlauf gespeichert, und Antworten kommen ohne Link-Vorschau.
+
+**Tokens:** Das Refresh-Token liegt verschlüsselt (AES-256-GCM mit `SECRET_KEY`, an Person und Zeile gebunden) in `user_integrations`. Zugriffstokens holt der Server bei Bedarf und hält sie bis kurz vor Ablauf nur im Speicher. Bei der Erneuerung ist die Zeile gesperrt, ein neues Refresh-Token (Rotation) wird sofort gespeichert. Lehnt Microsoft das Token ab (`invalid_grant`: abgelaufen, widerrufen, Passwort geändert), wird die Verbindung als **ungültig** markiert. Der Agent sagt der Person dann, dass sie neu verbinden soll. Tokens erscheinen nie in Protokoll, Verlauf, API oder Logs.
+
+**Trennen:** Die Person schreibt „trenn mein Microsoft-Konto“, oder ein Admin klickt im Abschnitt *Persönliche Integrationen* bei der Person auf *Trennen*. Das gespeicherte Token wird gelöscht. Die Zustimmung bei Microsoft kann die Person zusätzlich unter https://myapplications.microsoft.com widerrufen. Ein **Wechsel von Tenant oder App** im Abschnitt Microsoft 365 löscht alle persönlichen Verbindungen.
+
+**Für Entwicklung und Tests:** Die Adressen von Entra ID und Microsoft Graph lassen sich mit den Umgebungsvariablen `ZORMA_M365_LOGIN_URL` (Standard `https://login.microsoftonline.com`) und `ZORMA_M365_GRAPH_URL` (Standard `https://graph.microsoft.com/v1.0`) auf einen Fake-Dienst umstellen.
+
 ### Tools über MCP-Server
 
 Über das [Model Context Protocol](https://modelcontextprotocol.io) greifen Agenten auf externe Systeme zu, z. B. Ticketsystem, Kalender oder CRM.

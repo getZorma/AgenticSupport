@@ -21,6 +21,7 @@ import {
 } from "@zorma/core";
 import { body, type AppDeps } from "../app.ts";
 import { createSession, isHttps, m365LoginActive, sessionUser, type AuthVars } from "../auth.ts";
+import { dropPersonalM365Connections } from "./integrations.ts";
 
 /**
  * Microsoft 365: App-Registrierung pflegen und testen, Anmeldung am Dashboard per OIDC
@@ -188,6 +189,10 @@ export function registerM365SettingsRoutes(api: Hono<AuthVars>, deps: AppDeps): 
     if (!b.loginEnabled || prev.tenantId !== b.tenantId || prev.clientId !== b.clientId) await sql`delete from sessions where method = 'm365'`;
     // Andere App/anderer Tenant → Verknüpfungen gelten nicht mehr (Objekt-IDs sind je Tenant)
     if (prev.tenantId && prev.tenantId.toLowerCase() !== b.tenantId.toLowerCase()) await sql`update users set entra_oid = null where entra_oid is not null`;
+    // Persönliche Integrationen: Refresh-Tokens gelten nur für diese App in diesem Tenant
+    if ((prev.tenantId && prev.tenantId.toLowerCase() !== b.tenantId.toLowerCase()) || (prev.clientId && prev.clientId.toLowerCase() !== b.clientId.toLowerCase())) {
+      await dropPersonalM365Connections(deps);
+    }
     return c.json(await view(c));
   });
 

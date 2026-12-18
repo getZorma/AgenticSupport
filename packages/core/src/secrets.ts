@@ -4,6 +4,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt as sc
 export const SECRET_MASK = "••••••••";
 
 const PREFIX = "enc:v1:";
+/** Wie PREFIX, aber an einen Kontext gebunden (AES-GCM mit Zusatzdaten). */
+const BOUND_PREFIX = "enc:v1b:";
 
 /** AES-256-GCM-Verschlüsselung für Geheimnisse in der Datenbank. */
 export class SecretBox {
@@ -19,6 +21,32 @@ export class SecretBox {
     const cipher = createCipheriv("aes-256-gcm", this.#key, iv);
     const data = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
     return PREFIX + Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  }
+
+  /**
+   * Verschlüsselt und bindet den Wert an `context` (z. B. Tabelle, Zeile, Nutzer). Entschlüsseln klappt nur mit demselben
+   * Kontext – ein in eine andere Zeile kopierter Wert ist dort wertlos.
+   */
+  encryptBound(plain: string, context: string): string {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.#key, iv);
+    cipher.setAAD(Buffer.from(context, "utf8"));
+    const data = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+    return BOUND_PREFIX + Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  }
+
+  /** Gegenstück zu `encryptBound`. Wirft bei anderem Kontext, anderem Schlüssel oder ungebundenem Wert. */
+  decryptBound(value: string, context: string): string {
+    if (!value?.startsWith(BOUND_PREFIX)) throw new Error("Gespeichertes Geheimnis hat ein unerwartetes Format");
+    const raw = Buffer.from(value.slice(BOUND_PREFIX.length), "base64");
+    const decipher = createDecipheriv("aes-256-gcm", this.#key, raw.subarray(0, 12));
+    decipher.setAAD(Buffer.from(context, "utf8"));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    try {
+      return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+    } catch {
+      throw new Error("Gespeichertes Geheimnis lässt sich nicht entschlüsseln – falscher Kontext oder SECRET_KEY geändert?");
+    }
   }
 
   /** Unverschlüsselte Altwerte werden unverändert zurückgegeben. */

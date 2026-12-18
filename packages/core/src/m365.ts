@@ -35,21 +35,121 @@ export type M365Credentials = Pick<M365Settings, "tenantId" | "clientId" | "clie
 export const m365Configured = (s: M365Credentials): boolean => Boolean(s.tenantId && s.clientId && s.clientSecret);
 
 export const M365_CALLBACK_PATH = "/api/v1/auth/m365/callback";
+// ---- Persönliche Integrationen (delegierter Zugriff auf Kalender und Mails einzelner Nutzer) ----------------
+
+/** Bereiche, die der Admin für persönliche Agenten freigeben kann. */
+export const PERSONAL_M365_AREAS = ["calendarRead", "calendarWrite", "mailRead", "mailSend", "mailDraft"] as const;
+export type PersonalM365Area = (typeof PERSONAL_M365_AREAS)[number];
+export type PersonalM365Areas = Record<PersonalM365Area, boolean>;
+
+/** Abschnitt `integrations.m365` der Einstellungen. Kalender schreiben schließt Kalender lesen ein. */
+export const personalM365SettingsSchema = z
+  .object({
+    /** Nutzer dürfen ihr Microsoft-365-Konto mit ihrem persönlichen Agenten verbinden. */
+    enabled: z.boolean().default(false),
+    calendarRead: z.boolean().default(true),
+    calendarWrite: z.boolean().default(false),
+    mailRead: z.boolean().default(false),
+    mailSend: z.boolean().default(false),
+    /** Entwürfe anlegen – braucht Mail.ReadWrite und ist deshalb ein eigener Schalter. */
+    mailDraft: z.boolean().default(false),
+  })
+  .transform((s) => ({ ...s, calendarRead: s.calendarRead || s.calendarWrite }));
+export type PersonalM365Settings = z.infer<typeof personalM365SettingsSchema>;
+
+export const PERSONAL_M365_CALLBACK_PATH = "/api/v1/integrations/m365/callback";
+export const PERSONAL_M365_CONNECT_PATH = "/api/v1/integrations/m365/connect";
+/** Immer angefragt: Anmeldung (ID-Token), Refresh-Token und das eigene Profil. */
+export const PERSONAL_M365_BASE_SCOPES = ["openid", "profile", "email", "offline_access", "User.Read"];
+
+/** Welche delegierte Berechtigung deckt welchen Bereich ab (erste = die angefragte). */
+const AREA_SCOPES: Record<PersonalM365Area, string[]> = {
+  calendarRead: ["Calendars.Read", "Calendars.ReadWrite"],
+  calendarWrite: ["Calendars.ReadWrite"],
+  mailRead: ["Mail.Read", "Mail.ReadWrite"],
+  mailSend: ["Mail.Send"],
+  mailDraft: ["Mail.ReadWrite"],
+};
+
+export const noAreas = (): PersonalM365Areas => ({ calendarRead: false, calendarWrite: false, mailRead: false, mailSend: false, mailDraft: false });
+export const hasAnyArea = (a: PersonalM365Areas): boolean => PERSONAL_M365_AREAS.some((k) => a[k]);
+
+/**
+ * Delegierte Berechtigungen für die freigegebenen Bereiche – so wenige wie möglich (ReadWrite ersetzt Read).
+ * Mit `granted` (Berechtigungen einer bestehenden Verbindung) wird je Bereich eine erteilte gewählt, z. B. Mail.ReadWrite
+ * für „Mail lesen“, wenn die Verbindung kein Mail.Read hat; Bereiche ohne passende Berechtigung entfallen.
+ */
+export function personalM365Scopes(areas: PersonalM365Areas, granted?: string[]): string[] {
+  const scopes = new Set(PERSONAL_M365_BASE_SCOPES);
+  const have = granted && new Set(granted.map((s) => s.toLowerCase()));
+  const pick = (options: string[]) => {
+    const scope = have ? options.find((o) => have.has(o.toLowerCase())) : options[0];
+    if (scope) scopes.add(scope);
+  };
+  if (areas.calendarWrite) pick(["Calendars.ReadWrite"]);
+  else if (areas.calendarRead) pick(["Calendars.Read", "Calendars.ReadWrite"]);
+  if (areas.mailDraft) pick(["Mail.ReadWrite"]);
+  else if (areas.mailRead) pick(["Mail.Read", "Mail.ReadWrite"]);
+  if (areas.mailSend) pick(["Mail.Send"]);
+  return [...scopes];
+}
+
+/** Bereiche, die ein Satz erteilter Berechtigungen abdeckt. */
+export function areasFromScopes(scopes: string[]): PersonalM365Areas {
+  const have = new Set(scopes.map((s) => s.toLowerCase()));
+  const areas = noAreas();
+  for (const area of PERSONAL_M365_AREAS) areas[area] = AREA_SCOPES[area].some((s) => have.has(s.toLowerCase()));
+  return areas;
+}
+
+/** Wirksam ist ein Bereich nur, wenn der Admin ihn erlaubt UND die Verbindung ihn erteilt hat. */
+export function intersectAreas(a: PersonalM365Areas, b: PersonalM365Areas): PersonalM365Areas {
+  const out = noAreas();
+  for (const area of PERSONAL_M365_AREAS) out[area] = a[area] && b[area];
+  return out;
+}
+
+export const allowedAreas = (s: PersonalM365Settings): PersonalM365Areas => ({
+  calendarRead: s.calendarRead || s.calendarWrite,
+  calendarWrite: s.calendarWrite,
+  mailRead: s.mailRead,
+  mailSend: s.mailSend,
+  mailDraft: s.mailDraft,
+});
+
+export const AREA_LABELS: Record<PersonalM365Area, string> = {
+  calendarRead: "Kalender lesen",
+  calendarWrite: "Termine anlegen, ändern und absagen",
+  mailRead: "E-Mails lesen",
+  mailSend: "E-Mails senden",
+  mailDraft: "E-Mail-Entwürfe anlegen",
+};
+
 /** Delegierte Berechtigungen der Anmeldung. User.Read braucht es für den Test (/me) und als Standard jeder App. */
 export const M365_LOGIN_SCOPES = ["openid", "profile", "email", "User.Read"];
 export const GRAPH_SCOPE = "https://graph.microsoft.com/.default";
 export const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
 
-const authority = (tenantId: string) => `https://login.microsoftonline.com/${tenantId}`;
+/**
+ * Basisadressen von Entra ID und Microsoft Graph. Für Tests und Entwicklung (Fake-Dienst) per Umgebungsvariable
+ * `ZORMA_M365_LOGIN_URL` bzw. `ZORMA_M365_GRAPH_URL` austauschbar; gelesen bei jedem Aufruf.
+ */
+export const m365LoginBase = (): string => (process.env.ZORMA_M365_LOGIN_URL || "https://login.microsoftonline.com").replace(/\/+$/, "");
+export const m365GraphBase = (): string => (process.env.ZORMA_M365_GRAPH_URL || "https://graph.microsoft.com/v1.0").replace(/\/+$/, "");
+
+const authority = (tenantId: string) => `${m365LoginBase()}/${tenantId}`;
 type Fetch = typeof fetch;
 
 // ---- Fehler ----------------------------------------------------------------------------
 
 export class M365Error extends Error {
   readonly code: string | undefined;
-  constructor(message: string, code?: string) {
+  /** OAuth-Fehlercode der Antwort, z. B. `invalid_grant` (Refresh-Token abgelaufen oder widerrufen). */
+  readonly oauthError: string | undefined;
+  constructor(message: string, code?: string, oauthError?: string) {
     super(message);
     this.code = code;
+    this.oauthError = oauthError;
   }
 }
 
@@ -90,10 +190,13 @@ async function tokenRequest(fetchFn: Fetch, tenantId: string, params: Record<str
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || typeof data.access_token !== "string") {
     const desc = typeof data.error_description === "string" ? data.error_description : undefined;
-    throw new M365Error(describeAadError(data.error as string | undefined, desc ?? `HTTP ${res.status}`), /AADSTS(\d+)/.exec(desc ?? "")?.[1]);
+    const oauthError = typeof data.error === "string" ? data.error : undefined;
+    throw new M365Error(describeAadError(oauthError, desc ?? `HTTP ${res.status}`), /AADSTS(\d+)/.exec(desc ?? "")?.[1], oauthError);
   }
-  return data as { access_token: string; id_token?: string; scope?: string };
+  return data as TokenResponse;
 }
+
+type TokenResponse = { access_token: string; id_token?: string; scope?: string; refresh_token?: string; expires_in?: number | string };
 
 /** App-Token (Client Credentials) für eine Ressource, z. B. Graph oder Bot Framework. */
 export async function clientCredentialsToken(creds: M365Credentials, scope: string, fetchFn: Fetch = fetch): Promise<string> {
@@ -159,7 +262,7 @@ export function verifyIdToken(
 
   const tenant = expected.tenantId.toLowerCase();
   if (String(payload.tid ?? "").toLowerCase() !== tenant) throw new M365Error("Das Konto gehört nicht zu eurer Organisation (falscher Tenant)");
-  if (payload.iss !== `https://login.microsoftonline.com/${payload.tid}/v2.0`) throw new M365Error("Unerwarteter Aussteller im ID-Token");
+  if (payload.iss !== `${m365LoginBase()}/${payload.tid}/v2.0`) throw new M365Error("Unerwarteter Aussteller im ID-Token");
   if (payload.aud !== expected.clientId) throw new M365Error("Das ID-Token ist für eine andere App ausgestellt");
   if (payload.nonce !== expected.nonce) throw new M365Error("Nonce stimmt nicht – bitte die Anmeldung neu starten");
   const sec = now / 1000;
@@ -183,14 +286,21 @@ export function newLoginRequest(): LoginRequest {
   return { state: r(), nonce: r(), verifier: r() };
 }
 
-export function authorizeUrl(creds: Pick<M365Credentials, "tenantId" | "clientId">, redirectUri: string, req: LoginRequest): string {
+/** `opts.scopes`: andere delegierte Berechtigungen als die der Anmeldung (persönliche Integrationen); `loginHint` füllt das Konto vor. */
+export function authorizeUrl(
+  creds: Pick<M365Credentials, "tenantId" | "clientId">,
+  redirectUri: string,
+  req: LoginRequest,
+  opts: { scopes?: string[]; loginHint?: string } = {},
+): string {
   const url = new URL(`${authority(creds.tenantId)}/oauth2/v2.0/authorize`);
   url.search = new URLSearchParams({
     client_id: creds.clientId,
     response_type: "code",
     response_mode: "query",
     redirect_uri: redirectUri,
-    scope: M365_LOGIN_SCOPES.join(" "),
+    scope: (opts.scopes ?? M365_LOGIN_SCOPES).join(" "),
+    ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
     state: req.state,
     nonce: req.nonce,
     code_challenge: createHash("sha256").update(req.verifier).digest("base64url"),
@@ -206,7 +316,8 @@ export async function redeemCode(
   code: string,
   req: LoginRequest,
   fetchFn: Fetch = fetch,
-): Promise<{ claims: IdTokenClaims; accessToken: string }> {
+  opts: { scopes?: string[] } = {},
+): Promise<{ claims: IdTokenClaims; accessToken: string; refreshToken: string | null; scopes: string[]; expiresIn: number }> {
   const data = await tokenRequest(fetchFn, creds.tenantId, {
     grant_type: "authorization_code",
     client_id: creds.clientId,
@@ -214,7 +325,7 @@ export async function redeemCode(
     code,
     redirect_uri: redirectUri,
     code_verifier: req.verifier,
-    scope: M365_LOGIN_SCOPES.join(" "),
+    scope: (opts.scopes ?? M365_LOGIN_SCOPES).join(" "),
   });
   if (!data.id_token) throw new M365Error("Microsoft hat kein ID-Token geliefert – fehlt die Berechtigung „openid“?");
   const expected = { tenantId: creds.tenantId, clientId: creds.clientId, nonce: req.nonce };
@@ -226,7 +337,38 @@ export async function redeemCode(
     if (!(err instanceof M365Error && err.code === "kid")) throw err;
     claims = verifyIdToken(data.id_token, expected, await tenantJwks(creds.tenantId, { fetchFn, refresh: true }));
   }
-  return { claims, accessToken: data.access_token };
+  return { claims, accessToken: data.access_token, refreshToken: data.refresh_token ?? null, scopes: parseScopes(data.scope), expiresIn: expiresIn(data) };
+}
+
+/** Graph-Berechtigungen kommen teils als volle URL zurück („https://graph.microsoft.com/Mail.Read“) – hier immer kurz. */
+export function parseScopes(scope: string | undefined): string[] {
+  return [...new Set((scope ?? "").split(/\s+/).filter(Boolean).map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//i, "")))];
+}
+
+const expiresIn = (data: TokenResponse) => {
+  const n = Number(data.expires_in);
+  return Number.isFinite(n) && n > 0 ? n : 3600;
+};
+
+/**
+ * Neues Zugriffstoken per Refresh-Token (delegiert). Microsoft liefert dabei meist ein neues Refresh-Token mit
+ * (Rotation) – das muss gespeichert werden. `invalid_grant` (abgelaufen, widerrufen, Passwort geändert …) kommt als
+ * M365Error mit `oauthError`.
+ */
+export async function refreshDelegatedToken(
+  creds: M365Credentials,
+  refreshToken: string,
+  scopes: string[],
+  fetchFn: Fetch = fetch,
+): Promise<{ accessToken: string; refreshToken: string; scopes: string[]; expiresIn: number }> {
+  const data = await tokenRequest(fetchFn, creds.tenantId, {
+    grant_type: "refresh_token",
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    refresh_token: refreshToken,
+    scope: scopes.join(" "),
+  });
+  return { accessToken: data.access_token, refreshToken: data.refresh_token || refreshToken, scopes: parseScopes(data.scope), expiresIn: expiresIn(data) };
 }
 
 // ---- Verbindungstest ------------------------------------------------------------------------
@@ -283,7 +425,7 @@ export async function inspectDelegatedToken(accessToken: string, fetchFn: Fetch 
     /* Graph-Tokens können verschlüsselt sein – dann bleibt die Liste leer */
   }
   try {
-    const res = await fetchFn("https://graph.microsoft.com/v1.0/me?$select=userPrincipalName,mail", {
+    const res = await fetchFn(`${m365GraphBase()}/me?$select=userPrincipalName,mail`, {
       headers: { authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(15_000),
     });

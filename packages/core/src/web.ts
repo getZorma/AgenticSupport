@@ -394,6 +394,9 @@ const neutralize = (s: string) =>
     .replace(/[<＜﹤‹«]{3,}/g, (m) => "‹".repeat(m.length))
     .replace(/[>＞﹥›»]{3,}/g, (m) => "›".repeat(m.length));
 
+/** Für andere nicht vertrauenswürdige Inhalte (z. B. Mails, Kalender), die genauso eingerahmt werden. */
+export const neutralizeUntrusted = (s: string): string => neutralize(s);
+
 /** Rahmt Webinhalt ein, damit das Modell Inhalt und Anweisungen trennt. */
 function framed(label: string, body: string): string {
   return `${WEB_FRAME_OPEN} – ${neutralize(label)}\n${neutralize(body)}\n>>>`;

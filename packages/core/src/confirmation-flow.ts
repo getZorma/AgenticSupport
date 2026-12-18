@@ -15,7 +15,9 @@ import type { Sql } from "./db.ts";
 import type { User } from "./identity.ts";
 import { findUserByChannel } from "./identity.ts";
 import type { ChatMessage } from "./llm.ts";
-import { loadHistory, runAgent, toolCallTrace, type RunOutput, type RuntimeDeps } from "./runtime.ts";
+import { loadHistory, m365ToolDeps, runAgent, toolCallTrace, touchedM365, type RunOutput, type RuntimeDeps } from "./runtime.ts";
+import { personalM365Access } from "./integrations.ts";
+import { M365_SERVER } from "./m365-tools.ts";
 
 /**
  * Entscheidung der Person über einen gehaltenen Tool-Aufruf (Klick auf „Bestätigen“/„Abbrechen“ oder die Antwort „ja“/„nein“).
@@ -95,6 +97,15 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
     await store.finish(c.id, "failed", "Agent nicht mehr verfügbar");
     return textReply("Das geht gerade nicht mehr, der Assistent ist nicht mehr für dich erreichbar. Es wurde nichts ausgeführt.", agent);
   }
+  const actor = { userId: user.id, conversationType: c.conversationType };
+  if (c.serverId === null && c.serverSlug === M365_SERVER) {
+    // Persönliche Integration: Zugriffsregel vor der Ausführung erneut (Besitzer, persönlicher Agent, Direktchat, Freigabe, Verbindung)
+    const access = await personalM365Access(m365ToolDeps(deps), agent, actor);
+    if (!access.ok) {
+      await store.finish(c.id, "failed", `Kein Zugriff auf Microsoft 365: ${access.message}`);
+      return textReply(`Das geht nicht mehr: ${access.message} Es wurde nichts ausgeführt.`, agent);
+    }
+  }
 
   const settings = deps.settings.get();
   const history = await loadHistory(sql, c.conversationId, agent.id, settings.chat.historyMessages);
@@ -113,6 +124,7 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
       reminders: { userId: user.id, agentId: agent.id, conversationId: c.conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId: c.conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId: c.conversationId, ...(c.conversationType === "group" ? { group: true } : {}) },
+      actor,
       resume: {
         functionName: c.functionName,
         arguments: c.arguments,
@@ -156,7 +168,7 @@ async function execute(deps: RuntimeDeps, store: ConfirmationStore, c: StoredCon
     sources: out.sources,
     agent: { slug: agent.slug, name: agent.name },
     ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
-    ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
+    ...(touchedWeb(out.tools) || touchedM365(out.tools) ? { noLinkPreviews: true } : {}),
   };
 }
 

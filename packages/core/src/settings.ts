@@ -3,7 +3,7 @@ import type { Sql } from "./db.ts";
 import { keepSecret, maskSecret, SecretBox } from "./secrets.ts";
 import { isValidTimeZone } from "./reminders.ts";
 import { hostIpSchema, ignoreTlsErrorsSchema } from "./net.ts";
-import { m365SettingsSchema, type M365Settings } from "./m365.ts";
+import { m365SettingsSchema, personalM365SettingsSchema, type M365Settings, type PersonalM365Settings } from "./m365.ts";
 import { webSettingsSchema, type WebSettings } from "./web-settings.ts";
 
 /**
@@ -123,6 +123,8 @@ export type Settings = {
   mail: MailSettings;
   assist: AssistSettings;
   m365: M365Settings;
+  /** Persönliche Integrationen: Nutzer verbinden ihr eigenes Microsoft-365-Konto mit ihrem persönlichen Agenten. */
+  personalM365: PersonalM365Settings;
   speech: SpeechSettings;
   web: WebSettings;
   channels: { telegram: TelegramSettings; discord: DiscordSettings; teams: TeamsSettings };
@@ -137,6 +139,7 @@ const SECTIONS = {
   mail: { key: "mail", schema: mailSettingsSchema, secrets: [] },
   assist: { key: "assist", schema: assistSettingsSchema, secrets: [] },
   m365: { key: "m365", schema: m365SettingsSchema, secrets: ["clientSecret"] },
+  personalM365: { key: "integrations.m365", schema: personalM365SettingsSchema, secrets: [] },
   speech: { key: "speech", schema: speechSettingsSchema, secrets: ["apiKey"] },
   web: { key: "web", schema: webSettingsSchema, secrets: ["apiKey", "proxyPassword"] },
   telegram: { key: "channel.telegram", schema: telegramSettingsSchema, secrets: ["botToken"] },
@@ -246,6 +249,7 @@ async function readSettings(sql: Sql, secrets: SecretBox): Promise<Settings> {
     mail: load("mail"),
     assist: load("assist"),
     m365: load("m365"),
+    personalM365: load("personalM365"),
     speech: load("speech"),
     web: load("web"),
     channels: { telegram: load("telegram"), discord: load("discord"), teams: load("teams") },

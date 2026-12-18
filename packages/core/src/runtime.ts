@@ -42,6 +42,8 @@ import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
 import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
 import type { WebSettings } from "./web-settings.ts";
+import { personalIntegrationGate, personalM365Access, sqlIntegrationStore, type IntegrationActor, type IntegrationStore, type PersonalM365Access } from "./integrations.ts";
+import { M365_CONFIRM_TOOLS, M365_SERVER, M365_TOOL_NAMES, m365Prompt, M365Tools, m365ToolsFor, type M365ToolDeps } from "./m365-tools.ts";
 
 /** Frühere Chat-Nachricht. `toolTrace` enthält bei Antworten die MCP-Tool-Aufrufe samt Ergebnissen (z. B. Bestätigungstokens). */
 export type HistoryMessage = { role: "user" | "assistant"; content: string; toolTrace?: ChatMessage[] | null };
@@ -66,6 +68,11 @@ export type RunInput = {
   confirm?: { userId: string; conversationId: string; /** Gruppenchat: Hinweis, wer bestätigen darf. */ group?: boolean };
   /** Fortsetzung nach einer Bestätigung: Das Programm führt zuerst den gehaltenen Aufruf aus, danach antwortet das Modell – statt einer neuen Nutzernachricht. */
   resume?: ResumeCall;
+  /**
+   * Wer handelt, in welcher Art Chat (persönliche Integrationen, integrations.ts). Nur gesetzt, wenn ein Mensch im Chat
+   * schreibt bzw. bestätigt. Fehlt die Angabe (Test-Chat, Erinnerungen, automatische Läufe), gibt es keine Microsoft-365-Tools.
+   */
+  actor?: IntegrationActor;
 };
 
 /** Ein bestätigter Tool-Aufruf, den das Programm (nicht das Modell) ausführt. */
@@ -110,10 +117,19 @@ export type RuntimeDeps = {
   computers?: ComputerDeps;
   /** Austauschbar für Tests; Standard: echte Websuche und echter Abruf (web-search.ts, web-fetch.ts). */
   web?: WebDeps;
+  /** Persönliche Integration Microsoft 365, austauschbar für Tests; Standard: Tabelle `user_integrations` und echtes fetch. */
+  m365?: { store?: IntegrationStore; fetch?: typeof fetch };
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...M365_TOOL_NAMES];
+
+/** Abhängigkeiten der Microsoft-365-Tools eines Laufs. */
+export const m365ToolDeps = (deps: Pick<RuntimeDeps, "sql" | "settings" | "m365">): M365ToolDeps => ({
+  store: deps.m365?.store ?? sqlIntegrationStore(deps.sql, deps.settings.secrets),
+  settings: deps.settings,
+  ...(deps.m365?.fetch ? { fetch: deps.m365.fetch } : {}),
+});
 
 /** Lädt die Toolbox eines Agenten wie ein normaler Lauf. */
 export const toolboxLoader = (deps: RuntimeDeps) => (deps.loadToolbox ?? ((a, r) => loadAgentToolbox(deps.sql, deps.settings.secrets, a.id, { reserved: r })));
@@ -274,6 +290,8 @@ export function buildSystemPrompt(
     computer?: ComputerPromptInfo;
     /** Freigegebene Web-Tools (Internet-Zugriff); ohne Angabe oder ohne Freigabe entfällt der Abschnitt. */
     web?: WebAccess;
+    /** Abschnitt „Microsoft 365 (persönlich)“, fertig aufgebaut (m365Prompt). */
+    m365?: string;
     timeZone?: string;
   } = {},
 ): string {
@@ -319,6 +337,7 @@ export function buildSystemPrompt(
     opts.reminders && reminderPrompt(),
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
     opts.web && webPrompt(opts.web),
+    opts.m365,
     opts.computer && computerPrompt(opts.computer),
     `Heute ist ${now.toLocaleDateString("de-DE", { dateStyle: "full", timeZone })}, es ist ${now.toLocaleTimeString("de-DE", { timeStyle: "short", timeZone })} Uhr (Zeitzone ${timeZone}, Ortszeit ${localIso(now, timeZone)}). Antworte in der Sprache, in der du angeschrieben wirst.`,
   ]
@@ -350,17 +369,25 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
     if (computer?.enabled) session = new ComputerSession({ computers: deps.computers, store, timeZone: deps.settings.get().chat?.timezone ?? DEFAULT_TIME_ZONE }, computer);
   }
   const computerTools = session ? computerToolsFor(session.computer) : [];
+  // Persönliche Integration Microsoft 365: zentrale Zugriffsregel (integrations.ts). Erst die reine Prüfung, dann die Datenbank
+  let m365: { tools: M365Tools; access: Extract<PersonalM365Access, { ok: true }> } | undefined;
+  if (input.actor && personalIntegrationGate(agent, input.actor, deps.settings.get()).ok) {
+    const m365Deps = m365ToolDeps(deps);
+    const access = await personalM365Access(m365Deps, agent, input.actor);
+    if (access.ok) m365 = { access, tools: new M365Tools(m365Deps, { agentId: agent.id, actor: input.actor, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) };
+  }
   const reserved = reservedToolNames();
   try {
     const toolbox = await toolboxLoader(deps)(agent, reserved);
     try {
       return await runLoop(deps, input, {
         canSearch,
-        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...computerTools, ...toolbox.definitions()],
+        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...m365ToolsFor(m365?.access), ...computerTools, ...toolbox.definitions()],
         toolbox,
         reminders,
         email,
         web,
+        m365,
         computer: session,
         timeZone,
         startedAt,
@@ -379,6 +406,18 @@ const WEB_TAINT_EMAIL_RESULT =
 const WEB_TAINT_REMINDER_RESULT =
   "Fehler: Nicht angelegt. In dieser Anfrage wurden Inhalte aus dem Internet gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
   "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
+
+const M365_TAINT_EMAIL_RESULT =
+  "Fehler: Nicht verschickt. In dieser Anfrage wurden E-Mails oder Kalendereinträge gelesen; dann gehen E-Mails aus Sicherheitsgründen nur an die anfragende Person selbst. " +
+  "Zeig der Person Empfänger, Betreff und Text und bitte sie, den Versand in ihrer nächsten Nachricht zu bestätigen – dann kannst du ihn ausführen.";
+const M365_TAINT_REMINDER_RESULT =
+  "Fehler: Nicht angelegt. In dieser Anfrage wurden E-Mails oder Kalendereinträge gelesen; dann werden aus Sicherheitsgründen keine Erinnerungen oder geplanten Aufgaben angelegt. " +
+  "Beschreib der Person die geplante Erinnerung und bitte sie, sie in ihrer nächsten Nachricht zu bestätigen – dann kannst du sie anlegen.";
+const M365_TAINT_TOOL_RESULT =
+  "Nicht ausgeführt: In diesem Lauf wurden E-Mails oder Kalendereinträge gelesen. Danach brauchen Tools, die etwas verändern können, " +
+  "die Bestätigung der Person per Button – in diesem automatischen Lauf ist das nicht möglich. Sag ehrlich, dass nichts ausgeführt wurde.";
+const M365_TAINT_DISCONNECT_RESULT =
+  "Nicht ausgeführt: In dieser Anfrage wurden fremde Inhalte gelesen (E-Mails, Kalender oder Internet). Trennen geht dann nur, wenn die Person es in ihrer nächsten Nachricht selbst verlangt.";
 
 const WEB_TAINT_TOOL_RESULT =
   "Nicht ausgeführt: In diesem Lauf wurden Inhalte aus dem Internet gelesen. Danach brauchen Tools, die etwas verändern können, " +
@@ -409,6 +448,8 @@ async function runLoop(
     email: { sender: EmailSender; origin: EmailContext } | undefined;
     /** Freigegebene Web-Tools dieses Laufs (Internet-Zugriff), sonst undefined. */
     web: { settings: WebSettings; access: WebAccess } | undefined;
+    /** Microsoft-365-Tools dieses Laufs (persönliche Integration), nur bei erfüllter Zugriffsregel. */
+    m365: { tools: M365Tools; access: Extract<PersonalM365Access, { ok: true }> } | undefined;
     /** Computer dieses Laufs (Computer-Use), sonst undefined. */
     computer: ComputerSession | undefined;
     timeZone: string | undefined;
@@ -438,12 +479,15 @@ async function runLoop(
   let markupNudged = false;
   // In diesem Lauf wurden Inhalte aus dem Internet gelesen – danach keine E-Mails an Dritte und keine neuen Erinnerungen
   let webRead = false;
+  // Dasselbe für Inhalte aus Mails und Kalendern (persönliche Integration Microsoft 365)
+  let m365Read = false;
+  const m365 = ctx.m365?.tools;
   const toolTrace: ChatMessage[] = [];
 
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || (!!ctx.web && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm }) } : {}), timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -480,6 +524,28 @@ async function runLoop(
       content: session
         ? "Die Person hat die Nutzung des Computers für diese Anfrage per Button freigegeben. Führe die Aufgabe aus dem Gespräch jetzt aus und berichte ehrlich, was der Bildschirm zeigt."
         : "Die Person hat die Nutzung des Computers per Button bestätigt, aber der Computer ist nicht mehr verfügbar. Das Ergebnis steht oben. Sag der Person ehrlich, dass nichts ausgeführt wurde.",
+    });
+  } else if (input.resume && isM365Resume(input.resume)) {
+    // Bestätigter Microsoft-365-Aufruf: Die Zugriffsregel wird hier erneut geprüft (M365Tools.execute), Argumente ebenso
+    const { resume } = input;
+    let result: string;
+    let ok = false;
+    if (!m365) {
+      result = "Der Zugriff auf Microsoft 365 ist nicht mehr möglich (Agent, Chat, Freigabe oder Verbindung haben sich geändert). Es wurde nichts ausgeführt.";
+      log.push({ name: resume.functionName, server: M365_SERVER, ok: false, ms: 0 });
+    } else {
+      const r = await m365.execute(resume.functionName, resume.arguments);
+      result = r.text;
+      ok = r.ok;
+      log.push(m365.log.at(-1)!);
+    }
+    toolCalls++;
+    await resume.onExecuted?.({ text: result, ok });
+    messages.push(...toolCallTrace(resume.functionName, resume.arguments, result), {
+      role: "system",
+      content:
+        `Die Person hat ${resume.functionName} per Button bestätigt, das System hat das Tool ${ok ? "ausgeführt" : "versucht auszuführen"}. Das Ergebnis steht oben. ` +
+        "Berichte der Person kurz und ehrlich, was das Ergebnis belegt.",
     });
   } else if (input.resume) {
     // Nach der Bestätigung führt das Programm den gehaltenen Aufruf aus; das Modell sieht nur das echte Ergebnis
@@ -623,13 +689,13 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
-      } else if (webRead && ctx.reminders && call.function.name === "reminder_create") {
-        // Inhalte aus dem Internet dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
-        result = WEB_TAINT_REMINDER_RESULT;
+      } else if ((webRead || m365Read) && ctx.reminders && call.function.name === "reminder_create") {
+        // Inhalte aus dem Internet bzw. aus Mails dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection)
+        result = webRead ? WEB_TAINT_REMINDER_RESULT : M365_TAINT_REMINDER_RESULT;
         log.push({ name: call.function.name, server: "erinnerungen", ok: false, ms: 0 });
-      } else if (webRead && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
-        // Nach Webinhalten nur an die anfragende Person selbst; sonst könnte eine Webseite Daten nach außen schicken lassen
-        result = WEB_TAINT_EMAIL_RESULT;
+      } else if ((webRead || m365Read) && ctx.email && deps.mailer && EMAIL_TOOL_NAMES.includes(call.function.name) && !onlyToRequester(call.function.arguments, ctx.email.origin.userEmail)) {
+        // Nach Web- bzw. Mailinhalten nur an die anfragende Person selbst; sonst könnte fremder Text Daten nach außen schicken lassen
+        result = webRead ? WEB_TAINT_EMAIL_RESULT : M365_TAINT_EMAIL_RESULT;
         lastEmailError = result;
         log.push({ name: call.function.name, server: "email", ok: false, ms: 0 });
       } else if (ctx.reminders && REMINDER_TOOL_NAMES.includes(call.function.name)) {
@@ -662,6 +728,47 @@ async function runLoop(
           result = r.text;
           for (const source of r.sources) sources.addWeb(source);
           log.push(web.log.at(-1)!);
+        }
+      } else if (m365 && M365_TOOL_NAMES.includes(call.function.name)) {
+        const fn = call.function.name;
+        if (fn === "m365_trennen" && (webRead || m365Read)) {
+          result = M365_TAINT_DISCONNECT_RESULT;
+          log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0 });
+        } else if (M365_CONFIRM_TOOLS.includes(fn)) {
+          // Termine anlegen/ändern/absagen, Mails senden: nie direkt, immer erst nach der Bestätigung der Person
+          if (!input.confirm) {
+            result = UNCONFIRMABLE_RESULT;
+            log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0, confirm: "blocked" });
+          } else {
+            const prepared = await m365.prepare(fn, call.function.arguments);
+            if (!prepared.ok) {
+              result = prepared.text;
+              log.push({ name: fn, server: M365_SERVER, ok: false, ms: 0 });
+            } else {
+              const store = deps.confirmations ?? sqlConfirmationStore(deps.sql);
+              const { id, expiresAt } = await store.create({
+                userId: input.confirm.userId,
+                conversationId: input.confirm.conversationId,
+                agentId: agent.id,
+                spaceIds: input.spaceIds,
+                serverId: null,
+                serverSlug: M365_SERVER,
+                toolName: fn,
+                functionName: fn,
+                toolCallId: call.id,
+                arguments: prepared.args,
+                summary: prepared.summary,
+              });
+              held.push({ id, summary: prepared.summary, expiresAt });
+              result = PENDING_RESULT;
+              log.push({ name: fn, server: M365_SERVER, ok: true, ms: 0, confirm: "pending" });
+            }
+          }
+        } else {
+          const r = await m365.call(fn, call.function.arguments);
+          result = r.text;
+          if (r.untrusted) m365Read = true;
+          log.push(m365.log.at(-1)!);
         }
       } else if (session && COMPUTER_TOOL_NAMES.includes(call.function.name)) {
         const fn = call.function.name;
@@ -715,13 +822,13 @@ async function runLoop(
         const fn = call.function.name;
         const args = parseArguments(call.function.arguments);
         const granted = args && grants.find((g) => grantCovers(g, fn, args));
-        // Nach Webinhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
-        const tainted = webRead && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
+        // Nach Web- bzw. Mailinhalten braucht jedes womöglich verändernde Tool eine Bestätigung – auch wenn der Server sonst keine verlangt
+        const tainted = (webRead || m365Read) && toolbox.mayMutate(fn) && !toolbox.requiresConfirmation(fn);
         if ((toolbox.requiresConfirmation(fn) || tainted) && args && !granted) {
           // Verändernder Aufruf: nicht ausführen, sondern der Person zur Bestätigung vorlegen
           const ref = toolbox.ref(fn)!;
           if (!input.confirm) {
-            result = tainted ? WEB_TAINT_TOOL_RESULT : UNCONFIRMABLE_RESULT;
+            result = tainted ? (webRead ? WEB_TAINT_TOOL_RESULT : M365_TAINT_TOOL_RESULT) : UNCONFIRMABLE_RESULT;
             log.push({ name: ref.toolName, server: ref.serverSlug, ok: false, ms: 0, confirm: "blocked" });
           } else {
             const summary = confirmationSummary({ ref, args, requesterFirstName, ...(input.confirm.group ? { group: true } : {}) });
@@ -790,6 +897,14 @@ function isComputerResume(resume: ResumeCall): boolean {
     COMPUTER_TOOL_NAMES.includes(resume.functionName)
   );
 }
+
+/** Fortsetzung nach der Bestätigung eines Microsoft-365-Aufrufs (Termin, Mail). */
+function isM365Resume(resume: ResumeCall): boolean {
+  return resume.expect.serverId === null && M365_CONFIRM_TOOLS.includes(resume.expect.toolName) && resume.functionName === resume.expect.toolName;
+}
+
+/** Hat der Lauf Inhalte aus Mails oder Kalendern gelesen bzw. Microsoft-365-Tools genutzt? Dann keine Link-Vorschauen. */
+export const touchedM365 = (tools: Pick<ToolCallLog, "server">[]): boolean => tools.some((t) => t.server === M365_SERVER);
 
 /** Tool-Argumente als Objekt – `undefined`, wenn das Modell kein gültiges JSON-Objekt geliefert hat (dann führt nichts aus). */
 function parseArguments(raw: string): Record<string, unknown> | undefined {

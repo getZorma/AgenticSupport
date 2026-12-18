@@ -2,9 +2,19 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip } from "@heroui/react";
-import { CheckCircle2, CircleAlert, LogIn, PlugZap, XCircle } from "lucide-react";
-import { api, SECRET_MASK, type M365Input, type M365LoginTest, type M365Settings, type M365TestResult } from "../api.ts";
-import { CopyButton, ErrorBox, Field, Hint, Loading, SecretField, Section, StatusDot, SwitchField, withToast } from "../ui.tsx";
+import { CheckCircle2, CircleAlert, LogIn, PlugZap, Unplug, XCircle } from "lucide-react";
+import {
+  api,
+  SECRET_MASK,
+  type M365Input,
+  type M365LoginTest,
+  type M365Settings,
+  type M365TestResult,
+  type PersonalM365Areas,
+  type PersonalM365Input,
+  type PersonalM365View,
+} from "../api.ts";
+import { ConfirmButton, CopyButton, ErrorBox, Field, formatDate, formatRelative, Hint, Loading, SecretField, Section, StatusDot, SwitchField, tryToast, withToast } from "../ui.tsx";
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Delegierte Berechtigungen, die die Anmeldung braucht. */
@@ -22,7 +32,12 @@ export function M365Section() {
   const q = useQuery({ queryKey: ["m365"], queryFn: () => api.get<M365Settings>("/settings/m365") });
   if (q.isPending) return <Loading />;
   if (q.isError) return <ErrorBox error={q.error} />;
-  return <M365Form key={JSON.stringify(toInput(q.data))} data={q.data} />;
+  return (
+    <>
+      <M365Form key={JSON.stringify(toInput(q.data))} data={q.data} />
+      <PersonalIntegrationsSection />
+    </>
+  );
 }
 
 function M365Form({ data }: { data: M365Settings }) {
@@ -286,5 +301,145 @@ function LoginTestResult({ result }: { result: M365LoginTest }) {
         </CheckRow>
       </ul>
     </div>
+  );
+}
+
+// ---- Persönliche Integrationen -------------------------------------------------------------------------------
+
+const AREAS: { key: keyof PersonalM365Areas; label: string; description: string }[] = [
+  { key: "calendarRead", label: "Kalender lesen", description: "Termine ansehen und freie Zeiten finden (auch mit anderen Personen der Organisation). Calendars.Read" },
+  { key: "calendarWrite", label: "Kalender schreiben", description: "Termine anlegen, ändern und absagen – jedes Mal nach Bestätigung per Button. Calendars.ReadWrite, schließt Lesen ein" },
+  { key: "mailRead", label: "E-Mails lesen", description: "Mails auflisten, durchsuchen und lesen. Mail.Read" },
+  { key: "mailSend", label: "E-Mails senden", description: "Mails aus dem eigenen Postfach senden – jedes Mal nach Bestätigung per Button. Mail.Send" },
+  { key: "mailDraft", label: "E-Mail-Entwürfe anlegen", description: "Mails als Entwurf ablegen, ohne sie zu senden. Braucht Mail.ReadWrite (erlaubt der App technisch auch Ändern und Löschen) – nur einschalten, wenn gewünscht." },
+];
+
+const personalInput = (v: PersonalM365View): PersonalM365Input => ({
+  enabled: v.enabled,
+  calendarRead: v.calendarRead,
+  calendarWrite: v.calendarWrite,
+  mailRead: v.mailRead,
+  mailSend: v.mailSend,
+  mailDraft: v.mailDraft,
+});
+
+export function PersonalIntegrationsSection() {
+  const q = useQuery({ queryKey: ["integrations", "m365"], queryFn: () => api.get<PersonalM365View>("/integrations/m365") });
+  if (q.isPending) return <Loading />;
+  if (q.isError) return <ErrorBox error={q.error} />;
+  return <PersonalIntegrationsForm key={JSON.stringify(personalInput(q.data))} data={q.data} />;
+}
+
+function PersonalIntegrationsForm({ data }: { data: PersonalM365View }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState<PersonalM365Input>(personalInput(data));
+  const [busy, setBusy] = useState(false);
+  const set = (patch: Partial<PersonalM365Input>) => setForm((f) => ({ ...f, ...patch }));
+  const setArea = (key: keyof PersonalM365Areas, value: boolean) =>
+    set(key === "calendarWrite" && value ? { calendarWrite: true, calendarRead: true } : key === "calendarRead" && !value ? { calendarRead: false, calendarWrite: false } : { [key]: value });
+  const anyArea = AREAS.some((a) => form[a.key]);
+  const dirty = JSON.stringify(form) !== JSON.stringify(personalInput(data));
+  const blocked = form.enabled && (!data.configured || !data.dashboardUrl || !anyArea);
+
+  const save = async () => {
+    setBusy(true);
+    const res = await withToast(() => api.put<PersonalM365View>("/integrations/m365", form), "Persönliche Integrationen gespeichert");
+    setBusy(false);
+    if (res) qc.setQueryData(["integrations", "m365"], res);
+  };
+  const disconnect = async (id: string) => {
+    if (await tryToast(() => api.del(`/integrations/m365/connections/${id}`), "Verbindung getrennt")) void qc.invalidateQueries({ queryKey: ["integrations", "m365"] });
+  };
+
+  return (
+    <Section
+      title="Persönliche Integrationen"
+      description="Nutzer verbinden ihr eigenes Microsoft-365-Konto mit ihrem persönlichen Agenten. Nur dieser Agent bekommt Zugriff auf Kalender und Mails – nur im Direktchat mit seinem Besitzer, nie in Gruppenchats. Verbunden wird im Chat: Der Agent schickt einen Einmal-Link."
+      actions={<StatusDot tone={data.enabled && data.ready ? "success" : "neutral"}>{data.enabled ? (data.ready ? "Aktiv" : "Unvollständig") : "Aus"}</StatusDot>}
+    >
+      <div className="flex flex-col gap-4">
+        <SwitchField
+          label="Persönliche Integrationen erlauben"
+          description="Nutzt die App-Registrierung oben mit delegierten Berechtigungen. Jede Person stimmt beim Verbinden selbst zu (oder der Admin erteilt die Zustimmung für alle)."
+          isSelected={form.enabled}
+          onChange={(enabled) => set({ enabled })}
+        />
+        <div className="grid gap-3 md:grid-cols-2">
+          {AREAS.map((a) => (
+            <SwitchField key={a.key} label={a.label} description={a.description} isSelected={form[a.key]} onChange={(v) => setArea(a.key, v)} />
+          ))}
+        </div>
+        {form.enabled && !data.configured && <Hint tone="warning">Zuerst oben Tenant-ID, Client-ID und Secret speichern.</Hint>}
+        {form.enabled && data.configured && !data.dashboardUrl && (
+          <Hint tone="warning">Bitte oben die Adresse des Dashboards eintragen und speichern – daraus entstehen die Links zum Verbinden und die Redirect-URI. Nutzer müssen sie im Browser erreichen.</Hint>
+        )}
+        {form.enabled && !anyArea && <Hint tone="warning">Bitte mindestens einen Bereich erlauben.</Hint>}
+      </div>
+
+      <div className="mt-6 grid gap-4 border-t border-border pt-4 md:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-medium text-foreground">Zusätzliche Redirect-URI</span>
+          {data.redirectUri ? (
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 truncate rounded-lg bg-surface-secondary px-3 py-2 text-sm">{data.redirectUri}</code>
+              <CopyButton text={data.redirectUri} />
+            </div>
+          ) : (
+            <span className="text-sm text-muted">Erscheint, sobald die Adresse des Dashboards gespeichert ist.</span>
+          )}
+          <span className="text-xs text-muted">In der App-Registrierung unter Authentifizierung › Plattform „Web“ zusätzlich eintragen.</span>
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-medium text-foreground">Delegierte Berechtigungen (Microsoft Graph)</span>
+          <div className="flex flex-wrap gap-1">
+            {data.permissions.map((p) => (
+              <Chip key={p} size="sm" variant="soft">
+                {p}
+              </Chip>
+            ))}
+          </div>
+          <span className="text-xs text-muted">Unter API-Berechtigungen › Delegiert hinzufügen, danach „Administratorzustimmung erteilen“. Gilt für die gespeicherten Bereiche.</span>
+        </div>
+      </div>
+
+      <div className="mt-6 border-t border-border pt-4">
+        <h3 className="mb-3 text-sm font-medium text-foreground">Verbundene Nutzer</h3>
+        {data.connections.length === 0 ? (
+          <p className="text-sm text-muted">Noch niemand verbunden. Nutzer schreiben ihrem persönlichen Agenten z. B. „Verbinde meinen Kalender“.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border rounded-xl border border-border">
+            {data.connections.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">{c.userName}</div>
+                  <div className="truncate text-sm text-muted">
+                    {c.accountEmail ?? c.accountName ?? "–"} · verbunden seit {formatDate(c.connectedAt)}
+                    {c.lastUsedAt ? ` · zuletzt genutzt ${formatRelative(c.lastUsedAt)}` : ""}
+                  </div>
+                  {c.status === "invalid" && c.lastError && <div className="text-xs text-danger">{c.lastError}</div>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusDot tone={c.status === "active" ? "success" : "danger"}>{c.status === "active" ? "Verbunden" : "Ungültig – neu verbinden"}</StatusDot>
+                  <ConfirmButton
+                    title="Verbindung trennen?"
+                    body={`Der persönliche Agent von ${c.userName} verliert den Zugriff auf Kalender und Mails. Das gespeicherte Token wird gelöscht; ${c.userName} kann sich jederzeit neu verbinden.`}
+                    confirmLabel="Trennen"
+                    onConfirm={() => disconnect(c.id)}
+                  >
+                    <Unplug className="size-4" /> Trennen
+                  </ConfirmButton>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="mt-6 flex justify-end">
+        <Button variant="primary" onPress={save} isPending={busy} isDisabled={!dirty || blocked}>
+          Speichern
+        </Button>
+      </div>
+    </Section>
   );
 }

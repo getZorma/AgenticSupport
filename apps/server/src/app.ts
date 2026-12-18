@@ -16,6 +16,7 @@ import { registerMailRoutes } from "./routes/mail.ts";
 import { registerUpdateRoutes } from "./routes/update.ts";
 import { registerM365AuthRoutes, registerM365SettingsRoutes } from "./routes/m365.ts";
 import { registerAppRoutes, type SpeechService } from "./routes/app.ts";
+import { registerIntegrationAdminRoutes, registerIntegrationPublicRoutes } from "./routes/integrations.ts";
 
 export type Enqueue = (queue: string, data: { documentId?: string; sourceId?: string }) => Promise<unknown>;
 
@@ -117,6 +118,9 @@ export function createApp(deps: AppDeps): Hono {
   // ---- Mobile-App (Kanal „app“) -------------------------------------------------------
   registerAppRoutes(app, deps);
 
+  // ---- Persönliche Integrationen: Verbindungsseiten (Einmal-Link, ohne Dashboard-Anmeldung) ----
+  registerIntegrationPublicRoutes(app, deps);
+
   // ---- Anmeldung -------------------------------------------------------------------
   const api = new Hono<AuthVars>();
   const limiter = new RateLimiter();
@@ -175,6 +179,7 @@ export function createApp(deps: AppDeps): Hono {
   api.use("*", async (c, next) => (c.req.path.includes("/auth/") ? next() : requireAdmin(sql, deps.settings, env.ADMIN_API_TOKEN)(c, next)));
   registerSettingsRoutes(api, deps);
   registerM365SettingsRoutes(api, deps);
+  registerIntegrationAdminRoutes(api, deps);
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
   registerComputerRoutes(api, deps);

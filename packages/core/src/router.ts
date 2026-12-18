@@ -2,7 +2,7 @@ import type { InboundMessage, OutboundReply } from "@zorma/channel-sdk";
 import { canUseAgent, effectiveSpaceIds, publicSpaceIds, type ConversationScope } from "./access.ts";
 import { getAgentById, getAgentBySlug, listUsableAgents, pickAgent, type Agent } from "./agents.ts";
 import { findUserByChannel, redeemLinkCode, type User } from "./identity.ts";
-import { loadHistory, runAgent, type RuntimeDeps } from "./runtime.ts";
+import { loadHistory, runAgent, touchedM365, type RuntimeDeps } from "./runtime.ts";
 import { answerByText, linkConfirmations, type MessageLog } from "./confirmation-flow.ts";
 import type { Sql } from "./db.ts";
 import { parseDecisionText } from "./confirmations.ts";
@@ -220,6 +220,8 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       reminders: { userId: user.id, agentId: agent.id, conversationId, timeZone: settings.chat.timezone },
       email: { userId: user.id, conversationId, userEmail: user.email },
       confirm: { userId: user.id, conversationId, ...(msg.conversationType === "group" ? { group: true } : {}) },
+      // Persönliche Integrationen: handelnde Person und Art des Chats (Gruppenchat → nie Zugriff auf Mails/Kalender)
+      actor: { userId: user.id, conversationType: msg.conversationType },
     });
     const replyId = await sql.begin(async (tx) => {
       if (log?.userMessageId) {
@@ -249,7 +251,7 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
       sources: out.sources,
       agent: { slug: agent.slug, name: agent.name },
       ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),
-      ...(touchedWeb(out.tools) ? { noLinkPreviews: true } : {}),
+      ...(touchedWeb(out.tools) || touchedM365(out.tools) ? { noLinkPreviews: true } : {}),
     };
   } catch (err) {
     await sql`

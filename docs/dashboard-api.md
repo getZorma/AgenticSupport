@@ -80,7 +80,7 @@ MailSettings = {
 | `POST /settings/web/fetch-test` | `{ url: string }` – ruft die Seite mit den **gespeicherten** Einstellungen ab (SSRF-Schutz, Domainlisten, Größen wie bei `web_fetch`) | `{ ok: true, status, title, finalUrl, chars, excerpt /*≤ 500 Zeichen*/ }` oder `{ ok: false, error: string, status?: number, finalUrl?: string }` (z. B. gesperrte Adresse, Zeitüberschreitung, HTTP 404, nicht unterstützter Typ, Abruf abgeschaltet). Fehler kommen immer mit HTTP 200; 400 nur bei fehlender `url`. |
 | `PUT /settings/mail` | wie `settings.mail` | `{ settings }` – Domains werden klein geschrieben, ungültige Domains ergeben 400 |
 | `GET /settings/m365` | – | `M365` (siehe unten) |
-| `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. |
+| `PUT /settings/m365` | `{ tenantId, clientId, clientSecret /*Maske = behalten*/, loginEnabled, dashboardUrl }` | `M365`. IDs müssen GUIDs sein. 400, wenn die Anmeldung oder der aktive Teams-Kanal ohne vollständige Zugangsdaten bliebe. Abschalten oder App-/Tenant-Wechsel beendet Microsoft-Sitzungen. Ein App-/Tenant-Wechsel löscht außerdem alle persönlichen Microsoft-365-Verbindungen (Tokens gelten nur für die alte App). |
 | `POST /settings/m365/test` | `{ tenantId, clientId, clientSecret }` (Secret darf Maske sein) | `{ credentials: { ok, error?, appName? }, applicationPermissions: string[], botFramework: { ok, error? } }` |
 | `GET /settings/m365/login-test/:id` | – | Ergebnis einer Test-Anmeldung, einmal abrufbar: `{ ok, error?, name?, emails?, delegatedPermissions?, graphMe?: { ok, error?, userPrincipalName?, mail? }, matchedAccount?: { displayName, email } \| null }` |
 
@@ -89,6 +89,42 @@ M365 = { tenantId: string; clientId: string; clientSecret: string /*maskiert*/; 
          dashboardUrl: string /* leer = Adresse der Anfrage */; redirectUri: string; configured: boolean;
          loginActive: boolean; teamsEnabled: boolean; linkedAdmins: number }
 ```
+
+### Persönliche Integrationen (Microsoft 365)
+
+Nutzer verbinden ihr eigenes Microsoft-365-Konto mit ihrem persönlichen Agenten (Betrieb: [betrieb.md](betrieb.md#persönliche-integrationen-microsoft-365-für-persönliche-agenten)).
+Gespeichert im Einstellungsschlüssel `integrations.m365`; Verbindungen in der Tabelle `user_integrations`.
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /integrations/m365` | – | `PersonalM365` |
+| `PUT /integrations/m365` | `{ enabled, calendarRead, calendarWrite, mailRead, mailSend, mailDraft }` | `PersonalM365`. `calendarWrite` schließt `calendarRead` ein. 400 beim Einschalten ohne App-Registrierung, ohne `dashboardUrl` (Abschnitt `m365`) oder ohne Bereich. |
+| `DELETE /integrations/m365/connections/:id` | – | 204, 404 wenn unbekannt. Löscht die Verbindung samt Refresh-Token; der Agent verliert sofort den Zugriff. |
+
+```ts
+PersonalM365 = { enabled: boolean; calendarRead: boolean; calendarWrite: boolean; mailRead: boolean; mailSend: boolean; mailDraft: boolean;
+                 configured: boolean;            // App-Registrierung vollständig
+                 dashboardUrl: string;           // aus Abschnitt m365 – Basis für Links und Redirect-URI
+                 ready: boolean;                 // eingerichtet: App-Registrierung, dashboardUrl und mindestens ein Bereich
+                 redirectUri: string | null;     // <dashboardUrl>/api/v1/integrations/m365/callback, null ohne dashboardUrl
+                 permissions: string[];          // delegierte Berechtigungen für die App-Registrierung, z. B. ["openid", …, "offline_access", "Calendars.Read"]
+                 connections: PersonalM365Connection[] }
+PersonalM365Connection = { id: string; userId: string; userName: string; userEmail: string | null;
+                           accountEmail: string | null; accountName: string | null; accountDisplayName: string | null; // verbundenes Microsoft-Konto
+                           scopes: string[];     // erteilte Berechtigungen
+                           status: "active" | "invalid"; lastError: string | null; // invalid: Microsoft hat das Token abgelehnt, Person muss neu verbinden
+                           connectedAt: string; lastUsedAt: string | null }
+```
+Tokens verlassen den Server nie, auch nicht maskiert.
+
+Öffentliche Seiten (ohne Dashboard-Anmeldung, geschützt durch den Einmal-Link; HTML, nicht JSON):
+
+| Methode & Pfad | Zweck |
+|---|---|
+| `GET /integrations/m365/connect/:token` | Landeseite des Links: wer, welcher Agent, welche Bereiche. Ändert nichts (Link-Vorschauen der Chat-Apps). 410, wenn abgelaufen oder benutzt. |
+| `POST /integrations/m365/connect/:token` | Startet die Anmeldung: Zustand (state, nonce, PKCE-Verifier) serverseitig in `integration_oauth_flows`, Cookie `zorma_integration_state` (nur state, SameSite=Lax, Pfad `/api/v1/integrations/m365`), 302 zu Microsoft. |
+| `GET /integrations/m365/callback` | Rücksprung von Microsoft. Verbraucht den Zustand genau einmal, prüft ID-Token und Identität. Ergebnis: verbunden, Bestätigungsseite oder Fehler (400/403/409/410). |
+| `POST /integrations/m365/confirm` | Formular der Bestätigungsseite (`token`, `action=confirm\|cancel`), nur mit passendem Cookie, genau einmal. |
 
 ```ts
 SpeechSettings = {

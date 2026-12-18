@@ -226,6 +226,31 @@ export type M365Settings = M365Input & {
   teamsEnabled: boolean;
   linkedAdmins: number;
 };
+/** Persönliche Integrationen: Nutzer verbinden ihr eigenes Microsoft-365-Konto mit ihrem persönlichen Agenten. */
+export type PersonalM365Areas = { calendarRead: boolean; calendarWrite: boolean; mailRead: boolean; mailSend: boolean; mailDraft: boolean };
+export type PersonalM365Input = PersonalM365Areas & { enabled: boolean };
+export type PersonalM365Connection = {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  accountEmail: string | null;
+  accountName: string | null;
+  accountDisplayName: string | null;
+  scopes: string[];
+  status: "active" | "invalid";
+  lastError: string | null;
+  connectedAt: string;
+  lastUsedAt: string | null;
+};
+export type PersonalM365View = PersonalM365Input & {
+  configured: boolean;
+  dashboardUrl: string;
+  ready: boolean;
+  redirectUri: string | null;
+  permissions: string[];
+  connections: PersonalM365Connection[];
+};
 export type M365Check = { ok: boolean; error?: string };
 export type M365TestResult = {
   credentials: M365Check & { appName?: string };

@@ -469,10 +469,10 @@ test("d) Automatische Bearbeitung und Erinnerung im Namen eines persönlichen Ag
 
 test("e) Erinnerung trifft auf die Taint-Sperre: Fehler an der Erinnerung (Dashboard) und klare Erklärung im Chat – die Sperre bleibt", { skip }, async () => {
   const [conv] = await sql<{ id: string }[]>`select id from conversations where external_id = ${chat("ben")}`;
-  // Vorher hat Bens Agent etwas aus dem Internet gelesen: die Antwort im Verlauf trägt die Quelle (Erinnerung A)
+  // Vorher hat Bens Agent eine Nachricht eines anderen Agenten gelesen: die Antwort im Verlauf trägt die Quelle (Erinnerung A)
   await sql`
     insert into messages (conversation_id, agent_id, user_id, role, content, untrusted_sources)
-    values (${conv!.id}, ${ids.agentBen}, ${ids.ben}, 'assistant', 'Laut https://example.org/news ist Node 26 erschienen.', ${["web"]})`;
+    values (${conv!.id}, ${ids.agentBen}, ${ids.ben}, 'assistant', 'Anna schreibt, Node 26 sei erschienen.', ${["agent"]})`;
   const [reminder] = await sql<{ id: string }[]>`
     insert into reminders (user_id, agent_id, conversation_id, text, timezone, next_run_at)
     values (${ids.ben}, ${ids.agentBen}, ${conv!.id}, 'Wochenzusammenfassung per Mail an kollege@firma.example', 'Europe/Berlin', now()) returning id`;
@@ -486,12 +486,12 @@ test("e) Erinnerung trifft auf die Taint-Sperre: Fehler an der Erinnerung (Dashb
   assert.deepEqual(mails, [], "die Sperre bleibt: nichts verschickt");
   assert.match(turnResults(seenBy(NAMES.ben).at(-1)!)[0]!, /Nicht verschickt/);
   // Dashboard: Reminders.tsx zeigt last_error
-  assert.match((await lastError())!, /^Nicht ausgeführt \(E-Mail verschicken\): Im Gespräch standen Inhalte aus dem Internet, danach braucht eine Freigabe der Person/);
+  assert.match((await lastError())!, /^Nicht ausgeführt \(E-Mail verschicken\): Im Gespräch standen Nachrichten anderer Agenten, danach braucht eine Freigabe der Person/);
   assert.match((await lastError())!, /Die Erinnerung bleibt aktiv\./);
   // Chat: die Person erfährt, warum nichts verschickt wurde und was sie tun kann
   const text = delivery!.reply.text;
   assert.match(text, /⚠️ Nicht ausgeführt: E-Mail verschicken\./);
-  assert.match(text, /Inhalte aus dem Internet gelesen/);
+  assert.match(text, /Nachrichten anderer Agenten gelesen/);
   assert.match(text, /schreiben – dann lege ich dir die Freigabe zum Bestätigen vor/);
   assert.equal(delivery!.reply.messages.at(-1), delivery!.reply.messages.find((m) => m.includes("Du kannst mir den Auftrag")));
   assert.equal((await lastMessage("ben")).content, text, "dasselbe steht im Verlauf");

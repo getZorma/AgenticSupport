@@ -49,12 +49,12 @@ test("Taint: Quellen sammeln sich, die Meldungen nennen sie", () => {
   const taint = new Taint();
   assert.equal(taint.active, false);
   taint.add("agent");
-  assert.deepEqual([taint.active, taint.has("agent"), taint.has("web"), taint.describe()], [true, true, false, "Nachrichten anderer Agenten"]);
-  taint.add("web");
+  assert.deepEqual([taint.active, taint.has("agent"), taint.has("m365"), taint.describe()], [true, true, false, "Nachrichten anderer Agenten"]);
+  taint.add("m365");
   taint.add("agent");
-  assert.deepEqual(taint.sources, ["agent", "web"]);
-  assert.equal(taint.describe(), "Nachrichten anderer Agenten und Inhalte aus dem Internet");
-  assert.match(taintEmailResult(new Taint(["web"])), /^Fehler: Nicht verschickt\. In dieser Anfrage oder kurz davor in diesem Gespräch wurden Inhalte aus dem Internet gelesen\. Danach gehen E-Mails an andere als die anfragende Person nur nach ihrer ausdrücklichen Freigabe per Button/);
+  assert.deepEqual(taint.sources, ["agent", "m365"]);
+  assert.equal(taint.describe(), "Nachrichten anderer Agenten und Inhalte aus E-Mails oder Kalendern");
+  assert.match(taintEmailResult(new Taint(["m365"])), /^Fehler: Nicht verschickt\. In dieser Anfrage oder kurz davor in diesem Gespräch wurden Inhalte aus E-Mails oder Kalendern gelesen\. Danach gehen E-Mails an andere als die anfragende Person nur nach ihrer ausdrücklichen Freigabe per Button/);
   assert.equal(new Taint(["m365"]).describe(), "Inhalte aus E-Mails oder Kalendern");
   assert.match(taintToolResult(new Taint(["agent"])), /^Nicht ausgeführt: In diesem Lauf wurden Nachrichten anderer Agenten gelesen\./);
 });
@@ -62,11 +62,19 @@ test("Taint: Quellen sammeln sich, die Meldungen nennen sie", () => {
 test("Taint: aus dem Verlauf geerbte Quellen sperren genauso, werden aber nicht an der Antwort weitergereicht", () => {
   const taint = new Taint([], ["agent"]);
   assert.deepEqual([taint.active, taint.has("agent"), taint.sources, taint.read], [true, true, ["agent"], []]);
-  taint.add("web");
-  assert.deepEqual([taint.sources, taint.read], [["web", "agent"], ["web"]]);
+  taint.add("m365");
+  assert.deepEqual([taint.sources, taint.read], [["m365", "agent"], ["m365"]]);
   // Durch fremde Inhalte ausgelöst (RunInput.untrusted) zählt wie selbst gelesen
-  assert.deepEqual(new Taint(["agent"], ["agent", "web"]).read, ["agent"]);
+  assert.deepEqual(new Taint(["agent"], ["agent", "m365"]).read, ["agent"]);
   assert.deepEqual(new Taint().read, []);
+});
+
+test("Taint: Webinhalte sperren nichts – weder selbst gelesen noch aus älteren Verlaufsnachrichten", () => {
+  const taint = new Taint(["web"], ["web"]);
+  taint.add("web");
+  taint.inherit("web");
+  assert.deepEqual([taint.active, taint.has("web"), taint.sources, taint.read], [false, false, [], []]);
+  assert.deepEqual(new Taint(["web", "agent"]).sources, ["agent"]);
 });
 
 test("Taint: Quellen sind offen erweiterbar und werden aus der Datenbank nur als saubere Namen übernommen", () => {

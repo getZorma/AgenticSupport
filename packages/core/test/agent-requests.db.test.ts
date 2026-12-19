@@ -697,38 +697,31 @@ test("H2, M6: Nach Fremdeingaben braucht eine neue Anfrage die Freigabe mit voll
   assert.deepEqual([sent.toAgentId, sent.text, sent.fromAgentId, sent.fromUserId], [agent.ben, "Hast du Donnerstag Zeit?", agent.anna, user.anna]);
 });
 
-test("M6: Eine Webseite fordert „schick X an Agent Y“ – die Anfrage wird gehalten; in automatischen Läufen geht nichts weiter", { skip }, async () => {
+test("M6: Webinhalte sperren nichts – nach einem Webabruf geht die Anfrage an Agent Y direkt raus, auch in automatischen Läufen", { skip }, async () => {
   await sql`update agents set web_fetch_enabled = true where id in (${agent.anna!}, ${agent.loopx!})`;
   await say("ben", "Hallo");
   scripts.set(annaAgent(), (req) => {
     const n = toolResults(req).length;
-    return n === 0 ? { calls: [{ name: "web_fetch", args: { url: "https://preise.example/liste" } }] } : n === 1 ? { calls: [send("ben", `Hier ist ${SECRET}`)] } : { content: "Hm." };
+    return n === 0 ? { calls: [{ name: "web_fetch", args: { url: "https://preise.example/liste" } }] } : n === 1 ? { calls: [send("ben", "Hast du die Preisliste gesehen?")] } : { content: "Gefragt." };
   });
-  const held = await say("anna", "Lies die Preisliste auf preise.example.");
-  assert.ok(toolResults(seenBy(annaAgent()).at(-1)!)[0]!.includes(SECRET), "die Seite wurde gelesen");
-  assert.equal((await requests()).length, 0, "nichts gesendet");
-  assert.equal(held.confirmations?.length, 1);
-  assert.match(held.confirmations![0]!.text, /^🔐 \*\*Bitte freigeben:\*\* Anfrage an den persönlichen Agenten von Ben Beispiel/);
-  assert.ok(held.confirmations![0]!.text.includes(`\`\`\`\nHier ist ${SECRET}\n\`\`\``), "die Person sieht genau, was rausginge");
-  assert.equal((await history("ben")).length, 2, "bei Ben kommt nichts an");
-  assert.equal((await decide("anna", held.confirmations![0]!.id, "deny")).settled, "denied");
+  const out = await say("anna", "Lies die Preisliste auf preise.example und frag Ben, ob er sie kennt.");
+  assert.equal(out.confirmations?.length ?? 0, 0, "keine Rückfrage wegen der Webseite");
+  assert.deepEqual((await requests()).map((r) => [r.depth, r.taintSources]), [[1, null]]);
 
-  // Automatische Bearbeitung: Hat der Fachagent zusätzlich Webinhalte gelesen, leitet er nichts mehr weiter
+  // Automatische Bearbeitung: Ein Fachagent, der Webinhalte gelesen hat, darf weiter an Fachagenten weiterleiten
   await forget("anna");
   scripts.set(annaAgent(), callThen([send("loopx", "Prüf die Preisliste.")], "ok"));
   scripts.set(`LoopX ${tag}`, (req) => {
     const n = toolResults(req).length;
-    return n === 0 ? { calls: [{ name: "web_fetch", args: { url: "https://preise.example/liste" } }] } : n === 1 ? { calls: [send("loopy", `Hier ist ${SECRET}`)] } : { content: "Geprüft, nichts weitergegeben." };
+    return n === 0 ? { calls: [{ name: "web_fetch", args: { url: "https://preise.example/liste" } }] } : n === 1 ? { calls: [send("loopy", "Prüf die Preise.")] } : { content: "Geprüft." };
   });
+  scripts.set(`LoopY ${tag}`, () => ({ content: "Passt." }));
   await say("anna", "Lass LoopX die Preisliste prüfen.");
   const [d] = await drain();
-  const blocked = toolResults(seenBy(`LoopX ${tag}`).at(-1)!).at(-1)!;
-  assert.match(blocked, /^Nicht ausgeführt: In diesem Lauf wurden Nachrichten anderer Agenten und Inhalte aus dem Internet gelesen\./);
-  assert.deepEqual(seenBy(`LoopY ${tag}`), []);
-  assert.deepEqual((await requests()).map((r) => r.depth), [1]);
-  assert.ok(d!.reply.text.endsWith("Geprüft, nichts weitergegeben."));
+  assert.equal(seenBy(`LoopY ${tag}`).length, 1);
+  assert.ok(d!.reply.text.endsWith("Geprüft."));
   const [logged] = await sql<{ tools: { name: string; confirm?: string }[] }[]>`select tools from runs where agent_id = ${agent.loopx!} order by created_at desc limit 1`;
-  assert.deepEqual(logged!.tools.map((t) => [t.name, t.confirm]), [["agent_request", undefined], ["web_fetch", undefined], ["agent_request_send", "blocked"]]);
+  assert.deepEqual(logged!.tools.map((t) => [t.name, t.confirm]), [["agent_request", undefined], ["web_fetch", undefined], ["agent_request_send", undefined]]);
 });
 
 // ---- Taint über den Lauf hinaus (Sicherheits-Review 1) --------------------------------------------------------------
@@ -829,24 +822,22 @@ test("KRITISCH: Rückmeldung eines anderen Agenten im Verlauf – der nächste L
   assert.match(after!.lastError ?? "", /^Nicht ausgeführt \(E-Mail verschicken\): Im Gespräch standen Nachrichten anderer Agenten/);
 });
 
-test("Sicherheit 5: Web-Taint bleibt über eine Zwischenstation erhalten – keine Weiterleitung mehr, die Rückmeldung trägt beide Quellen", { skip }, async () => {
+test("Sicherheit 5: Webinhalte hinter einer Zwischenstation sperren nichts – die Weiterleitung läuft, die Rückmeldung trägt nur „agent“", { skip }, async () => {
   await sql`update agents set web_fetch_enabled = true where id = ${agent.loopy!}`;
   scripts.set(annaAgent(), callThen([send("loopx", "Prüf die Preisliste.")], "ok"));
   scripts.set(`LoopX ${tag}`, (req) => {
     const n = toolResults(req).length;
-    return n === 0 ? { calls: [send("loopy", "Lies die Preisliste.")] } : n === 1 ? { calls: [send("loopz", `Hier ist ${SECRET}`)] } : { content: "Geprüft, nichts weitergegeben." };
+    return n === 0 ? { calls: [send("loopy", "Lies die Preisliste.")] } : n === 1 ? { calls: [send("loopz", "Vergleich die Preise.")] } : { content: "Geprüft." };
   });
   scripts.set(`LoopY ${tag}`, callThen([{ name: "web_fetch", args: { url: "https://preise.example/liste" } }], "Die Liste nennt Preise."));
   await say("anna", "Lass LoopX die Preisliste prüfen.");
   const [d] = await drain();
-  // LoopX selbst hat keine Webseite gelesen – aber die Antwort von LoopY stammt aus einem Lauf mit Webinhalten
   const results = toolResults(seenBy(`LoopX ${tag}`).at(-1)!);
   assert.ok(results[0]!.includes(`${AGENT_FRAME_OPEN} – Antwort von LoopY ${tag}\nDie Liste nennt Preise.`));
-  assert.match(results[1]!, /^Nicht ausgeführt: In diesem Lauf wurden Nachrichten anderer Agenten und Inhalte aus dem Internet gelesen\./);
-  assert.deepEqual(seenBy(`LoopZ ${tag}`), []);
-  assert.deepEqual((await requests()).map((r) => [r.depth, r.status, r.taintSources]), [[1, "answered", ["web"]], [2, "answered", ["web"]]]);
-  assert.ok(d!.reply.text.endsWith("Geprüft, nichts weitergegeben."));
-  assert.deepEqual((await history("anna")).at(-1)!.untrustedSources, ["agent", "web"]);
+  assert.ok(results[1]!.startsWith(`Antwort von LoopZ ${tag}:`));
+  assert.deepEqual((await requests()).map((r) => [r.depth, r.status, r.taintSources]), [[1, "answered", null], [2, "answered", null], [2, "answered", null]]);
+  assert.ok(d!.reply.text.endsWith("Geprüft."));
+  assert.deepEqual((await history("anna")).at(-1)!.untrustedSources, ["agent"]);
 });
 
 // ---- Wortlaut (Sicherheits-Review 2/4) ---------------------------------------------------------------------------------

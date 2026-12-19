@@ -47,7 +47,7 @@ export const M365_TOOL_NAMES: string[] = Object.keys(TOOL_AREAS);
 export const M365_CONFIRM_TOOLS: string[] = ["m365_termin_anlegen", "m365_termin_aendern", "m365_termin_absagen", "m365_mail_senden"];
 /**
  * Diese Tools brauchen eine Bestätigung, sobald im Lauf bzw. im geladenen Verlauf fremde Inhalte (Mails, Kalender,
- * Internet, Nachrichten anderer Agenten) stehen (taint.ts) – ein Entwurf könnte sonst Daten für Fremde vorbereiten, und
+ * Nachrichten anderer Agenten; Webseiten sperren nichts) stehen (taint.ts) – ein Entwurf könnte sonst Daten für Fremde vorbereiten, und
  * eine Aufforderung in einer Mail soll die Verbindung nicht trennen können.
  */
 export const M365_TAINT_CONFIRM_TOOLS: string[] = ["m365_mail_entwurf", "m365_trennen"];
@@ -186,7 +186,7 @@ const DEFINITIONS: Record<M365ToolName, { description: string; properties: Recor
   },
   m365_mail_entwurf: {
     description:
-      "Legt eine E-Mail als Entwurf im Postfach der Person ab (Ordner Entwürfe). Verschickt nichts. Wurden vorher Mails, Termine oder Webseiten gelesen, bestätigt die Person vorher per Button.",
+      "Legt eine E-Mail als Entwurf im Postfach der Person ab (Ordner Entwürfe). Verschickt nichts. Wurden vorher Mails, Termine oder Nachrichten anderer Agenten gelesen, bestätigt die Person vorher per Button.",
     properties: {
       an: { ...RECIPIENTS, description: "Empfänger (E-Mail-Adressen, optional)" },
       cc: { ...RECIPIENTS, description: "Kopie an (optional)" },
@@ -257,7 +257,7 @@ export function m365Prompt(access: PersonalM365Access | undefined, opts: { confi
   if (access.areas.calendarWrite || access.areas.mailSend) {
     lines.push(
       opts.confirm
-        ? "- Termine anlegen, ändern, absagen und Mails senden (stehen fremde Inhalte im Gespräch – Mails, Termine, Webseiten, Nachrichten anderer Agenten – auch Entwürfe und das Trennen): Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
+        ? "- Termine anlegen, ändern, absagen und Mails senden (stehen fremde Inhalte im Gespräch – Mails, Termine, Nachrichten anderer Agenten – auch Entwürfe und das Trennen): Das System holt dafür selbst die Bestätigung der Person per Button ein. Ruf das Tool direkt auf, wenn die Person es möchte – frag nicht zusätzlich per Text nach und schreib nicht, es sei erledigt."
         : "- Termine anlegen, ändern, absagen und Mails senden brauchen die Bestätigung der Person per Button. In diesem Lauf ist das nicht möglich – sag ehrlich, dass nichts ausgeführt wurde.",
     );
   }

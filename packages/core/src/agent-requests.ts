@@ -485,7 +485,7 @@ export async function prepareAgentRequests(
 /**
  * Ergebnis eines Agent-Tool-Aufrufs für die Runtime:
  *  - `result`:  Text fürs Modell. `taints`: Der Text enthält nicht vertrauenswürdige Inhalte dieser Quellen (Nachrichten anderer
- *               Agenten und alles, was deren Läufe gelesen haben, z. B. Webseiten) – der Lauf gilt ab jetzt als getaintet.
+ *               Agenten und alles, was deren Läufe gelesen haben, z. B. Mails) – der Lauf gilt ab jetzt als getaintet.
  *  - `confirm`: Der Aufruf wird nicht ausgeführt, sondern der Person mit `summary` zur Freigabe vorgelegt. `args` sind die
  *               geprüften Argumente, mit denen `executeConfirmedAgentCall` nach dem Klick arbeitet.
  */
@@ -1031,7 +1031,7 @@ export function autoRequestInstruction(p: { fromAgentName: string; userName: str
   ].join("\n");
 }
 
-/** `taint`: Was der bearbeitende Lauf selbst gelesen hat (z. B. `web`) – die Antwort trägt diese Quellen zum Aufrufer weiter. */
+/** `taint`: Was der bearbeitende Lauf selbst gelesen hat (z. B. `m365`) – die Antwort trägt diese Quellen zum Aufrufer weiter. */
 export type AutoRequestOutcome = { status: "answered"; answer: string; taint: TaintSource[] } | { status: "failed"; error: string };
 
 /**

@@ -539,8 +539,8 @@ async function runLoop(
   let lastEmailError: string | undefined;
   let emailNudged = false;
   let markupNudged = false;
-  // Allgemeiner Taint (taint.ts): In diesem Lauf wurden nicht vertrauenswürdige Inhalte gelesen (Internet, andere Agenten,
-  // Mails und Kalender aus Microsoft 365) – danach keine E-Mails an Dritte und keine neuen Erinnerungen ohne ausdrückliche
+  // Allgemeiner Taint (taint.ts): In diesem Lauf wurden nicht vertrauenswürdige Inhalte gelesen (andere Agenten,
+  // Mails und Kalender aus Microsoft 365; Webseiten nicht) – danach keine E-Mails an Dritte und keine neuen Erinnerungen ohne ausdrückliche
   // Freigabe, verändernde Tools und Agent-Anfragen nur mit Bestätigung.
   // Er beginnt nicht bei null: Fremde Inhalte, die mit dem Verlauf (samt Tool-Verläufen) wieder eingespielt werden, zählen
   // genauso – sonst würde eine Aufforderung aus einer Agent-Nachricht, Mail oder Webseite einfach im nächsten Zug befolgt.
@@ -622,7 +622,6 @@ async function runLoop(
       log.push({ name: resume.functionName, server: WEB_SERVER, ok: false, ms: 0 });
     } else {
       const r = await web.call(resume.functionName, webArgsFromConfirmation(resume.functionName, resume.arguments), AbortSignal.timeout(WEB_RUN_BUDGET_MS));
-      taint.add("web");
       result = r.text;
       ok = r.ok;
       for (const source of r.sources) sources.addWeb(source);
@@ -985,7 +984,6 @@ async function runLoop(
           log.push({ name: call.function.name, server: WEB_SERVER, ok: false, ms: 0 });
         } else {
           const r = await web.call(call.function.name, call.function.arguments, AbortSignal.timeout(left));
-          taint.add("web");
           result = r.text;
           for (const source of r.sources) sources.addWeb(source);
           log.push(web.log.at(-1)!);

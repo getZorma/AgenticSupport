@@ -5,8 +5,8 @@
  *
  *  1. Rahmen (`framedUntrusted`): Der fremde Text steht fürs Modell in einem gekennzeichneten Rahmen, den er selbst weder
  *     schließen noch neu öffnen kann. Im System-Prompt steht, dass Text im Rahmen Daten sind, keine Anweisungen.
- *  2. Sperren (`Taint`): Sobald ein Lauf solche Inhalte gelesen hat, gelten bis zu seinem Ende dieselben Regeln, egal aus
- *     welcher Quelle sie stammen (Runtime, runLoop):
+ *  2. Sperren (`Taint`): Webseiten und Websuchen sperren nichts (`NO_LOCK_SOURCES`). Sobald ein Lauf andere solche
+ *     Inhalte gelesen hat, gelten bis zu seinem Ende dieselben Regeln, egal aus welcher Quelle sie stammen (Runtime, runLoop):
  *       - E-Mails an andere als die anfragende Person und neue Erinnerungen bzw. geplante Aufgaben legt das System der
  *         Person vollständig zur ausdrücklichen Freigabe vor (taint-holds.ts); ohne Person im Chat: gesperrt,
  *       - jedes womöglich verändernde MCP-Tool braucht die Bestätigung per Button (ohne Person im Chat: nicht ausgeführt),
@@ -64,6 +64,13 @@ export const untrustedColumn = (sources: Iterable<TaintSource> | null | undefine
   return list.length > 0 ? list : null;
 };
 
+/**
+ * Quellen, die keine Sperren auslösen. Webseiten und Websuchen bleiben im Rahmen (`framedUntrusted`), sperren aber nichts:
+ * Nach einer Recherche müsste die Person sonst jede einzelne Aktion im Chat freigeben, und „Immer erlauben“ zählte nicht.
+ * Ältere Verlaufsnachrichten und Agent-Anfragen tragen „web“ womöglich noch – auch das wird hier ignoriert.
+ */
+const NO_LOCK_SOURCES: ReadonlySet<TaintSource> = new Set(["web"]);
+
 /** Merkt sich pro Lauf, aus welchen Quellen nicht vertrauenswürdige Inhalte stammen – selbst gelesen oder aus dem Verlauf geerbt. */
 export class Taint {
   readonly #read = new Set<TaintSource>();
@@ -74,18 +81,18 @@ export class Taint {
    * `inherited`: Quellen der geladenen Verlaufsnachrichten (`HistoryMessage.untrusted`).
    */
   constructor(initial: Iterable<TaintSource> = [], inherited: Iterable<TaintSource> = []) {
-    for (const source of initial) this.#read.add(source);
-    for (const source of inherited) this.#inherited.add(source);
+    for (const source of initial) this.add(source);
+    for (const source of inherited) this.inherit(source);
   }
 
   /** In diesem Lauf sind Inhalte dieser Quelle zum Modell gelangt. */
   add(source: TaintSource): void {
-    this.#read.add(source);
+    if (!NO_LOCK_SOURCES.has(source)) this.#read.add(source);
   }
 
   /** Die Sperren dieser Quelle gelten in diesem Lauf, ohne dass seine Antwort sie weiterträgt (wie aus dem Verlauf geerbt). */
   inherit(source: TaintSource): void {
-    this.#inherited.add(source);
+    if (!NO_LOCK_SOURCES.has(source)) this.#inherited.add(source);
   }
 
   /** Gelten die Sperren? (In diesem Lauf oder im geladenen Verlauf stehen nicht vertrauenswürdige Inhalte.) */

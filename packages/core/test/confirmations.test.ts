@@ -258,8 +258,8 @@ test("nach fremden Inhalten (Taint): verändernder Aufruf mit zu langem Wert wir
 test("Gehaltener Aufruf nach fremden Inhalten merkt sich alle Quellen (auch aus dem Verlauf geerbte) für die Fortsetzung", async () => {
   const { rows, store } = memoryStore();
   const { box } = fakeToolbox(undefined);
-  await runAgent({ sql: undefined as never, llm: scriptedLlm([[{ name: STOP, args: { vmid: 105 } }]], "NIE"), settings, loadToolbox: async () => box, confirmations: store }, { ...base, confirm: interactive, history: [{ role: "assistant", content: "Anna schreibt …", untrusted: ["agent"] }], untrusted: ["web"] });
-  assert.deepEqual(rows[0]!.input.taintSources?.toSorted(), ["agent", "web"]);
+  await runAgent({ sql: undefined as never, llm: scriptedLlm([[{ name: STOP, args: { vmid: 105 } }]], "NIE"), settings, loadToolbox: async () => box, confirmations: store }, { ...base, confirm: interactive, history: [{ role: "assistant", content: "Anna schreibt …", untrusted: ["agent"] }], untrusted: ["m365"] });
+  assert.deepEqual(rows[0]!.input.taintSources?.toSorted(), ["agent", "m365"]);
 });
 
 test("lesende Tools laufen ohne Rückfrage, auch zusammen mit einem gehaltenen Aufruf", async () => {

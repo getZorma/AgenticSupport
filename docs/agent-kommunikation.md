@@ -95,6 +95,18 @@ Auge-Symbol. Offene Anfragen lassen sich dort abbrechen; die anfragende Person b
   seinen gewohnten Agenten, auch wenn das Anliegen noch offen ist; den persönlichen Agenten erreicht er dann mit
   dessen Namen oder `/agent persönlich`. Hat Ben nach der Vorlage mit `/agent …` ausdrücklich einen Agenten gewählt,
   bleibt es dabei. Die Anrede eines anderen Agenten geht immer vor.
+- **Hinweis, wenn Ben sonst mit einem anderen Agenten schreibt.** Antworten kann nur Bens persönlicher Agent. Schreibt
+  Ben in seinem Bot-Chat (Telegram, Discord, Teams) sonst z. B. mit einem Gruppen-Agenten, sagt ihm das System, wie er
+  zum Antworten zurückfindet:
+  - an der Vorlage: „💡 Denk dran: Du schreibst hier sonst mit **IT-Support**. Antworte am besten gleich – später
+    erreichst du mich mit /agent persönlich.“
+  - unter jeder Antwort eines anderen Agenten in diesem Chat, solange das Anliegen offen ist: „💡 Denk dran: Du
+    schreibst gerade mit **IT-Support**. Die Anfrage von Anna ist noch offen – zum Antworten wechselst du mit
+    /agent persönlich zu **Bens Assistent**.“
+
+  Hat Ben mehrere persönliche Agenten, steht dort statt `/agent persönlich` der Kurzname (`/agent <kurzname>`). In der
+  App gibt es den Hinweis nicht: Dort hat jeder Agent seinen eigenen Chat, und die Vorlage steht im Chat des
+  persönlichen Agenten.
 - **Kein Chat vorhanden?** Hat die Person noch nie mit dem Bot geschrieben (und nutzt die App nicht), bleibt das
   Anliegen offen; in der Liste steht bis dahin „Noch kein Direktchat“. Sobald sie dem Bot im Direktchat schreibt –
   egal welchem Agenten –, legt das System das Anliegen innerhalb einer Minute vor, als Nachricht ihres persönlichen
@@ -331,6 +343,22 @@ persönlichen Agenten gerade die Antwort darauf klärt: Seine letzte Nachricht f
 ist höchstens `AGENT_REPLY_DIALOG_MS` (15 Minuten) alt. Hat die Person nach der Vorlage bzw. Rückmeldung mit
 `/agent …` gewählt (`users.agent_selected_at`), bleibt es bei ihrer Wahl. Damit kann niemand mit einer Anfrage den
 Chat einer anderen Person für die ganze Laufzeit (bis 7 Tage) auf deren persönlichen Agenten umlenken.
+
+**Hinweis auf den anderen Agenten.** Weil die Umleitung so eng ist, landet die Person danach wieder bei ihrem gewohnten
+Agenten – und der hat kein `agent_request_reply`. Zwei feste Texte (kein Modell, Namen aus der Datenbank) sagen ihr, wie
+sie zurückfindet:
+
+- **An der Vorlage** (`usualAgentHint`): wenn in diesem Chat ohne ausdrückliche Auswahl ein anderer Agent antwortet als
+  der persönliche (`currentAgent`: Kanalbindung → gewählter Agent → Standard-Agent). Der Worker prüft das beim Vorlegen
+  und beim Nachreichen des Zustellauftrags (`vorlageHint` in agent-request-flow.ts), der Router bei nachgereichten
+  Vorlagen. Der Zusatz hängt an der letzten Nachricht der Vorlage und steht in `display_text`, nicht in `content`.
+- **Unter der Antwort eines anderen Agenten** (`pendingReplyHint`, Router): wenn in diesem Direktchat ein Anliegen an
+  einen persönlichen Agenten der Person vorliegt (`working`, nicht abgelaufen, `notice_conversation_id` = dieser Chat)
+  und ein anderer Agent geantwortet hat. Eigene Chat-Nachricht nach der Antwort; gespeichert wird sie nicht, in den
+  Verlauf fürs Modell kommt sie also nie. Schlägt die Abfrage fehl, geht die Antwort ohne Hinweis raus.
+
+Beide nennen `/agent persönlich`, bei mehreren aktiven persönlichen Agenten der Person den Kurznamen des Zielagenten.
+In Chats der App (fester Agent pro Chat) gibt es keinen von beiden.
 
 **Aufräumen (`sweepAgentRequests`, jede Minute).** Lässt Anfragen ablaufen, bricht Anfragen ab, die nicht mehr erlaubt
 sind (`requestAllowed`), beendet hängengebliebene automatische Läufe (15 Minuten), gibt abgebrochene Vorlagen wieder

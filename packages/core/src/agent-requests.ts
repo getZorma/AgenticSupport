@@ -870,18 +870,85 @@ const notice = (content: string, bubbles: string[], untrusted: TaintSource[] = [
  * Den Wortlaut sieht nur der Mensch (Codeblock). In den Verlauf fürs Modell kommt bewusst nur der Kopf mit der ID: So
  * gelangt kein ungefragter fremder Text in die Läufe der Person, und ihr Chat ist nicht nach jedem eingehenden Anliegen
  * gesperrt. Braucht der Agent den Wortlaut, liest er ihn mit `agent_request_list` – gerahmt, und der Lauf ist ab da getaintet.
+ * `hint`: Zusatz für die Person, wenn sie in diesem Chat sonst mit einem anderen Agenten schreibt (`usualAgentHint`).
  */
-export function inboundNotice(r: { id: string; text: string; fromUserName: string; fromAgentName: string }): AgentNotice {
+export function inboundNotice(r: { id: string; text: string; fromUserName: string; fromAgentName: string }, hint?: string): AgentNotice {
   const from = displayName(r.fromUserName);
+  const ask = "Sag mir, was ich antworten soll. Zurück geht nur, was du ausdrücklich freigibst.";
   return notice(
     `[Eingegangene Anfrage ${r.id} von ${from} über den Agenten ${displayName(r.fromAgentName)} – das System hat der Person den Wortlaut im Chat angezeigt, noch keine Antwort. ` +
       `Der Wortlaut steht nicht in diesem Verlauf (Fremdeingabe); bei Bedarf mit ${AGENT_STATUS_TOOL} lesen.]`,
     [
       `📨 **Anfrage von ${from}** (über den Agenten ${displayName(r.fromAgentName)})`,
       wordingBlock(r.text),
-      "Sag mir, was ich antworten soll. Zurück geht nur, was du ausdrücklich freigibst.",
+      hint ? `${ask}\n\n${hint}` : ask,
     ],
   );
+}
+
+// ---- Hinweis: Die Person schreibt mit einem anderen Agenten -----------------------------------------
+//
+// Ein Anliegen beantwortet nur der persönliche Agent. In Telegram, Discord und Teams teilen sich alle Agenten einen
+// Bot-Chat: Schreibt die Person dort sonst mit einem anderen (z. B. einem Gruppen-Agenten), landet ihre Antwort nach der
+// kurzen Umleitung (`agentAwaitingReply`) wieder bei dem – und der kann nichts zurückschicken. Deshalb sagt ihr das
+// System, wie sie zu ihrem Agenten zurückfindet: an der Vorlage (`usualAgentHint`) und, solange ein Anliegen offen ist,
+// unter jeder Antwort eines anderen Agenten in diesem Chat (`pendingReplyHint`). Fester Text, Namen aus der Datenbank.
+
+/** `/agent persönlich` ist nur mit genau einem persönlichen Agenten eindeutig – sonst der Kurzname. */
+const ownAgentCommand = (own: { slug: string; personalAgents: number }) => (own.personalAgents === 1 ? "/agent persönlich" : `/agent ${own.slug}`);
+
+/** Zusatz an der Vorlage: Die Person schreibt in diesem Chat sonst mit `usualAgentName`. Aus Sicht des persönlichen Agenten. */
+export const usualAgentHint = (usualAgentName: string, own: { slug: string; personalAgents: number }): string =>
+  `💡 Denk dran: Du schreibst hier sonst mit **${displayName(usualAgentName)}**. Antworte am besten gleich – später erreichst du mich mit ${ownAgentCommand(own)}.`;
+
+/** Zusatz unter der Antwort eines anderen Agenten: In diesem Chat warten Anliegen von `fromUserNames` auf eine Antwort. */
+export function otherAgentHint(p: { agentName: string; fromUserNames: string[]; own: { name: string; slug: string; personalAgents: number } }): string {
+  const names = [...new Set(p.fromUserNames.map((n) => displayName(n)))];
+  const open =
+    p.fromUserNames.length === 1
+      ? `Die Anfrage von ${names[0]} ist noch offen`
+      : names.length <= 2
+        ? `Die Anfragen von ${names.join(" und ")} sind noch offen`
+        : `${p.fromUserNames.length} Anfragen sind noch offen`;
+  return `💡 Denk dran: Du schreibst gerade mit **${displayName(p.agentName)}**. ${open} – zum Antworten wechselst du mit ${ownAgentCommand(p.own)} zu **${displayName(p.own.name)}**.`;
+}
+
+/** Wie viele aktive persönliche Agenten die Person hat (für `ownAgentCommand`). */
+export async function countPersonalAgents(sql: Sql, userId: string): Promise<number> {
+  const [row] = await sql<{ n: number }[]>`select count(*)::int as n from agents where visibility = 'personal' and owner_user_id = ${userId} and enabled`;
+  return row?.n ?? 0;
+}
+
+/** `usualAgentHint`, falls in diesem Chat ohne ausdrückliche Auswahl ein anderer Agent (`usual`) antwortet als der persönliche (`own`). */
+export async function usualAgentHintFor(sql: Sql, userId: string, own: Pick<Agent, "id" | "slug">, usual: Pick<Agent, "id" | "name"> | undefined): Promise<string | undefined> {
+  if (!usual || usual.id === own.id) return undefined;
+  return usualAgentHint(usual.name, { slug: own.slug, personalAgents: await countPersonalAgents(sql, userId) });
+}
+
+/**
+ * Hat `agent` gerade im Direktchat geantwortet, obwohl dort Anliegen an einen persönlichen Agenten der Person vorliegen
+ * und noch offen sind? Dann der Hinweis, wie sie zum Antworten wechselt – sonst `undefined`. Gibt es mehrere persönliche
+ * Agenten mit offenen Anliegen, nennt der Hinweis den mit dem ältesten.
+ */
+export async function pendingReplyHint(
+  sql: Sql,
+  p: { userId: string; conversationId: string; agent: Pick<Agent, "id" | "name"> },
+  now = new Date(),
+): Promise<string | undefined> {
+  const rows = await sql<{ fromUserName: string; agentId: string; agentName: string; agentSlug: string }[]>`
+    select u.display_name as from_user_name, a.id as agent_id, a.name as agent_name, a.slug as agent_slug
+    from agent_requests r join users u on u.id = r.from_user_id join agents a on a.id = r.to_agent_id
+    where r.to_user_id = ${p.userId} and r.mode = 'owner' and r.status = 'working' and r.expires_at > ${now}
+      and r.notice_conversation_id = ${p.conversationId} and r.to_agent_id <> ${p.agent.id}
+      and a.enabled and a.visibility = 'personal' and a.owner_user_id = r.to_user_id and a.requests_inbound <> 'off'
+    order by r.created_at, r.id`;
+  const first = rows[0];
+  if (!first) return undefined;
+  return otherAgentHint({
+    agentName: p.agent.name,
+    fromUserNames: rows.filter((r) => r.agentId === first.agentId).map((r) => r.fromUserName),
+    own: { name: first.agentName, slug: first.agentSlug, personalAgents: await countPersonalAgents(sql, p.userId) },
+  });
 }
 
 type ResultRow = {
@@ -934,12 +1001,12 @@ export async function loadAgentRequestResult(sql: Sql, id: string): Promise<Resu
 }
 
 /** Liest, was `inboundNotice` braucht. */
-export async function loadAgentRequestNotice(sql: Sql, id: string): Promise<AgentNotice | undefined> {
+export async function loadAgentRequestNotice(sql: Sql, id: string, hint?: string): Promise<AgentNotice | undefined> {
   const [row] = await sql<{ id: string; text: string; fromUserName: string; fromAgentName: string }[]>`
     select r.id, r.text, u.display_name as from_user_name, a.name as from_agent_name
     from agent_requests r join users u on u.id = r.from_user_id join agents a on a.id = r.from_agent_id
     where r.id = ${id}`;
-  return row && inboundNotice(row);
+  return row && inboundNotice(row, hint);
 }
 
 /**
@@ -949,11 +1016,12 @@ export async function loadAgentRequestNotice(sql: Sql, id: string): Promise<Agen
  * `delivered`: Die Texte gehen mit der Antwort dieses Aufrufs direkt in den Chat (Router) – sonst gilt die Vorlage erst
  * als zugestellt, wenn der Zustellauftrag eingereiht ist (`notice_delivered_at`, agent-request-flow.ts).
  * Vorgelegt wird nur, was jetzt noch erlaubt ist (`requestAllowed`); der Rest bleibt offen und wird vom Minuten-Tick beendet.
+ * `hint`: Zusatz an der (bei mehreren: letzten) Vorlage, wenn die Person hier sonst mit einem anderen Agenten schreibt.
  * In einer Transaktion aufrufen, damit Vorlage und Nachricht zusammen gespeichert werden.
  */
 export async function presentAgentRequests(
   sql: Sql,
-  p: { agentId: string; userId: string; conversationId: string; requestId?: string; delivered?: boolean },
+  p: { agentId: string; userId: string; conversationId: string; requestId?: string; delivered?: boolean; hint?: string },
 ): Promise<{ requestId: string; messageId: string; display: string; bubbles: string[] }[]> {
   // Atomar beanspruchen (open → working): Worker und Router legen dasselbe Anliegen nie doppelt vor
   const rows = await sql<{ id: string; text: string; createdAt: Date; fromUserName: string; fromAgentName: string }[]>`
@@ -966,8 +1034,9 @@ export async function presentAgentRequests(
       ${p.requestId ? sql`and r.id = ${p.requestId}` : sql``}
     returning r.id, r.text, r.created_at, u.display_name as from_user_name, sender.name as from_agent_name`;
   const presented: { requestId: string; messageId: string; display: string; bubbles: string[] }[] = [];
-  for (const r of rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())) {
-    const n = inboundNotice(r);
+  rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  for (const r of rows) {
+    const n = inboundNotice(r, r === rows.at(-1) ? p.hint : undefined);
     const [message] = await sql<{ id: string }[]>`
       insert into messages (conversation_id, agent_id, user_id, role, content, display_text, untrusted_sources)
       values (${p.conversationId}, ${p.agentId}, ${p.userId}, 'assistant', ${n.content}, ${n.display}, ${untrustedColumn(n.untrusted)})

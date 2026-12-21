@@ -20,11 +20,13 @@ import {
   presentAgentRequests,
   requestStillAllowed,
   resultNotice,
+  usualAgentHintFor,
   type AgentRequestJob,
   type AgentRequestRow,
 } from "./agent-requests.ts";
 import type { Sql } from "./db.ts";
-import { appAgentChatId } from "./router.ts";
+import type { User } from "./identity.ts";
+import { appAgentChatId, currentAgent } from "./router.ts";
 import { runAgent, type RuntimeDeps } from "./runtime.ts";
 import type { DeliverJob } from "./scheduled.ts";
 import { untrustedColumn } from "./taint.ts";
@@ -63,6 +65,18 @@ export async function findDirectChat(sql: Sql, userId: string, agentId: string):
     on conflict (channel, external_id) do update set type = excluded.type
     returning id, channel, external_id, delivery`;
   return created;
+}
+
+/**
+ * Zusatz an der Vorlage, wenn die Person in diesem Chat sonst mit einem anderen Agenten schreibt (Telegram, Discord,
+ * Teams: ein Bot-Chat für alle Agenten). Nach der kurzen Umleitung (`agentAwaitingReply`) landen ihre Nachrichten wieder
+ * bei dem – der Hinweis sagt ihr, wie sie zum Antworten zurückfindet. In der App hat jeder Agent seinen eigenen Chat.
+ */
+async function vorlageHint(deps: RuntimeDeps, userId: string, own: Agent, chat: DirectChat): Promise<string | undefined> {
+  if (chat.channel === "app") return undefined;
+  const [user] = await deps.sql<User[]>`select id, display_name, email, role, default_agent_id from users where id = ${userId}`;
+  if (!user) return undefined;
+  return usualAgentHintFor(deps.sql, userId, own, await currentAgent(deps, user, { channel: chat.channel, conversationId: chat.externalId }));
 }
 
 const noticeReply = (bubbles: string[], agent: Agent): OutboundReply => ({
@@ -145,8 +159,9 @@ async function presentToOwner(deps: RuntimeDeps, r: AgentRequestRow, deliver?: D
     await sql`update agent_requests set claimed_at = null, note = ${NO_CHAT_NOTE} where id = ${r.id} and status = 'open'`;
     return undefined;
   }
+  const hint = await vorlageHint(deps, ownerId, target, chat);
   const [presented] = await sql.begin(async (tx) => {
-    const done = await presentAgentRequests(tx as unknown as Sql, { agentId: target.id, userId: ownerId, conversationId: chat.id, requestId: r.id });
+    const done = await presentAgentRequests(tx as unknown as Sql, { agentId: target.id, userId: ownerId, conversationId: chat.id, requestId: r.id, ...(hint ? { hint } : {}) });
     if (done.length > 0) await tx`update conversations set last_message_at = now() where id = ${chat.id}`;
     return done;
   });
@@ -178,17 +193,17 @@ async function handOverNotice(deps: RuntimeDeps, requestId: string, job: Deliver
 async function redeliverNotice(deps: RuntimeDeps, requestId: string, deliver?: Deliver): Promise<DeliverJob | undefined> {
   const { sql } = deps;
   const undelivered = new Date(Date.now() - AGENT_REQUEST_REDELIVER_MS);
-  const [claimed] = await sql<{ toAgentId: string; noticeConversationId: string }[]>`
+  const [claimed] = await sql<{ toAgentId: string; toUserId: string; noticeConversationId: string }[]>`
     update agent_requests set claimed_at = now()
     where id = ${requestId} and mode = 'owner' and status = 'working' and notice_message_id is not null and notice_delivered_at is null
       and notice_conversation_id is not null and (claimed_at is null or claimed_at < ${undelivered})
-    returning to_agent_id, notice_conversation_id`;
+    returning to_agent_id, to_user_id, notice_conversation_id`;
   if (!claimed) return undefined;
-  const [agent, notice, [chat]] = await Promise.all([
+  const [agent, [chat]] = await Promise.all([
     getAgentById(sql, claimed.toAgentId),
-    loadAgentRequestNotice(sql, requestId),
     sql<DirectChat[]>`select id, channel, external_id, delivery from conversations where id = ${claimed.noticeConversationId} and type = 'direct'`,
   ]);
+  const notice = agent && chat ? await loadAgentRequestNotice(sql, requestId, await vorlageHint(deps, claimed.toUserId, agent, chat)) : undefined;
   if (!agent || !notice || !chat) {
     // Nichts mehr zuzustellen – die Vorlage steht im Verlauf, der Chat oder Agent existiert nicht mehr
     await sql`update agent_requests set notice_delivered_at = now(), note = 'Vorlage nicht zugestellt: Chat oder Agent gibt es nicht mehr.' where id = ${requestId}`;

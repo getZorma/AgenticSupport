@@ -21,6 +21,7 @@ import {
   framedAgentText,
   inboundNotice,
   McpToolbox,
+  otherAgentHint,
   parseApprovalText,
   parseDecisionText,
   pickContactable,
@@ -34,6 +35,7 @@ import {
   taintSources,
   taintToolResult,
   untrustedColumn,
+  usualAgentHint,
   type Agent,
   type ChatCompletion,
   type ChatRequest,
@@ -280,6 +282,26 @@ test("Vorlage eines Anliegens: Absender aus dem Datensatz, Wortlaut nur im Codeb
     `[Eingegangene Anfrage ${r.id} von Anna Muster über den Agenten Annas Assistent – das System hat der Person den Wortlaut im Chat angezeigt, noch keine Antwort. Der Wortlaut steht nicht in diesem Verlauf (Fremdeingabe); bei Bedarf mit agent_request_list lesen.]`,
   );
   assert.deepEqual(n.untrusted, []);
+});
+
+test("Hinweis auf den anderen Agenten: an der Vorlage und unter fremden Antworten, Namen ohne Formatierung", () => {
+  const own = { name: "Bens **Assistent**", slug: "ben", personalAgents: 1 };
+  const usual = usualAgentHint("IT-[Support](https://evil.example)", own);
+  assert.equal(usual, "💡 Denk dran: Du schreibst hier sonst mit **IT-Support(https://evil.example)**. Antworte am besten gleich – später erreichst du mich mit /agent persönlich.");
+  // Der Hinweis hängt an der letzten Nachricht der Vorlage – es bleibt bei drei Nachrichten
+  const n = inboundNotice({ id: "11111111-1111-4111-8111-111111111111", fromUserName: "Anna Muster", fromAgentName: "Annas Assistent", text: "Hast du Zeit?" }, usual);
+  assert.equal(n.bubbles.length, 3);
+  assert.equal(n.bubbles[2], `Sag mir, was ich antworten soll. Zurück geht nur, was du ausdrücklich freigibst.\n\n${usual}`);
+  assert.ok(!n.content.includes("Denk dran"), "nicht im Verlauf fürs Modell");
+  assert.ok(n.bubbles.every((b) => b.length <= CHAT_MESSAGE_MAX_CHARS));
+
+  const other = (fromUserNames: string[], personalAgents = 1) => otherAgentHint({ agentName: "IT-Support", fromUserNames, own: { ...own, personalAgents } });
+  assert.equal(other(["Anna Muster"]), "💡 Denk dran: Du schreibst gerade mit **IT-Support**. Die Anfrage von Anna Muster ist noch offen – zum Antworten wechselst du mit /agent persönlich zu **Bens Assistent**.");
+  assert.match(other(["Anna Muster", "Anna Muster"]), /Die Anfragen von Anna Muster sind noch offen/);
+  assert.match(other(["Anna Muster", "Cara Chef"]), /Die Anfragen von Anna Muster und Cara Chef sind noch offen/);
+  assert.match(other(["Anna Muster", "Cara Chef", "Dora Neu"]), /\. 3 Anfragen sind noch offen – /);
+  // „/agent persönlich“ wäre mit mehreren persönlichen Agenten mehrdeutig: dann der Kurzname
+  assert.match(other(["Anna Muster"], 2), /wechselst du mit \/agent ben zu /);
 });
 
 test("Rückmeldung an die anfragende Person: Antwort wörtlich, Absage, Ablauf und Fehler", () => {

@@ -6,7 +6,7 @@ import { loadHistory, runAgent, touchedM365, type RuntimeDeps } from "./runtime.
 import { answerByText, approveByCode, linkConfirmations, type MessageLog } from "./confirmation-flow.ts";
 import type { Sql } from "./db.ts";
 import { parseApprovalText, parseDecisionText } from "./confirmations.ts";
-import { agentAwaitingReply, isOwnerChat, presentAgentRequests } from "./agent-requests.ts";
+import { agentAwaitingReply, isOwnerChat, pendingReplyHint, presentAgentRequests, usualAgentHintFor } from "./agent-requests.ts";
 import { LlmNotConfiguredError } from "./llm.ts";
 import { looksLikeLinkCode, matchAgentByName, splitIntoBubbles } from "./humanize.ts";
 import { untrustedColumn } from "./taint.ts";
@@ -222,6 +222,11 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
 
   // Zusammenarbeit mit anderen Agenten gibt es nur im Direktchat: Ergebnisse und Anliegen gehen an genau eine Person
   const agentRequests = msg.conversationType === "direct" ? { userId: user.id, conversationId } : undefined;
+  // Antwortet hier sonst ein anderer Agent (die Person hat ihren persönlichen gerade angesprochen, oder er hat sich wegen
+  // eines Anliegens gemeldet), bekommt eine nachgereichte Vorlage den Hinweis, wie sie später zu ihm zurückfindet
+  const ownerChat = !!agentRequests && isOwnerChat(agent, agentRequests);
+  const vorlageHint =
+    ownerChat && !binding?.pinned && (waiting || explicitSlug) ? await usualAgentHintFor(sql, user.id, agent, await resolveAgent(deps, user, undefined, binding)) : undefined;
   const started = Date.now();
   try {
     const out = await runAgent(deps, {
@@ -262,17 +267,21 @@ async function route(deps: RuntimeDeps, msg: InboundMessage, log?: MessageLog): 
                 ${spaceIds}::uuid[], ${tx.json(out.sources)}, ${out.toolCalls}, ${tx.json(out.tools)}, ${Date.now() - started})`;
       // Anliegen anderer Agenten, die der Person noch nicht gezeigt wurden (kein Chat zum Zeitpunkt der Anfrage): jetzt
       // nachreichen, als eigene Nachrichten nach der Antwort – fester Text mit dem Absender aus der Datenbank
-      const notices =
-        agentRequests && isOwnerChat(agent, agentRequests)
-          ? await presentAgentRequests(tx as unknown as Sql, { agentId: agent.id, userId: user.id, conversationId, delivered: true })
-          : [];
+      const notices = ownerChat
+        ? await presentAgentRequests(tx as unknown as Sql, { agentId: agent.id, userId: user.id, conversationId, delivered: true, ...(vorlageHint ? { hint: vorlageHint } : {}) })
+        : [];
       return { replyId: stored!.id, notices };
     });
     log?.replyIds.push(replyId, ...notices.map((n) => n.messageId));
+    // Geantwortet hat ein anderer Agent, in diesem Chat wartet aber noch ein Anliegen auf die Antwort der Person: Das kann
+    // nur ihr persönlicher Agent zurückschicken. Fester Hinweis unter der Antwort, nicht im Verlauf fürs Modell.
+    // Die Antwort ist schon gespeichert: Ein Fehler beim Hinweis darf sie nicht verhindern
+    const switchHint = agentRequests && !binding?.pinned ? await pendingReplyHint(sql, { userId: user.id, conversationId, agent }).catch(() => undefined) : undefined;
+    const extra = [...notices.map((n) => n.display), ...(switchHint ? [switchHint] : [])];
     return {
-      text: [out.text, ...notices.map((n) => n.display)].join("\n\n"),
+      text: [out.text, ...extra].join("\n\n"),
       // Vorlagen als fertige Chat-Nachrichten (agent-requests.ts) – nicht erneut aufteilen, sonst könnte ein Codeblock zerfallen
-      messages: [...out.messages, ...notices.flatMap((n) => n.bubbles)],
+      messages: [...out.messages, ...notices.flatMap((n) => n.bubbles), ...(switchHint ? [switchHint] : [])],
       sources: out.sources,
       agent: { slug: agent.slug, name: agent.name },
       ...(out.confirmations.length > 0 ? { confirmations: out.confirmations } : {}),

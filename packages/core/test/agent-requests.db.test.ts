@@ -921,6 +921,99 @@ test("Umleitung im Chat: nur direkt nach Vorlage bzw. Rückmeldung und im laufen
   assert.equal((await say("ben", "Okay.")).agent?.slug, slug("it"));
 });
 
+// ---- Hinweis, wenn die Person mit einem anderen Agenten schreibt ---------------------------------------------------------
+
+const ASK = "Sag mir, was ich antworten soll. Zurück geht nur, was du ausdrücklich freigibst.";
+
+test("Hinweis: Schreibt die Person sonst mit einem anderen Agenten, steht an der Vorlage und unter dessen Antworten, wie sie zum Antworten wechselt", { skip }, async () => {
+  const usual = `💡 Denk dran: Du schreibst hier sonst mit **IT ${tag}**. Antworte am besten gleich – später erreichst du mich mit /agent persönlich.`;
+  const other = `💡 Denk dran: Du schreibst gerade mit **IT ${tag}**. Die Anfrage von Anna Muster ist noch offen – zum Antworten wechselst du mit /agent persönlich zu **Bens Assistent ${tag}**.`;
+  scripts.set(`IT ${tag}`, () => ({ content: "Das kann ich leider nicht." }));
+
+  // Ben schreibt sonst mit dem IT-Agenten: Die Vorlage sagt ihm, wie er später zu seinem Agenten zurückfindet
+  await say("ben", "Hallo");
+  scripts.set(annaAgent(), callThen([send("ben", "Hast du Donnerstag Zeit?")], "Ist unterwegs."));
+  await say("anna", "Frag Ben.");
+  const [notice] = await drain();
+  assert.deepEqual(notice!.reply.messages.slice(2), [`${ASK}\n\n${usual}`], "der Hinweis hängt an der letzten Nachricht der Vorlage");
+  const [r] = await requests();
+  const stored = (await history("ben")).at(-1)!;
+  assert.equal(stored.displayText, notice!.reply.text);
+  assert.ok(!stored.content.includes("Denk dran"), "nicht im Verlauf fürs Modell");
+
+  // Dora schreibt ohnehin mit ihrem persönlichen Agenten: kein Hinweis
+  await say("dora", "Hallo");
+  scripts.set(annaAgent(), callThen([send("dora", "Hast du kurz Zeit?")], "Ist unterwegs."));
+  await say("anna", "Frag Dora.");
+  const [forDora] = await drain();
+  assert.deepEqual(forDora!.reply.messages.slice(2), [ASK]);
+
+  // Direkt nach der Vorlage antwortet Bens persönlicher Agent – kein Hinweis
+  scripts.set(benAgent(), () => ({ content: "Was soll ich Anna antworten?" }));
+  const own = await say("ben", "Hm.");
+  assert.deepEqual([own.agent?.slug, own.messages], [slug("ben"), ["Was soll ich Anna antworten?"]]);
+
+  // Nach einer Pause ist Ben wieder beim IT-Agenten. Der kann nichts zurückschicken: Hinweis unter jeder seiner Antworten
+  await sql`update messages set created_at = created_at - interval '20 minutes' where conversation_id = (select id from conversations where external_id = ${chat("ben")})`;
+  for (const text of ["Sag Anna, Donnerstag passt.", "Wie setze ich mein Passwort zurück?"]) {
+    const it = await say("ben", text);
+    assert.deepEqual([it.agent?.slug, it.messages, it.text], [slug("it"), ["Das kann ich leider nicht.", other], `Das kann ich leider nicht.\n\n${other}`]);
+  }
+  // Nur Anzeige: In den Verlauf (und damit in die nächsten Läufe) kommt der Hinweis nicht
+  assert.ok(!(await history("ben")).some((m) => m.content.includes("Denk dran")));
+  assert.ok(!allText(seenBy(`IT ${tag}`).at(-1)!).includes("Denk dran"));
+  // In Gruppenchats und in anderen Direktchats steht nichts von Bens Anliegen
+  await sql`insert into channel_bindings (channel, conversation_id, agent_id) values ('telegram', ${`gruppe-${tag}`}, ${agent.it!})`;
+  assert.deepEqual((await say("ben", "Hallo zusammen", { conversationId: `gruppe-${tag}`, group: true })).messages, ["Das kann ich leider nicht."]);
+  assert.deepEqual((await say("anna", `IT ${tag}, hallo`)).messages, ["Das kann ich leider nicht."]);
+
+  // Ben folgt dem Hinweis: Sein Agent antwortet, er gibt frei
+  assert.match((await say("ben", "/agent persönlich")).text, new RegExp(`ab jetzt schreibst du mit Bens Assistent ${tag}`));
+  scripts.set(benAgent(), callThen([{ name: "agent_request_reply", args: { id: r!.id, answer: "Donnerstag passt." } }], "Soll ich das so senden?"));
+  const held = await say("ben", "Sag Anna, Donnerstag passt.");
+  assert.equal(held.agent?.slug, slug("ben"));
+  assert.ok(!held.text.includes("Denk dran"));
+  scripts.set(benAgent(), () => ({ content: "Erledigt." }));
+  await decide("ben", held.confirmations![0]!.id, "approve");
+  assert.equal((await requestById(r!.id)).status, "answered");
+  // Beantwortet: Zurück beim IT-Agenten gibt es keinen Hinweis mehr
+  await say("ben", `/agent ${slug("it")}`);
+  assert.deepEqual((await say("ben", "Danke.")).messages, ["Das kann ich leider nicht."]);
+});
+
+test("Hinweis: nachgereichte Vorlage, mehrere Anliegen und mehrere persönliche Agenten", { skip }, async () => {
+  const [second] = await sql<{ id: string }[]>`
+    insert into agents (slug, name, visibility, owner_user_id, retrieval_mode, instructions) values (${slug("ben2")}, ${`Bens Notizen ${tag}`}, 'personal', ${user.ben!}, 'off', '') returning id`;
+  try {
+    // Ben hat noch keinen Chat. Er spricht seinen Agenten mit Namen an, schreibt sonst aber mit dem IT-Agenten: Die
+    // nachgereichten Vorlagen tragen den Hinweis einmal, an der letzten. Mit zwei persönlichen Agenten nennt er den Kurznamen.
+    for (const [who, text] of [["anna", "Hast du Donnerstag Zeit?"], ["cara", "Kommst du zum Teamessen?"]] as const) {
+      scripts.set(`${who === "anna" ? "Annas" : "Caras"} Assistent ${tag}`, callThen([send("ben", text)], "Ist unterwegs."));
+      await say(who, "Frag Ben.");
+    }
+    assert.deepEqual(await drain(), []);
+    scripts.set(benAgent(), () => ({ content: "Hallo Ben!" }));
+    const hello = await say("ben", `${benAgent()}, hallo`);
+    const usual = `💡 Denk dran: Du schreibst hier sonst mit **IT ${tag}**. Antworte am besten gleich – später erreichst du mich mit /agent ${slug("ben")}.`;
+    assert.deepEqual(hello.messages.filter((m) => m.startsWith("Sag mir")), [ASK, `${ASK}\n\n${usual}`]);
+
+    // Nach dem Gespräch mit seinem Agenten und einer Pause wieder beim IT-Agenten: beide Anliegen, der Kurzname statt „persönlich“
+    assert.equal((await say("ben", "Ich überlege noch.")).agent?.slug, slug("ben"));
+    await sql`update messages set created_at = created_at - interval '20 minutes' where conversation_id = (select id from conversations where external_id = ${chat("ben")})`;
+    const it = await say("ben", "Wie setze ich mein Passwort zurück?");
+    assert.equal(it.agent?.slug, slug("it"));
+    assert.equal(it.messages.at(-1), `💡 Denk dran: Du schreibst gerade mit **IT ${tag}**. Die Anfragen von Anna Muster und Cara Chef sind noch offen – zum Antworten wechselst du mit /agent ${slug("ben")} zu **Bens Assistent ${tag}**.`);
+    // Auch der zweite persönliche Agent kann diese Anliegen nicht beantworten
+    assert.match((await say("ben", `Bens Notizen ${tag}, merk dir das`)).messages.at(-1)!, /^💡 Denk dran: Du schreibst gerade mit \*\*Bens Notizen /);
+
+    // Nimmt Bens Agent keine Anliegen mehr an, gibt es nichts zu beantworten – und keinen Hinweis
+    await sql`update agents set requests_inbound = 'off' where id = ${agent.ben!}`;
+    assert.equal((await say("ben", "Und jetzt?")).messages.some((m) => m.includes("Denk dran")), false);
+  } finally {
+    await sql`delete from agents where id = ${second!.id}`;
+  }
+});
+
 // ---- Wortlaut nachlesen (Code-Review M1) ---------------------------------------------------------------------------------
 
 test("M1: Der persönliche Agent liest ein vorgelegtes Anliegen mit agent_request_list nach – auch ohne „Darf andere Agenten anfragen“ und wenn die Vorlage längst aus dem Verlauf gewandert ist", { skip }, async () => {

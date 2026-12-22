@@ -11,6 +11,7 @@ import { decideConfirmation, handleInbound } from "@zorma/core";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerSettingsRoutes } from "./routes/settings.ts";
 import { registerMcpRoutes } from "./routes/mcp.ts";
+import { registerSkillRoutes } from "./routes/skills.ts";
 import { registerComputerRoutes } from "./routes/computers.ts";
 import { registerMailRoutes } from "./routes/mail.ts";
 import { registerUpdateRoutes } from "./routes/update.ts";
@@ -182,6 +183,7 @@ export function createApp(deps: AppDeps): Hono {
   registerIntegrationAdminRoutes(api, deps);
   registerAdminRoutes(api, deps);
   registerMcpRoutes(api, deps);
+  registerSkillRoutes(api, deps);
   registerComputerRoutes(api, deps);
   registerMailRoutes(api, deps);
   registerUpdateRoutes(api, deps);

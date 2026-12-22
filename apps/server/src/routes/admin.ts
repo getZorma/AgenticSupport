@@ -325,6 +325,9 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     emailSenderName: optionalSenderNameSchema.default(null),
     spaceIds: z.array(z.uuid()).default([]),
     mcpServerIds: z.array(z.uuid()).default([]),
+    skillIds: z.array(z.uuid()).default([]),
+    /** Darf selbst Skills schreiben (packages/core/src/skill-writing.ts). */
+    skillsWriteEnabled: z.boolean().default(false),
     /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten. */
     computerId: z.uuid().nullable().default(null),
     /** Inter-Agent-Kommunikation (docs/agent-kommunikation.md): darf andere Agenten anfragen. */
@@ -344,6 +347,12 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
         await tx`insert into agent_request_access (agent_id, principal_type, principal_id) values (${agentId}, ${type}, ${id})`;
       }
     }
+  };
+  /** Ersetzt die zugewiesenen Skills. */
+  const setSkills = async (tx: typeof sql, agentId: string, skillIds: string[] | undefined) => {
+    if (!skillIds) return;
+    await tx`delete from agent_skills where agent_id = ${agentId}`;
+    for (const skillId of new Set(skillIds)) await tx`insert into agent_skills (agent_id, skill_id) values (${agentId}, ${skillId})`;
   };
   const ownerCheck = (b: { visibility?: string; ownerUserId?: string | null; ownerGroupId?: string | null }) => {
     if (b.visibility === "personal" && !b.ownerUserId) throw new HTTPException(400, { message: "Persönliche Agenten brauchen eine Besitzerin bzw. einen Besitzer" });
@@ -380,6 +389,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     select a.*,
            coalesce((select array_agg(x.space_id) from agent_spaces x where x.agent_id = a.id), '{}') as space_ids,
            coalesce((select array_agg(m.server_id) from agent_mcp_servers m where m.agent_id = a.id), '{}') as mcp_server_ids,
+           coalesce((select array_agg(k.skill_id) from agent_skills k where k.agent_id = a.id), '{}') as skill_ids,
            coalesce((select array_agg(x.principal_id) from agent_request_access x where x.agent_id = a.id and x.principal_type = 'agent'), '{}') as request_agent_ids,
            coalesce((select array_agg(x.principal_id) from agent_request_access x where x.agent_id = a.id and x.principal_type = 'group'), '{}') as request_group_ids
     from agents a ${where}
@@ -394,14 +404,15 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
     await checkComputerFree(b.computerId, null);
     const id = await sql.begin(async (tx) => {
       const [a] = await tx<{ id: string }[]>`
-        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, web_search_enabled, web_fetch_enabled, email, email_sender_name, computer_id, requests_outbound, requests_inbound)
+        insert into agents (slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, web_search_enabled, web_fetch_enabled, email, email_sender_name, computer_id, requests_outbound, requests_inbound, skills_write_enabled)
         values (${b.slug}, ${b.name}, ${b.description}, ${b.visibility}, ${owners.ownerUserId}, ${owners.ownerGroupId}, ${b.model}, ${b.instructions},
                 ${b.retrievalMode}, ${b.topK}, ${b.temperature}, ${b.enabled}, ${b.addressForm}, ${b.persona}, ${b.remindersEnabled}, ${b.webSearchEnabled}, ${b.webFetchEnabled}, ${b.email}, ${b.emailSenderName}, ${b.computerId},
-                ${b.requestsOutbound}, ${b.requestsInbound})
+                ${b.requestsOutbound}, ${b.requestsInbound}, ${b.skillsWriteEnabled})
         returning id`;
       await setRequestAccess(tx as unknown as typeof sql, a!.id, b.requestAgentIds, b.requestGroupIds);
       for (const spaceId of b.spaceIds) await tx`insert into agent_spaces (agent_id, space_id) values (${a!.id}, ${spaceId})`;
       for (const serverId of b.mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${a!.id}, ${serverId})`;
+      await setSkills(tx as unknown as typeof sql, a!.id, b.skillIds);
       return a!.id;
     });
     const [row] = await selectAgents(sql`where a.id = ${id}`);
@@ -410,7 +421,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
   api.patch("/agents/:id", async (c) => {
     const id = c.req.param("id");
     const b = await body(c, patchSchema(agentSchema).omit({ slug: true }));
-    const { spaceIds, mcpServerIds, requestAgentIds, requestGroupIds, ...fields } = b;
+    const { spaceIds, mcpServerIds, skillIds, requestAgentIds, requestGroupIds, ...fields } = b;
     const [current] = await sql<{ slug: string; visibility: string; ownerUserId: string | null; ownerGroupId: string | null }[]>`
       select slug, visibility, owner_user_id, owner_group_id from agents where id = ${id}`;
     if (!current) throw new HTTPException(404, { message: "Agent nicht gefunden" });
@@ -438,6 +449,7 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
         await tx`delete from agent_mcp_servers where agent_id = ${id}`;
         for (const serverId of mcpServerIds) await tx`insert into agent_mcp_servers (agent_id, server_id) values (${id}, ${serverId})`;
       }
+      await setSkills(tx as unknown as typeof sql, id, skillIds);
       await setRequestAccess(tx as unknown as typeof sql, id, requestAgentIds, requestGroupIds);
     });
     const [row] = await selectAgents(sql`where a.id = ${id}`);
@@ -469,8 +481,11 @@ export function registerAdminRoutes(api: Hono<AuthVars>, deps: AppDeps): void {
         .slice(0, 40)
         .map((t) => ({ server: s.name, name: t.title || t.name, description: t.description ?? "" })),
     );
+    const skills = b.agent.skillIds.length
+      ? await sql<{ name: string; description: string }[]>`select name, description from skills where id = any(${b.agent.skillIds}::uuid[]) and enabled order by name`
+      : [];
     try {
-      return c.json(await generateInstructions(deps.llm, store.get(), b, { spaces, tools }));
+      return c.json(await generateInstructions(deps.llm, store.get(), b, { spaces, tools, skills }));
     } catch (err) {
       throw new HTTPException(502, { message: `Der Prompt-Assistent konnte keine Anweisungen erstellen: ${describeLlmError(err)}` });
     }

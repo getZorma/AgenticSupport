@@ -17,6 +17,8 @@ export * from "./jobs.ts";
 export * from "./mcp.ts";
 export * from "./net.ts";
 export * from "./reminders.ts";
+export * from "./skills.ts";
+export * from "./skill-writing.ts";
 export * from "./email.ts";
 export * from "./version.ts";
 export * from "./update.ts";

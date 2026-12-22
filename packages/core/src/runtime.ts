@@ -44,6 +44,8 @@ import {
 } from "./confirmations.ts";
 import { callEmailTool, claimsEmailSent, EMAIL_TOOL, emailSenderName, EMAIL_TOOL_NAMES, emailPrompt, MAX_EMAILS_PER_RUN, type EmailContext, type EmailDeps, type EmailSender, type Mailer } from "./email.ts";
 import { callReminderTool, localIso, REMINDER_TOOL_NAMES, REMINDER_TOOLS, reminderPrompt, type ReminderContext } from "./reminders.ts";
+import { isSkillResume, prepareSkillSave, saveApprovedSkill, SKILL_SAVE_TOOL, skillWritingPrompt } from "./skill-writing.ts";
+import { callSkillTool, listAgentSkills, SKILL_SAVE_TOOL_NAME, SKILL_SERVER, SKILL_TOOL_NAME, skillPrompt, skillTool, type SkillInfo } from "./skills.ts";
 import { WEB_RUN_BUDGET_MS, WEB_SERVER, WEB_TIME_BUDGET_RESULT, WEB_TOOL_NAMES, webAccessFor, webArgsFromConfirmation, webConfirmation, webPrompt, webSourceRef, WebTools, webToolsFor, type WebAccess, type WebDeps, type WebSource } from "./web.ts";
 import type { WebSettings } from "./web-settings.ts";
 import { personalIntegrationGate, personalM365Access, sqlIntegrationStore, type IntegrationActor, type IntegrationStore, type PersonalM365Access } from "./integrations.ts";
@@ -174,7 +176,7 @@ export type RuntimeDeps = {
 };
 
 /** Eingebaute Tool-Namen, die MCP-Tools nicht überschreiben dürfen. Müssen beim Laden der Tools stets dieselben sein, damit Funktionsnamen stabil bleiben. */
-export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...M365_TOOL_NAMES, ...AGENT_REQUEST_TOOL_NAMES];
+export const reservedToolNames = (): string[] => [SEARCH_TOOL.function.name, ...REMINDER_TOOL_NAMES, ...EMAIL_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...WEB_TOOL_NAMES, ...M365_TOOL_NAMES, ...AGENT_REQUEST_TOOL_NAMES, SKILL_TOOL_NAME, SKILL_SAVE_TOOL_NAME];
 
 /** Abhängigkeiten der Microsoft-365-Tools eines Laufs. */
 export const m365ToolDeps = (deps: Pick<RuntimeDeps, "sql" | "settings" | "m365">): M365ToolDeps => ({
@@ -354,6 +356,10 @@ export function buildSystemPrompt(
     m365?: string;
     /** Fertiger Abschnitt zur Zusammenarbeit mit anderen Agenten (agent-requests.ts). */
     agentRequests?: string;
+    /** Aktive Skills des Agenten; ohne Skills entfällt der Abschnitt. */
+    skills?: SkillInfo[];
+    /** Der Agent darf in diesem Lauf Skills schreiben. */
+    writeSkills?: boolean;
     timeZone?: string;
   } = {},
 ): string {
@@ -396,6 +402,8 @@ export function buildSystemPrompt(
         "- Sag nie, eine Aktion sei ausgeführt, wenn du dazu in diesem Gespräch kein erfolgreiches Tool-Ergebnis hast. Ohne Ergebnis hast du es nicht getan.",
         "- Wenn ein Tool endgültig fehlschlägt, sag das ehrlich, statt ein Ergebnis zu erfinden.",
       ].join("\n"),
+    opts.skills?.length && skillPrompt(opts.skills),
+    opts.writeSkills && skillWritingPrompt(),
     opts.reminders && reminderPrompt(),
     opts.email && emailPrompt(opts.email.address, userName, opts.email.userEmail, opts.email.scheduled, opts.email.senderName),
     opts.web && webPrompt(opts.web),
@@ -446,14 +454,19 @@ export async function runAgent(deps: RuntimeDeps, input: RunInput): Promise<RunO
   const a2a = input.agentRequests
     ? await prepareAgentRequests(deps.sql, agent, input.agentRequests, { canConfirm: canConfirmAgentCalls, userName: input.userName, timeZone: timeZone ?? DEFAULT_TIME_ZONE })
     : undefined;
+  const skills = agent.skillIds?.length ? await listAgentSkills(deps.sql, agent.id) : [];
+  // Skills schreiben nur im Direktchat mit einer Person, die freigeben kann
+  const skillAuthor = agent.skillsWriteEnabled && input.confirm && !input.confirm.group ? input.confirm.userId : undefined;
   const reserved = reservedToolNames();
   try {
     const toolbox = await toolboxLoader(deps)(agent, reserved);
     try {
       return await runLoop(deps, input, {
         canSearch,
-        tools: [...searchTools, ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...m365ToolsFor(m365?.access), ...(a2a?.tools ?? []), ...computerTools, ...toolbox.definitions()],
+        tools: [...searchTools, ...(skills.length > 0 ? [skillTool(skills)] : []), ...(skillAuthor ? [SKILL_SAVE_TOOL] : []), ...reminderTools, ...(sender ? [EMAIL_TOOL] : []), ...(web ? webToolsFor(web.access) : []), ...m365ToolsFor(m365?.access), ...(a2a?.tools ?? []), ...computerTools, ...toolbox.definitions()],
         toolbox,
+        skills,
+        skillAuthor,
         a2a: a2a && { setup: a2a, canConfirm: canConfirmAgentCalls },
         reminders,
         email,
@@ -496,6 +509,10 @@ async function runLoop(
     canSearch: boolean;
     tools: ChatTool[];
     toolbox: McpToolbox;
+    /** Aktive Skills des Agenten. */
+    skills: SkillInfo[];
+    /** Person, in deren Gespräch der Agent Skills schreiben darf (skill_save), sonst undefined. */
+    skillAuthor: string | undefined;
     reminders: ReminderContext | undefined;
     email: { sender: EmailSender; origin: EmailContext } | undefined;
     /** Freigegebene Web-Tools dieses Laufs (Internet-Zugriff), sonst undefined. */
@@ -574,7 +591,7 @@ async function runLoop(
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365 || !!ctx.a2a) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) } : {}), ...(ctx.a2a ? { agentRequests: ctx.a2a.setup.prompt } : {}), timeZone }),
+      content: buildSystemPrompt(agent, input.userName, new Date(), { hasTools: toolbox.size > 0, confirmTools: (toolbox.hasConfirmedTools || ((!!ctx.web || !!ctx.m365 || !!ctx.a2a) && toolbox.hasMutatingTools)) && !!input.confirm, reminders: !!ctx.reminders, email: ctx.email && { address: ctx.email.sender.email, userEmail: ctx.email.origin.userEmail, scheduled: !!ctx.email.origin.reminderId, ...(ctx.email.sender.name !== agent.name ? { senderName: ctx.email.sender.name } : {}) }, ...(session ? { computer: { name: session.computer.name, maxSteps, shell: session.computer.allowShell, confirm: session.computer.requireConfirmation && !!input.confirm } } : {}), ...(ctx.web ? { web: ctx.web.access } : {}), ...(ctx.m365 ? { m365: m365Prompt(ctx.m365.access, { confirm: !!input.confirm, timeZone: timeZone ?? DEFAULT_TIME_ZONE }) } : {}), ...(ctx.a2a ? { agentRequests: ctx.a2a.setup.prompt } : {}), skills: ctx.skills, writeSkills: !!ctx.skillAuthor, timeZone }),
     },
   ];
   messages.push(...historyMessages(input.history));
@@ -705,6 +722,20 @@ async function runLoop(
     messages.push(...toolCallTrace(resume.functionName, resume.arguments, result), {
       role: "system",
       content: `Die Person hat ${fn} per Button ausdrücklich freigegeben, das System hat das Tool ${ok ? "ausgeführt" : "versucht auszuführen"}. Das Ergebnis steht oben. Berichte der Person kurz und ehrlich, was das Ergebnis belegt.`,
+    });
+  } else if (input.resume && isSkillResume(input.resume)) {
+    // Freigegebener Skill: Das Programm speichert genau die angezeigte Fassung, nach erneuter Prüfung aller Regeln
+    const { resume } = input;
+    const started = Date.now();
+    const r = ctx.skillAuthor
+      ? await saveApprovedSkill(deps.sql, agent, ctx.skillAuthor, resume.arguments)
+      : { ok: false, text: "Fehler: Dieser Agent darf keine Skills mehr schreiben. Es wurde nichts gespeichert." };
+    log.push({ name: SKILL_SAVE_TOOL_NAME, server: SKILL_SERVER, ok: r.ok, ms: Date.now() - started });
+    toolCalls++;
+    await resume.onExecuted?.(r);
+    messages.push(...toolCallTrace(resume.functionName, resume.arguments, r.text), {
+      role: "system",
+      content: `Die Person hat den Skill per Button freigegeben, das System hat ihn ${r.ok ? "gespeichert" : "NICHT gespeichert"}. Das Ergebnis steht oben. Berichte der Person kurz und ehrlich, was das Ergebnis belegt.`,
     });
   } else if (input.resume) {
     // Nach der Bestätigung führt das Programm den gehaltenen Aufruf aus; das Modell sieht nur das echte Ergebnis
@@ -897,6 +928,24 @@ async function runLoop(
         }
         result = sources.format(await searchKnowledge(deps, query, input.spaceIds, agent.topK));
         log.push({ name: SEARCH_TOOL.function.name, server: "wissen", ok: true, ms: Date.now() - started });
+      } else if (call.function.name === SKILL_TOOL_NAME && ctx.skills.length > 0) {
+        // Text des Betreibers: kein Taint, und nichts davon kommt in toolTrace (bei Bedarf lädt das Modell den Skill neu)
+        const started = Date.now();
+        const r = await callSkillTool(deps.sql, agent.id, ctx.skills, call.function.arguments);
+        result = r.text;
+        log.push({ name: SKILL_TOOL_NAME, server: SKILL_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.slug ? { detail: r.slug } : {}) });
+      } else if (call.function.name === SKILL_SAVE_TOOL_NAME && ctx.skillAuthor && input.confirm) {
+        // Eine dauerhafte Anweisung: entweder ausdrückliche Freigabe mit vollständigem Text oder ein wirkungsloser Entwurf
+        const started = Date.now();
+        const r = await prepareSkillSave(deps.sql, agent, ctx.skillAuthor, call.function.arguments, taint);
+        if (r.kind === "hold") {
+          await hold(input.confirm, call.id, { serverSlug: SKILL_SERVER, toolName: SKILL_SAVE_TOOL_NAME, functionName: SKILL_SAVE_TOOL_NAME, args: r.args, summary: r.summary, explicit: true });
+          result = PENDING_RESULT;
+          log.push({ name: SKILL_SAVE_TOOL_NAME, server: SKILL_SERVER, ok: true, ms: 0, confirm: "pending" });
+        } else {
+          result = r.text;
+          log.push({ name: SKILL_SAVE_TOOL_NAME, server: SKILL_SERVER, ok: r.ok, ms: Date.now() - started, ...(r.slug ? { detail: r.slug } : {}) });
+        }
       } else if (taint.active && ctx.reminders && call.function.name === TAINT_HOLD_REMINDER) {
         // Fremde Inhalte dürfen keine dauerhaften Aufträge anlegen (Prompt-Injection): nur nach ausdrücklicher Freigabe mit
         // vollständigem Text und Zeitpunkt, ohne Person im Chat gar nicht

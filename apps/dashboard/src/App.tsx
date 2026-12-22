@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@heroui/react";
-import { AlarmClock, ArrowLeftRight, Bot, BookOpen, Cpu, Globe, Laptop, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
+import { AlarmClock, ArrowLeftRight, Bot, BookOpen, Cpu, Globe, GraduationCap, Laptop, LayoutDashboard, Mic, LogOut, Mail, MessagesSquare, Monitor, Moon, Plug, ScrollText, Settings as SettingsIcon, Sun, Users } from "lucide-react";
 import { api, type AuthState } from "./api.ts";
 import { BrandMark, Loading } from "./ui.tsx";
 import { LoginPage, SetupPage } from "./pages/Auth.tsx";
@@ -17,6 +17,7 @@ import { UsersPage } from "./pages/Users.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { RunsPage } from "./pages/Runs.tsx";
 import { ToolsPage } from "./pages/Tools.tsx";
+import { SkillsPage } from "./pages/Skills.tsx";
 import { ComputersPage } from "./pages/Computers.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { EmailsPage } from "./pages/Emails.tsx";
@@ -62,6 +63,7 @@ const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
       { to: "/", label: "Übersicht", icon: LayoutDashboard, end: true },
       { to: "/agenten", label: "Agenten", icon: Bot },
       { to: "/wissen", label: "Wissen", icon: BookOpen },
+      { to: "/skills", label: "Skills", icon: GraduationCap },
       { to: "/tools", label: "Tools (MCP)", icon: Plug },
       { to: "/computer", label: "Computer", icon: Laptop },
       { to: "/erinnerungen", label: "Erinnerungen", icon: AlarmClock },
@@ -155,6 +157,7 @@ function Shell({ user }: { user: string }) {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/agenten" element={<AgentsPage />} />
             <Route path="/wissen" element={<KnowledgePage />} />
+            <Route path="/skills" element={<SkillsPage />} />
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/computer" element={<ComputersPage />} />
             <Route path="/erinnerungen" element={<RemindersPage />} />

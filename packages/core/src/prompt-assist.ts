@@ -27,8 +27,9 @@ export const promptAssistInputSchema = z.object({
       email: z.string().trim().nullable().default(null),
       spaceIds: z.array(z.uuid()).max(200).default([]),
       mcpServerIds: z.array(z.uuid()).max(200).default([]),
+      skillIds: z.array(z.uuid()).max(200).default([]),
     })
-    .default({ name: "", description: "", persona: "", addressForm: "du", retrievalMode: "always", remindersEnabled: false, webSearchEnabled: false, webFetchEnabled: false, email: null, spaceIds: [], mcpServerIds: [] }),
+    .default({ name: "", description: "", persona: "", addressForm: "du", retrievalMode: "always", remindersEnabled: false, webSearchEnabled: false, webFetchEnabled: false, email: null, spaceIds: [], mcpServerIds: [], skillIds: [] }),
 });
 export type PromptAssistInput = z.infer<typeof promptAssistInputSchema>;
 
@@ -36,6 +37,7 @@ export type PromptAssistInput = z.infer<typeof promptAssistInputSchema>;
 export type PromptAssistContext = {
   spaces: { name: string; description: string }[];
   tools: { server: string; name: string; description: string }[];
+  skills?: { name: string; description: string }[];
 };
 
 export type PromptAssistResult = { instructions: string; model: string };
@@ -76,6 +78,7 @@ export function buildPromptAssistMessages(input: PromptAssistInput, ctx: PromptA
         ? `Wissensbereiche (${a.retrievalMode === "always" ? "wird bei jeder Frage durchsucht" : "Agent sucht selbst bei Bedarf"}):\n${ctx.spaces.map((s) => `  - ${s.name}${s.description ? `: ${s.description}` : ""}`).join("\n")}`
         : "Wissensbereiche: noch keine zugewiesen",
     ctx.tools.length > 0 && `Externe Tools:\n${ctx.tools.map((t) => `  - ${t.server}: ${t.name}${t.description ? ` – ${oneLine(t.description, 200)}` : ""}`).join("\n")}`,
+    ctx.skills?.length && `Skills (Anleitungen, die der Agent bei Bedarf selbst lädt – ihren Inhalt nicht wiederholen):\n${ctx.skills.map((s) => `  - ${s.name}: ${oneLine(s.description, 200)}`).join("\n")}`,
     a.email && `Kann E-Mails verschicken (Absender ${a.email})`,
     a.remindersEnabled && "Kann Erinnerungen und geplante Aufgaben anlegen",
     a.webSearchEnabled && "Kann im Internet suchen",

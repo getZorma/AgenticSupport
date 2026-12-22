@@ -344,6 +344,9 @@ export type Agent = {
   emailSenderName: string | null;
   spaceIds: string[];
   mcpServerIds: string[];
+  skillIds: string[];
+  /** Darf selbst Skills schreiben (skill_save) */
+  skillsWriteEnabled: boolean;
   /** Zugewiesener Computer (Computer-Use); ein Computer gehört höchstens einem Agenten */
   computerId: string | null;
   /** Agent-Kommunikation: darf andere Agenten anfragen */
@@ -354,6 +357,26 @@ export type Agent = {
   requestGroupIds: string[];
 };
 export type AgentInput = Omit<Agent, "id">;
+
+/** Anleitung, die ein Agent bei Bedarf lädt (skill_load) */
+export type Skill = {
+  id: string;
+  slug: string;
+  name: string;
+  /** Wann der Skill passt – daran entscheidet das Modell */
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  /** Von einem Agenten vorgeschlagen, noch nicht aktiviert */
+  draft: boolean;
+  /** Gesetzt, wenn ein Agent den Skill im Gespräch mit dieser Person geschrieben hat */
+  createdByAgentName: string | null;
+  createdByUserName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  agentIds: string[];
+};
+export type SkillInput = Pick<Skill, "slug" | "name" | "description" | "instructions" | "enabled">;
 
 export type AgentRequestStatus = "open" | "working" | "answered" | "declined" | "expired" | "failed";
 /** Anfrage von Agent zu Agent (Protokoll). Der Wortlaut (`text`, `answer`) kommt nur im Einzelabruf. */

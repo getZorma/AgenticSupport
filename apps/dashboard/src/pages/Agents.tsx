@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Button, Card, Chip, Tabs } from "@heroui/react";
 import { ArrowLeftRight, Bot, Globe, Laptop, Mail, MessageCircle, Pencil, Plus, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
-import { api, errorMessage, type Agent, type AgentInput, type Computer, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Space, type User } from "../api.ts";
+import { api, errorMessage, type Agent, type AgentInput, type Computer, type Group, type McpServer, type PlaygroundReply, type PromptAssistResult, type Settings, type Skill, type Space, type User } from "../api.ts";
 import {
   ComboField,
   ConfirmButton,
@@ -61,6 +61,8 @@ const emptyAgent: AgentInput = {
   emailSenderName: null,
   spaceIds: [],
   mcpServerIds: [],
+  skillIds: [],
+  skillsWriteEnabled: false,
   computerId: null,
   requestsOutbound: false,
   requestsInbound: "off",
@@ -81,6 +83,7 @@ export function AgentsPage() {
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => api.get<Group[]>("/groups") });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings") });
   const mcpServers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => api.get<McpServer[]>("/mcp-servers") });
+  const skills = useQuery({ queryKey: ["skills"], queryFn: () => api.get<Skill[]>("/skills") });
   const computers = useQuery({ queryKey: ["computers"], queryFn: () => api.get<Computer[]>("/computers") });
   const [editing, setEditing] = useState<Agent | "new">();
   const [trying, setTrying] = useState<Agent>();
@@ -150,6 +153,11 @@ export function AgentsPage() {
                       {a.mcpServerIds.length} MCP-Server
                     </Chip>
                   )}
+                  {a.skillIds.length > 0 && (
+                    <Chip size="sm" variant="soft">
+                      {a.skillIds.length} Skill{a.skillIds.length === 1 ? "" : "s"}
+                    </Chip>
+                  )}
                   {a.computerId && (
                     <Chip size="sm" variant="soft">
                       <Laptop className="size-3" aria-hidden />
@@ -208,6 +216,7 @@ export function AgentsPage() {
           users={users.data ?? []}
           groups={groups.data ?? []}
           mcpServers={mcpServers.data ?? []}
+          skills={skills.data ?? []}
           computers={computers.data ?? []}
           agents={agents.data ?? []}
           existingSlugs={(agents.data ?? []).map((a) => a.slug)}
@@ -225,6 +234,7 @@ function AgentDialog({
   users,
   groups,
   mcpServers,
+  skills,
   computers,
   agents,
   existingSlugs,
@@ -236,6 +246,7 @@ function AgentDialog({
   users: User[];
   groups: Group[];
   mcpServers: McpServer[];
+  skills: Skill[];
   computers: Computer[];
   existingSlugs: string[];
   onClose: () => void;
@@ -318,6 +329,7 @@ function AgentDialog({
       await qc.invalidateQueries({ queryKey: ["agents"] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
       void qc.invalidateQueries({ queryKey: ["computers"] });
+      void qc.invalidateQueries({ queryKey: ["skills"] });
       onClose();
     }
   };
@@ -500,6 +512,29 @@ function AgentDialog({
         </Tabs.Panel>
 
         <Tabs.Panel id="tools" className="flex flex-col gap-4 pt-4">
+          {skills.length === 0 ? (
+            <Hint>
+              Noch keine Skills angelegt. Unter <Link className="text-accent" to="/skills">Skills</Link> beschreibst du wiederkehrende Abläufe, die der Agent bei Bedarf nachschlägt.
+            </Hint>
+          ) : (
+            <MultiSelectField
+              label="Skills"
+              value={form.skillIds}
+              onChange={(skillIds) => set({ skillIds })}
+              options={skills.map((s) => ({ id: s.id, label: `${s.name}${s.draft ? " (Entwurf)" : s.enabled ? "" : " (deaktiviert)"}` }))}
+              description="Der Agent lädt die Anleitung selbst, wenn sie zur Anfrage passt. Das Modell muss Tool-Calling beherrschen."
+            />
+          )}
+          <SwitchField
+            label="Darf Skills schreiben"
+            description={
+              form.visibility === "personal"
+                ? "Der Agent hält Abläufe aus dem Direktchat selbst als Skill fest. Aktiv wird ein Skill erst, wenn die Person ihn im Chat per Button freigibt."
+                : "Der Agent hält Abläufe aus Direktchats als Entwurf fest. Aktiv wird ein Entwurf erst, wenn ihn ein Admin unter Skills prüft; Admins können auch direkt im Chat freigeben."
+            }
+            isSelected={form.skillsWriteEnabled}
+            onChange={(skillsWriteEnabled) => set({ skillsWriteEnabled })}
+          />
           {fullEmail && !errors.email && <Hint>Eingebautes Tool: E-Mails verschicken von {fullEmail}</Hint>}
           {mcpServers.length === 0 ? (
             <Hint>
@@ -674,6 +709,7 @@ function PromptAssistant({ form, onApply }: { form: AgentInput; onApply: (instru
             email: form.email?.trim() && EMAIL_RE.test(form.email.trim()) ? form.email.trim().toLowerCase() : null,
             spaceIds: form.spaceIds,
             mcpServerIds: form.mcpServerIds,
+            skillIds: form.skillIds,
           },
         }),
       );
@@ -731,7 +767,7 @@ function PromptAssistant({ form, onApply }: { form: AgentInput; onApply: (instru
             ? "z. B. Bei Hardware-Defekten immer zuerst nach der Inventarnummer fragen."
             : "z. B. Hilft bei IT-Fragen rund um Laptop, VPN und Drucker. Bei Störungen aufs Ticketsystem verweisen, keine Passwörter zurücksetzen."
         }
-        description="Name, Beschreibung, Persönlichkeit, Anrede, Wissensbereiche und Tools des Agenten fließen automatisch mit ein."
+        description="Name, Beschreibung, Persönlichkeit, Anrede, Wissensbereiche, Skills und Tools des Agenten fließen automatisch mit ein."
       />
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="tertiary" onPress={() => setOpen(false)} isDisabled={!!busy}>

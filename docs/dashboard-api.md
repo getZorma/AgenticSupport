@@ -230,8 +230,8 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 ## Agenten
 
-- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], computerId: string | null, requestsOutbound: boolean, requestsInbound: "off"|"all"|"selected", requestAgentIds: string[], requestGroupIds: string[] }`
-- `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, webSearchEnabled, webFetchEnabled, email, spaceIds, mcpServerIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
+- `GET /agents` → Agent[] mit `{ id, slug, name, description, visibility: "global"|"group"|"personal", ownerUserId, ownerGroupId, model, instructions, retrievalMode: "always"|"tool"|"off", topK, temperature, enabled, addressForm: "du"|"sie", persona, remindersEnabled: boolean, webSearchEnabled: boolean, webFetchEnabled: boolean, email: string | null, emailSenderName: string | null, spaceIds: string[], mcpServerIds: string[], skillIds: string[], skillsWriteEnabled: boolean, computerId: string | null, requestsOutbound: boolean, requestsInbound: "off"|"all"|"selected", requestAgentIds: string[], requestGroupIds: string[] }`
+- `POST /agents/instructions` – Prompt-Assistent, speichert nichts. Body `{ mode: "create"|"improve", request?: string, current?: string, agent?: { name, description, persona, addressForm, retrievalMode, remindersEnabled, webSearchEnabled, webFetchEnabled, email, spaceIds, mcpServerIds, skillIds } }` (aktueller, ggf. ungespeicherter Formularstand) → `{ instructions: string, model: string }`. Nutzt `settings.assist.model` (sonst Chat-Modell); Namen der Wissensbereiche, Skills und freigegebene MCP-Tools werden serverseitig ergänzt. 400 bei `improve` ohne `current`, 502 bei Fehlern des Endpunkts.
 - `POST /agents` (alle Felder, `slug` Pflicht: `^[a-z0-9][a-z0-9-]*$`), `PATCH /agents/:id` (alles außer slug), `DELETE /agents/:id`
 
 **Absendername (`emailSenderName`):** optional, Anzeigename des Absenders in den Mails des Agenten (`From: "Name" <adresse>`, auch in der Fußzeile `{name}` und in Test-Mails). `""`/`null`/nur Leerzeichen → Name des Agenten. Höchstens 100 Zeichen, keine Zeilenumbrüche (sonst 400).
@@ -244,7 +244,34 @@ Die App spricht nicht mit dieser Admin-API, sondern mit einer eigenen Schnittste
 
 **Agent-Kommunikation (`requestsOutbound`, `requestsInbound`, `requestAgentIds`, `requestGroupIds`):** optional, Standard `false`, `"off"`, `[]`, `[]`. `requestsOutbound` gibt dem Agenten im Direktchat die Tools `agent_list`, `agent_request_send` und `agent_request_list`. `requestsInbound` legt fest, ob andere Agenten ihn anfragen dürfen: `"off"` nie, `"all"` jeder Agent mit `requestsOutbound`, `"selected"` nur die Agenten aus `requestAgentIds` und Agenten, mit denen gerade ein Mitglied einer Gruppe aus `requestGroupIds` schreibt. Die Listen werden auch bei `"off"` und `"all"` gespeichert, wirken aber nur bei `"selected"`; der Agent selbst wird aus `requestAgentIds` entfernt. Siehe „Agent-Anfragen“ und [agent-kommunikation.md](agent-kommunikation.md).
 
-**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds`, `mcpServerIds`, `requestAgentIds` bzw. `requestGroupIds` ersetzen, falls gesendet, die komplette Zuordnung.
+**PATCH ändert nur die mitgeschickten Felder** (gilt für alle PATCH-Routen). `spaceIds`, `mcpServerIds`, `skillIds`, `requestAgentIds` bzw. `requestGroupIds` ersetzen, falls gesendet, die komplette Zuordnung.
+
+## Skills
+
+Anleitungen, die ein Agent bei Bedarf mit dem Tool `skill_load` lädt. Zugewiesen werden sie über `skillIds` am Agenten.
+
+```ts
+Skill = {
+  id, slug /* max. 64 Zeichen, nicht änderbar */, name,
+  description: string,    // wann der Skill passt, max. 1024 Zeichen – steht im System-Prompt
+  instructions: string,   // Anleitung, max. 50 000 Zeichen – kommt erst mit skill_load ins Gespräch
+  enabled: boolean,
+  draft: boolean,         // von einem Agenten vorgeschlagen, noch nicht aktiviert (dann immer enabled = false)
+  createdByAgentName: string | null, createdByUserName: string | null, // gesetzt, wenn ein Agent ihn geschrieben hat
+  createdAt, updatedAt, agentIds: string[]
+}
+```
+
+| Methode & Pfad | Body | Antwort |
+|---|---|---|
+| `GET /skills` | – | `Skill[]` |
+| `POST /skills` | `{ slug, name, description, instructions, enabled? }` | `Skill` (201), 409 bei vergebenem `slug` |
+| `PATCH /skills/:id` | wie POST ohne `slug` | `Skill`; `enabled: true` nimmt einen Entwurf an (`draft` wird `false`) |
+| `DELETE /skills/:id` | – | 204 (Zuordnungen zu Agenten entfallen) |
+
+**Selbst schreiben (`skillsWriteEnabled` am Agenten, Standard `false`):** gibt dem Agenten im Direktchat das Tool `skill_save`. Besitzer eines persönlichen Agenten und Admins geben den Text im Chat ausdrücklich frei, sonst entsteht ein Entwurf. Ablauf: [betrieb.md](betrieb.md#skills).
+
+Den Import einer `SKILL.md` erledigt das Dashboard im Browser: Es füllt damit das Formular und legt den Skill über `POST /skills` an.
 
 ## Tools (MCP-Server)
 
@@ -453,4 +480,4 @@ type UpdateStatus = {
 - `POST /search` `{ userId, agentSlug, query, limit? }` → `{ spaceIds, hits: { title, uri, space, heading, content, score }[] }`
 - `POST /playground` `{ userId, agentSlug, text }` → `{ text, messages: string[], sources, tools: ToolCall[] }` – Agent im Dashboard ausprobieren (wie Direktnachricht des Nutzers, wird nicht im Verlauf gespeichert)
 - `GET /runs?limit=50` → `Run = { id, createdAt, agentSlug, userName, model, promptTokens, completionTokens, durationMs, toolCalls, tools: ToolCall[], sources, error }[]`
-- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch, "agenten" für agent_* */, ok: boolean, ms, detail?: string /* Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“; Agent-Tools: Kurzname des Zielagenten */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`
+- `ToolCall = { name, server /* MCP-Slug, "wissen" für search_knowledge, "erinnerungen" für reminder_*, "email" für email_send, "computer" für computer_*, "web" für web_search/web_fetch, "skills" für skill_load/skill_save, "agenten" für agent_* */, ok: boolean, ms, detail?: string /* Web-Tools: Suchanfrage bzw. aufgerufene Adresse, bei Weiterleitung „alt → neu“; Agent-Tools: Kurzname des Zielagenten; Skill-Tools: Kurzname des Skills */, confirm?: "pending" /* wartet auf Bestätigung */ | "blocked" /* niemand konnte bestätigen, nicht ausgeführt */ }`

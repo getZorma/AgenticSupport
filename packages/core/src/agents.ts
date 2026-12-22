@@ -31,9 +31,13 @@ export type Agent = {
   requestsOutbound: boolean;
   /** Für andere Agenten erreichbar: aus, für alle oder nur für die Einträge in `agent_request_access`. */
   requestsInbound: "off" | "all" | "selected";
+  /** Zugewiesene Skills (skills.ts), auch deaktivierte. */
+  skillIds?: string[];
+  /** Darf selbst Skills schreiben (skill-writing.ts). */
+  skillsWriteEnabled?: boolean;
 };
 
-const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id, web_search_enabled, web_fetch_enabled, requests_outbound, requests_inbound";
+const columns = "id, slug, name, description, visibility, owner_user_id, owner_group_id, model, instructions, retrieval_mode, top_k, temperature, enabled, address_form, persona, reminders_enabled, email, email_sender_name, computer_id, web_search_enabled, web_fetch_enabled, requests_outbound, requests_inbound, skills_write_enabled, array(select x.skill_id from agent_skills x where x.agent_id = id) as skill_ids";
 
 export async function getAgentBySlug(sql: Sql, slug: string): Promise<Agent | undefined> {
   const [agent] = await sql.unsafe<Agent[]>(`select ${columns} from agents where slug = $1`, [slug]);

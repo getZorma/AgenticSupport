@@ -11,6 +11,8 @@
  *  - Agent-Anfragen (docs/agent-kommunikation.md): „Frag den Agenten <kurzname>: <Text>“ ruft agent_request_send auf,
  *    „Antworte: <Text>“ beantwortet das erste offene Anliegen aus dem System-Prompt mit agent_request_reply (danach folgt
  *    die Freigabe per Button). Sonst werden die Agent-Tools nicht benutzt.
+ *  - Skills: Kommt „skill“ in der Nachricht vor und hat der Agent Skills, ruft er skill_load auf und gibt die Anleitung wieder.
+ *    „Schreib einen Skill <kurzname>: <Text>“ ruft skill_save auf (Agent mit Schalter „Darf Skills schreiben“).
  * Modelle: fake-chat, fake-embed, fake-stt, fake-tts (die Modellnamen werden nicht geprüft)
  * Start: node tools/fake-llm.ts  (PORT, FAKE_DIMENSIONS)
  */
@@ -31,12 +33,14 @@ function embed(text: string): number[] {
 }
 
 type Msg = { role: string; content: string | unknown[] | null; tool_calls?: unknown[] };
-type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string }>; required?: string[] } } };
+type Tool = { function: { name: string; parameters?: { properties?: Record<string, { type?: string; enum?: string[] }>; required?: string[] } } };
 
 const isReminderTool = (t: Tool) => t.function.name.startsWith("reminder_");
 const isEmailTool = (t: Tool) => t.function.name === "email_send";
 const isComputerTool = (t: Tool) => t.function.name.startsWith("computer_");
+const isSkillTool = (t: Tool) => t.function.name === "skill_load";
 const isAgentTool = (t: Tool) => t.function.name.startsWith("agent_");
+const SKILL_WRITE = /(?:schreib|erstell|leg|merk)\S* .*?skill ([a-z0-9-]+)\s*:\s*([\s\S]+)/i;
 const AGENT_SEND = /frag(?:e)? (?:bitte )?(?:den |die )?agent(?:en|in)? @?([a-z0-9][a-z0-9-]*)\s*[:,]?\s*([\s\S]*)/i;
 const AGENT_REPLY = /^antworte[^:]*:\s*([\s\S]+)/i;
 
@@ -58,6 +62,10 @@ function usableTools(tools: Tool[], text: string): Tool[] {
   if (AGENT_SEND.test(text) && tools.some((t) => t.function.name === "agent_request_send")) return tools.filter((t) => t.function.name === "agent_request_send");
   if (AGENT_REPLY.test(text) && tools.some((t) => t.function.name === "agent_request_reply")) return tools.filter((t) => t.function.name === "agent_request_reply");
   tools = tools.filter((t) => !isAgentTool(t));
+  if (SKILL_WRITE.test(text) && tools.some((t) => t.function.name === "skill_save")) return tools.filter((t) => t.function.name === "skill_save");
+  tools = tools.filter((t) => t.function.name !== "skill_save");
+  if (/skill/i.test(text) && tools.some(isSkillTool)) return tools.filter(isSkillTool);
+  tools = tools.filter((t) => !isSkillTool(t));
   if (/erinner/i.test(text)) return tools.filter(isReminderTool);
   if (/mail/i.test(text) && tools.some(isEmailTool)) return tools.filter(isEmailTool);
   if (/computer|browser|webseite|öffne/i.test(text) && tools.some(isComputerTool)) return tools.filter(isComputerTool);
@@ -85,6 +93,16 @@ function pickTool(tools: Tool[], text: string, system = ""): { name: string; arg
   if (tools[0]?.function.name === "agent_request_reply") {
     const id = /Anfrage-ID ([0-9a-f-]{36})/.exec(system)?.[1] ?? "";
     return { name: "agent_request_reply", arguments: JSON.stringify({ id, answer: AGENT_REPLY.exec(text)?.[1]?.trim() ?? text }) };
+  }
+  // „Schreib einen Skill urlaub: 1. Zeitraum erfragen …“ → schreibt diesen Skill
+  if (tools[0]?.function.name === "skill_save") {
+    const [, name = "", instructions = ""] = SKILL_WRITE.exec(text) ?? [];
+    return { name: "skill_save", arguments: JSON.stringify({ name: name.toLowerCase(), title: name, description: `Nutzen bei Fragen zu ${name}.`, instructions }) };
+  }
+  // „Nutze den Skill urlaubsantrag“ → lädt den im Text genannten Skill, sonst den ersten
+  if (tools[0] && isSkillTool(tools[0])) {
+    const slugs = tools[0].function.parameters?.properties?.name?.enum ?? [];
+    return { name: "skill_load", arguments: JSON.stringify({ name: slugs.find((s) => text.toLowerCase().includes(s)) ?? slugs[0] ?? "" }) };
   }
   // „Erinnere mich in 2 Minuten …“ → einmalig zur nächsten vollen Minute danach (Ortszeit Europe/Berlin),
   // sonst werktags um 8 Uhr – damit sich der Ablauf ohne echtes Modell ausprobieren lässt

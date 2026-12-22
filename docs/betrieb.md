@@ -98,6 +98,7 @@ Außerdem im Dashboard:
   - Anlegen und bearbeiten: Anweisungen, Persona, du/Sie, Modell, Wissensbereiche, optional eine E-Mail-Adresse zum Versenden von Mails.
   - Sichtbarkeit: global für alle, für eine Gruppe oder persönlich für eine Person.
   - Im Bereich *Ausprobieren* testet man einen Agenten aus Sicht eines bestimmten Nutzers.
+- **Skills:** Anleitungen für wiederkehrende Aufgaben anlegen (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
 - **Tools (MCP):** externe Systeme über MCP-Server anbinden (siehe unten) und beim Agenten im Reiter *Tools* zuweisen.
 - **Internet:** Suchanbieter und Grenzen für den Internet-Zugriff der Agenten (siehe „Internet-Zugriff für Agenten“). Freigegeben wird er pro Agent im Reiter *Tools*.
 - **Computer:** Linux-Desktops mit Browser, die ein Agent selbst bedient (nur wenn eingeschaltet, siehe „Computer für Agenten“). Zugewiesen wird ein Computer beim Agenten im Reiter *Tools*.
@@ -201,6 +202,36 @@ Geprüft wird beim Anbieten der Tools **und** vor jeder Ausführung, auch nach e
 6. Echtes Microsoft trotz Dev-Stack: `ZORMA_M365_LOGIN_URL=` und `ZORMA_M365_GRAPH_URL=` (beide leer) in die `.env`.
 
 Der automatische Test dazu ist `apps/server/test/m365-fake.db.test.ts` (Verbinden, Tools, Rotation, `invalid_grant`, Fremdkonto, Gastkonto, Replay, Prompt-Injection, 24-Stunden-Sperre neuer Chat-Konten, Bestätigung und Ausführung eines Termin-Updates, Bestätigung für Webabrufe nach gelesenen Mails). Er startet den Fake im Prozess und braucht wie die anderen `*.db.test.ts` eine Wegwerf-Datenbank in `ZORMA_TEST_DATABASE_URL`.
+
+### Skills
+
+Ein Skill ist eine Anleitung für eine wiederkehrende Aufgabe, z. B. „Urlaubsantrag prüfen“ oder „Angebot schreiben“. Anders als die Anweisungen des Agenten steht sie nicht in jeder Anfrage: Der Agent kennt nur Kurzname und Beschreibung und lädt den Text mit dem eingebauten Tool `skill_load`, wenn er zur Anfrage passt.
+
+1. Unter **Skills** einen Skill anlegen oder eine `SKILL.md` importieren (offenes Format „Agent Skills“: Kopf mit `name` und `description`, danach die Anleitung).
+2. Die **Beschreibung** sorgfältig schreiben: Nur daran erkennt der Agent, wann der Skill passt. Aufgabe und typische Anlässe nennen.
+3. Den Skill beim Agenten im Reiter **Tools** zuweisen. Das Modell braucht Tool-Calling.
+
+Gut zu wissen:
+- Skills geben **keine Rechte**. Tools und Wissensbereiche, die eine Anleitung nennt, muss der Agent selbst haben; Bestätigungen per Button und alle Sperren gelten weiter.
+- Wer den Agenten nutzen darf, kann sich den Inhalt seiner Skills nennen lassen. Keine Passwörter oder vertraulichen Daten hineinschreiben.
+- Importiert wird nur der Text der `SKILL.md`. Mitgelieferte Dateien (`scripts/`, `references/`, `assets/`) kann der Agent weder öffnen noch ausführen.
+- Importierte Skills von Dritten vor dem Anlegen lesen: Ihr Text gilt für den Agenten als Anweisung des Betreibers.
+- Jedes Laden zählt als eine der höchstens 8 Tool-Runden pro Anfrage und steht mit dem Kurznamen im *Protokoll*. Änderungen gelten ab der nächsten Anfrage.
+
+#### Agenten schreiben selbst Skills
+
+Mit dem Schalter **Darf Skills schreiben** (Agent › Reiter *Tools*, standardmäßig aus) hält ein Agent Abläufe aus dem Gespräch mit dem Tool `skill_save` selbst als Skill fest, z. B. auf „Merk dir das als Skill“. Weil ein Skill eine dauerhafte Anweisung ist, wird er nie allein durch das Modell aktiv:
+
+| Wer schreibt mit dem Agenten? | Was passiert |
+|---|---|
+| Besitzerin bzw. Besitzer eines persönlichen Agenten | sieht den vollständigen Text im Chat und gibt ihn per Button *Freigeben* (Teams: „freigeben <Kennung>“) frei, danach ist er aktiv |
+| Admin (bei jedem Agenten) | ebenso; der Skill gilt dann für alle Nutzer des Agenten |
+| alle anderen | es entsteht ein **Entwurf** ohne Wirkung; ein Admin prüft ihn unter **Skills** und schaltet ihn auf *Aktiv* |
+
+- Passt der Text nicht vollständig in eine Chat-Nachricht (rund 1.400 Zeichen Anleitung), wird er nicht gekürzt, sondern ebenfalls als Entwurf gespeichert.
+- Ändern kann ein Agent nur Skills, die er selbst geschrieben hat. Aktive Skills ändern nur Personen, die auch freigeben dürfen; nutzen ihn weitere Agenten, nur Admins. Einen deaktivierten Skill kann der Agent nicht wieder einschalten.
+- Löschen und anderen Agenten zuweisen geht nur im Dashboard. Ein Agent kann höchstens 50 Skills schreiben.
+- In Gruppenchats, bei Erinnerungen, in automatisch bearbeiteten Agent-Anfragen und beim *Ausprobieren* gibt es das Tool nicht.
 
 ### Tools über MCP-Server
 

@@ -3,7 +3,7 @@
 # Node 26 führt TypeScript nativ aus (Type-Stripping) – nur das Dashboard wird gebaut.
 
 FROM node:26-bookworm-slim AS base
-RUN npm install -g pnpm@12.8.1
+RUN npm install -g pnpm@12.30.1
 WORKDIR /app
 
 # Nur die package.json-Dateien – damit der Install-Layer im Cache bleibt, solange sich keine Abhängigkeiten ändern
@@ -29,6 +29,8 @@ FROM base AS deps
 RUN pnpm install --frozen-lockfile --prod --filter "!@zorma/dashboard"
 
 FROM node:26-bookworm-slim
+# npm wird zur Laufzeit nicht gebraucht und bringt eigene Schwachstellen mit (tar)
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=deps /app /app

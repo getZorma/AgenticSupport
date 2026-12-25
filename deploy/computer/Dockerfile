@@ -3,6 +3,9 @@
 # ohne Capabilities. Beschreibbar sind nur /home/computer (Volume) und /tmp (tmpfs).
 FROM node:26-bookworm-slim
 
+# npm wird zur Laufzeit nicht gebraucht und bringt eigene Schwachstellen mit (tar)
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
+
 ENV DEBIAN_FRONTEND=noninteractive
 # xdotool: Maus und Tastatur; imagemagick: Screenshots (import); x11-utils: xdpyinfo für die Startprüfung;
 # x11-xserver-utils: xmodmap belegt Umlaute und Sonderzeichen fest (siehe entrypoint.sh).

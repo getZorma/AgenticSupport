@@ -1,0 +1,11 @@
+# Begründete Ausnahmen für Trivy, je Datei. Schwachstellen (CVEs) hier nur mit `expired_at` eintragen.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - deploy/updater/Dockerfile
+      - deploy/computers/Dockerfile
+    statement: Brauchen root für den Docker-Socket.
+  - id: DS-0002
+    paths:
+      - deploy/mail/Dockerfile
+    statement: Postfix startet als root und gibt die Rechte selbst ab.

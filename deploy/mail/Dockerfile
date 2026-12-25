@@ -3,7 +3,9 @@
 FROM alpine:3.23
 # cyrus-sasl-login: LOGIN-Mechanismus für die Anmeldung am Relayhost (PLAIN ist in cyrus-sasl enthalten)
 # busybox-extras: httpd für die Log-Schnittstelle (Zustellstatus im Dashboard)
-RUN apk add --no-cache postfix ca-certificates cyrus-sasl cyrus-sasl-login tzdata busybox-extras
+# apk upgrade: Sicherheitsupdates für die Pakete des Basis-Images (z. B. OpenSSL)
+RUN apk upgrade --no-cache \
+ && apk add --no-cache postfix ca-certificates cyrus-sasl cyrus-sasl-login tzdata busybox-extras
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 EXPOSE 25 8026

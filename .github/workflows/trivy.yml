@@ -1,0 +1,64 @@
+# Sicherheits-Scan mit Trivy bei jedem Pull Request und Push auf main: Abhängigkeiten, Secrets und Fehlkonfigurationen
+# im Repository sowie alle Images, die release.yml veröffentlicht. Behebbare Funde ab „high“ lassen den Lauf fehlschlagen.
+# Begründete Ausnahmen stehen in .trivyignore.yaml.
+name: trivy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trivy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Repository scannen
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+
+  image:
+    name: image (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: app, context: . }
+          - { name: mail, context: deploy/mail }
+          - { name: updater, context: deploy/updater }
+          - { name: computers, context: deploy/computers }
+          - { name: computer, context: deploy/computer }
+          - { name: searxng, context: deploy/searxng }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image bauen (ohne Push)
+        run: docker build --tag "zorma-${{ matrix.name }}:ci" "${{ matrix.context }}"
+      - name: Image scannen
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: zorma-${{ matrix.name }}:ci
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          timeout: 15m
